@@ -36,6 +36,13 @@ Modern coding-agent IDEs such as **Paseo** and **Orca** excel at managing parall
 | Distribution (#16) and acceptance (#17) | Standalone npm packaging, live delegation, permission denial, queued wakeups and external A2A passed. [Release checks](../architecture/design.md#two-mac-release-checks-for-17) remain incomplete. | Release |
 | `@agentmesh/orca` (`trusted-worker` adapter) | Deferred to v2 | M4 |
 
+### Post-release priorities
+
+These goals follow #17. Neither is part of the current release acceptance criteria.
+
+- **Recover interrupted work.** Continue a stopped task from its last verified checkpoint on the original machine or an authorized replacement. Show which work was saved and which steps still need verification. A disconnected worker may still be running. Prevent duplicate execution and preserve the original task history across recovery attempts.
+- **Live agent team graph.** Show every participating machine and agent the viewer is authorized to see, including each agent's role, actual provider, delegated tasks and current progress. Show who delegated each task, where work is waiting and when progress was last confirmed. Keep interrupted tasks visible during recovery, including changes of worker.
+
 ---
 
 ## 3. Target Personas & Core User Journeys

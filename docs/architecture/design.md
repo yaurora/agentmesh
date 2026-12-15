@@ -353,6 +353,8 @@ Both caller and callee persist task correlations in `$PASEO_HOME/plugins/agentme
 
 The following sketch summarizes the record. The linked store defines the exact schema. MCP callbacks check the callee peer and sequence number before queuing wakeups. Reconciliation polls existing tasks to recover missed updates.
 
+**Current limits for the [post-release priorities](../product/prd.md#post-release-priorities).** A task record can reconnect the caller to an existing remote task. It does not contain a restorable execution checkpoint. The receiving Paseo host chooses its configured provider. The current task subscription exposes peer and task state but does not attest which provider ran a task or what role the agent held. A machine name or a configured default cannot establish team membership or actual execution.
+
 ```ts
 export interface MeshTaskRecord {
   meshTaskId: string;               // caller UUID or peer/message-derived ID for inbound A2A
