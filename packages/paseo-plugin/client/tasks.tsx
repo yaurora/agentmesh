@@ -47,7 +47,7 @@ function TaskCard({ task, theme, navigation, workspaceId, layout }: CardProps) {
   const button = (label: string, onPress: () => void, danger = false) => (
     <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} disabled={operation.isPending}
       style={{ backgroundColor: colors.surface2, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 8 }}>
-      <Text style={{ ...normal, color: danger ? colors.statusDanger : colors.accent }}>{label}</Text>
+      <Text style={danger ? { ...normal, color: colors.statusDanger } : normal}>{label}</Text>
     </Pressable>
   );
   const outbound = task.direction === "outbound";
@@ -56,7 +56,7 @@ function TaskCard({ task, theme, navigation, workspaceId, layout }: CardProps) {
     <View style={{ padding: layout.compact ? 12 : 16, borderWidth: 1, borderColor: colors.border, gap: 9,
       backgroundColor: colors.surface1, borderRadius: 12 }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, justifyContent: "space-between" }}>
-        <Text selectable style={{ ...normal, fontWeight: "600" }}>{task.projectId} · {task.peerId}</Text>
+        <Text selectable style={{ ...normal, fontWeight: "600", maxWidth: "100%" }}>{task.projectId} · {task.peerId}</Text>
         <Text style={{ ...small, color }}>{task.state.replace("_", " ")}</Text>
       </View>
       <Text style={small}>{task.direction} · {task.protocol.toUpperCase()} · {meshTaskId.slice(0, 10)}</Text>
