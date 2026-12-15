@@ -14,7 +14,7 @@ export function registerBridge(server: PluginServerContext) {
   let values: MeshSettings | undefined;
   let tasks: TaskCoordinator | undefined;
   let store: MeshTaskStore | undefined;
-  const listeners = new Set<(record: MeshTaskRecord) => void>();
+  const listeners = new Set<(record?: MeshTaskRecord) => void>();
   let client: AgentMeshClient | null | undefined;
   let bridge: Awaited<ReturnType<typeof startInspectionBridge>> | undefined;
   let generation = 0;
@@ -24,6 +24,7 @@ export function registerBridge(server: PluginServerContext) {
     const current = ++generation;
     tasks?.stop();
     tasks = undefined;
+    for (const listener of listeners) listener();
     client?.stop();
     const closing = bridge?.close();
     bridge = undefined;
@@ -57,6 +58,7 @@ export function registerBridge(server: PluginServerContext) {
       }
       if (current !== generation) return;
       tasks = new TaskCoordinator({ client, host, store, allowedProjectIds, serviceName: state.values.mcpServiceName });
+      for (const listener of listeners) listener();
       const next = await startInspectionBridge({ client, host, tasks, dataDir, port: bridgePort, allowedProjectIds });
       if (current === generation) bridge = next;
       else await next.close();
@@ -76,7 +78,7 @@ export function registerBridge(server: PluginServerContext) {
     host, dataDir,
     get values() { return values; },
     get tasks() { return tasks; },
-    subscribeTasks(listener: (record: MeshTaskRecord) => void) {
+    subscribeTasks(listener: (record?: MeshTaskRecord) => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
