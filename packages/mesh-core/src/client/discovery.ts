@@ -1,4 +1,5 @@
 import { callMcp } from "../mcp/client.js";
+import { exchange, type A2ARequest } from "../a2a/client.js";
 import { invalidResponse, MeshError } from "./errors.js";
 import { connect, request, type MeshConnection } from "./transport.js";
 
@@ -117,6 +118,10 @@ export class AgentMeshClient {
       return services.length ? [{ ...peer, services }] : [];
     });
     return { ...current, peers: structuredClone(peers) };
+  }
+
+  delegateA2A(args: A2ARequest, signal: AbortSignal) {
+    return exchange(this.#config, args, signal, () => this.#snapshot.ready);
   }
 
   refresh(): Promise<void> {

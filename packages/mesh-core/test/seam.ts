@@ -67,6 +67,7 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp", peerI
     inference: capabilities.providers.map(srv_name => ({ peer_id: "builder", srv_name })),
   };
   const faults = new Map<string, { status: number; body?: unknown }>();
+  const a2a = new Map<string, { port: number; token: string }>();
   const targets = new Map<string, { port: number; token: string }>();
   const requests: string[] = [];
   const handle: RequestListener = (req, res) => {
@@ -81,6 +82,37 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp", peerI
     if (transport === "tcp" ? auth !== `Bearer ${secret}` : auth !== undefined) return send(401, auth);
     const fault = faults.get(pathname);
     if (fault) return send(fault.status, fault.body ?? auth);
+    const base = pathname.match(/^\/mesh\/[^/]+\/a2a\/[^/]+/)?.[0];
+    const agent = base && a2a.get(base);
+    if (agent && base) {
+      const proxy = request({
+        host: "127.0.0.1", port: agent.port, method: req.method!, path: "/a2a" + pathname.slice(base.length),
+        headers: {
+          authorization: "Bearer " + agent.token, "content-type": "application/json",
+          accept: req.headers.accept ?? "application/json", "x-peer-id": "sender",
+          "a2a-version": req.headers["a2a-version"] ?? "1.0",
+        },
+      }, upstream => {
+        res.on("close", () => upstream.destroy());
+        if (pathname === base + "/.well-known/agent-card.json" && upstream.statusCode === 200) {
+          let body = "";
+          upstream.on("data", chunk => { body += chunk; });
+          upstream.on("end", () => {
+            const card = JSON.parse(body);
+            for (const entry of card.supportedInterfaces) {
+              entry.url = "http://localhost" + base + new URL(entry.url).pathname.slice("/a2a".length);
+            }
+            send(200, card);
+          });
+        } else {
+          res.writeHead(upstream.statusCode!, upstream.headers);
+          upstream.pipe(res);
+        }
+      });
+      proxy.on("error", () => send(502, {}));
+      req.pipe(proxy);
+      return;
+    }
     const target = targets.get(pathname);
     if (target && req.method === "POST") {
       const proxy = request({
@@ -141,5 +173,5 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp", peerI
   const address = server.address()!;
   if (typeof address === "string") await chmod(socket, 0o600);
   const client = new AgentMeshClient(typeof address === "string" ? { dataDir } : { dataDir, transport: "tcp", port: address.port });
-  return { client, targets, requests, faults, catalog, socket, token, server, dataDir };
+  return { client, a2a, targets, requests, faults, catalog, socket, token, server, dataDir };
 }
