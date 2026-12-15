@@ -1,0 +1,68 @@
+import { AgentMeshClient, startInspectionBridge } from "@agentmesh/core";
+import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/server";
+import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
+import { meshSettings } from "../shared/settings";
+import { nodeDirectory } from "./discovery";
+import { PaseoRuntimeAdapter } from "./runtime";
+
+export function registerBridge(server: PluginServerContext) {
+  const settings = server.registerSettings(meshSettings);
+  const dataDir = join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "plugins", "agentmesh");
+  const defaultDir = nodeDirectory();
+  const host = new PaseoRuntimeAdapter();
+  let client: AgentMeshClient | null | undefined;
+  let bridge: Awaited<ReturnType<typeof startInspectionBridge>> | undefined;
+  let generation = 0;
+  let pending = Promise.resolve();
+
+  function update(state?: PluginSettingsState<typeof meshSettings.schema>) {
+    const current = ++generation;
+    client?.stop();
+    const closing = bridge?.close();
+    bridge = undefined;
+    client = undefined;
+    pending = pending.then(async () => {
+      await closing;
+      if (current !== generation) return;
+      if (state?.status !== "ready") {
+        if (state) client = null;
+        return host.dispose();
+      }
+      const { nodeDataDir, nodeTransport, nodePort, bridgePort, allowedProjectIds } = state.values;
+      await host.configure(state.values.paseoPort);
+      if (current !== generation) return;
+      const dir = nodeDataDir ?? defaultDir;
+      if (!isAbsolute(dir)) {
+        client = null;
+        return host.dispose();
+      }
+      const tcp = nodeTransport === "tcp" || (nodeTransport === "auto" && process.platform === "win32");
+      client = new AgentMeshClient(tcp
+        ? { dataDir: dir, transport: "tcp", port: nodePort }
+        : { dataDir: dir, transport: "unix" });
+      client.start();
+      const next = await startInspectionBridge({ client, host, dataDir, port: bridgePort, allowedProjectIds });
+      if (current === generation) bridge = next;
+      else await next.close();
+    }).catch(() => {
+      console.error({ component: "agentmesh", message: "Check host settings, bridge.token permissions and bridge port." });
+    });
+    return pending;
+  }
+
+  const unsubscribe = settings.subscribe(update);
+  void settings.read().then(state => {
+    if (!generation) return update(state);
+  }).catch(() => {
+    if (!generation) client = null;
+  });
+  return {
+    host,
+    get client() { return client; },
+    async dispose() {
+      await unsubscribe();
+      await update();
+    },
+  };
+}

@@ -2,13 +2,16 @@ import { buildSync } from "esbuild";
 import { createRequire } from "node:module";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { createServer } from "node:net";
+import { once } from "node:events";
 import { join } from "node:path";
 
 // Like Paseo, bundle local modules and supply SDK/runtime modules at the boundary.
 const require = createRequire(import.meta.url);
-export function entry(file, modules) {
+export function entry(file, modules, platform = process.platform) {
   const result = buildSync({
     entryPoints: ["packages/paseo-plugin/" + file],
+    define: { "process.platform": JSON.stringify(platform) },
     bundle: true, packages: "external", platform: "node", format: "cjs",
     jsx: "automatic", write: false, logLevel: "silent",
   });
@@ -19,33 +22,67 @@ export function entry(file, modules) {
 }
 
 const denied = () => { throw new Error("Discovery must not launch commands or touch an agent"); };
-const paseo = { agents: { ref: denied } };
-export async function serverHost(t, dataDir) {
+export async function freePort() {
+  const server = createServer().listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address();
+  await new Promise(resolve => server.close(resolve));
+  return port;
+}
+
+export async function serverHost(t, dataDir, options = {}) {
+  const paseo = options.paseo ?? { agents: { ref: denied } };
+  const bridgePort = await freePort();
+  const home = await mkdtemp(join(tmpdir(), "mesh-paseo-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  let definition, listener, cleanup;
+  let revision = 0;
+  function state(values) {
+    const result = definition.schema.safeParse(values);
+    return result.success
+      ? { status: "ready", revision: String(++revision), values: result.data }
+      : { status: "invalid", revision: String(++revision), error: "Invalid settings" };
+  }
   if (!dataDir) {
     dataDir = await mkdtemp(join(tmpdir(), "mesh-host-"));
     t.after(() => rm(dataDir, { recursive: true, force: true }));
   }
   const contribute = entry("index.server.ts", {
-    "@getpaseo/plugin/server": { ...require("@getpaseo/plugin/server"), execCommand: denied },
-  });
+    "@getpaseo/plugin/server": { ...require("@getpaseo/plugin/server"), execCommand: options.execCommand ?? denied },
+    "@getpaseo/client": { createPaseoClient: options.createPaseoClient ?? denied },
+  }, options.platform);
   const hooks = new Map();
   const rpcs = new Map();
   const previous = process.env.AGENTMESH_DATA_DIR;
+  const previousHome = process.env.PASEO_HOME;
+  process.env.PASEO_HOME = home;
   process.env.AGENTMESH_DATA_DIR = dataDir;
   try {
-    const cleanup = contribute({
+    cleanup = contribute({
+      registerSettings(contract) {
+        definition = contract;
+        return {
+          async read() { return state({ bridgePort, ...options.settings }); },
+          subscribe(fn) { listener = fn; return () => { listener = undefined; }; },
+        };
+      },
       addHook(name, handler) {
         hooks.set(name, handler);
         return () => hooks.delete(name);
       },
       handle(contract, handler) { rpcs.set(contract.name, { contract, handler }); },
     });
-    t.after(cleanup);
+    t.after(async () => { await cleanup?.(); });
   } finally {
+    if (previousHome === undefined) delete process.env.PASEO_HOME;
+    else process.env.PASEO_HOME = previousHome;
     if (previous === undefined) delete process.env.AGENTMESH_DATA_DIR;
     else process.env.AGENTMESH_DATA_DIR = previous;
   }
   return {
+    definition, bridgePort, tokenFile: join(home, "plugins", "agentmesh", "bridge.token"),
+    update(values) { return listener(state({ bridgePort, ...values })); },
+    async dispose() { await cleanup(); cleanup = undefined; },
     async open(overrides = {}, capabilities = {}) {
       const request = {
         purpose: "interactive", reason: "create", agentId: "local-agent",

@@ -1,0 +1,47 @@
+import type { InspectionConfig } from "./bridge.js";
+
+export const tools = [
+  ["mesh_node_info", "Inspect host capabilities and allowed projects."],
+  ["mesh_list_projects", "List projects available for inspection."],
+  ["mesh_list_workspaces", "List workspaces in an allowed project."],
+].map(([name, description]) => ({
+  name, description, inputSchema: {
+    type: "object", additionalProperties: false,
+    properties: name === "mesh_list_workspaces" ? { projectId: { type: "string" } } : {},
+    required: name === "mesh_list_workspaces" ? ["projectId"] : [],
+  },
+}));
+
+export function object(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+export async function inspect(config: InspectionConfig, params: Record<string, unknown>) {
+  const status = config.client.status();
+  if (!status.ready) return { status: 503, error: { code: -32000, message: "Check agentmesh-node readiness." } };
+  const { host, allowedProjectIds } = config;
+  const args = params.arguments === undefined ? {} : params.arguments;
+  const workspace = params.name === "mesh_list_workspaces";
+  const denied = () => ({ status: 403, error: { code: -32003, message: "Use an allowed project ID. Paths are forbidden." } });
+  if (!object(args) || Object.keys(args).some(key => !workspace || key !== "projectId")) return denied();
+  const projectId = args.projectId;
+  function result(data: object) {
+    return { status: 200, result: { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data } };
+  }
+  if (workspace) {
+    if (typeof projectId !== "string" || !allowedProjectIds.includes(projectId)) return denied();
+    const rows = await host.listWorkspaces({ projectId });
+    return result({ workspaces: rows.filter(row => row.projectId === projectId)
+      .map(({ workspaceId, name, branch }) => ({ workspaceId, projectId, name, branch })) });
+  }
+  const info = params.name === "mesh_node_info" ? await host.getNodeCapabilities() : null;
+  const projects = (info ? info.allowlistedProjects : await host.listProjects())
+    .filter(project => allowedProjectIds.includes(project.projectId))
+    .map(({ projectId, name }) => ({ projectId, name }));
+  if (!info) return result({ projects });
+  return result({
+    peerId: status.localPeerId, runtime: info.runtime, version: info.version,
+    providers: info.providers, profiles: info.profiles.map(({ id }) => ({ id })),
+    supportsNativePairing: info.supportsNativePairing, allowlistedProjects: projects,
+  });
+}

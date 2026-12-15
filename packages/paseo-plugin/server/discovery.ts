@@ -20,12 +20,23 @@ function unavailable(cause: MeshError | null) {
   return status === undefined ? { code, message } : { code, message, status };
 }
 
-export function discoveryStatus(client: AgentMeshClient) {
+type CurrentClient = AgentMeshClient | undefined | null;
+
+function pending(client: undefined | null) {
+  const error = client === null
+    ? { code: "INVALID_SETTINGS", message: "Check mesh host settings and the absolute node data directory." }
+    : unavailable(null);
+  return { ready: false as const, error };
+}
+
+export function discoveryStatus(client: CurrentClient) {
+  if (!client) return pending(client);
   const status = client.status();
   return status.ready ? status : { ...status, error: unavailable(status.error) };
 }
 
-export function discovery(client: AgentMeshClient, filter: DiscoveryFilter) {
+export function discovery(client: CurrentClient, filter: DiscoveryFilter) {
+  if (!client) return { ...pending(client), peers: [] as [] };
   const snapshot = client.snapshot(filter);
   return snapshot.ready ? snapshot : { ...snapshot, error: unavailable(snapshot.error) };
 }

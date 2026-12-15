@@ -5,9 +5,18 @@ export interface HostProject {
   remoteOrigin?: string;
 }
 
-// Discovery only needs the host's capability surface.
+export interface HostWorkspace {
+  workspaceId: string;
+  projectId?: string;
+  name: string;
+  cwd: string;
+  branch?: string;
+}
+
 export interface HostRuntimeAdapter {
   readonly runtimeName: string;
+  listProjects(): Promise<HostProject[]>;
+  listWorkspaces(filter: { projectId: string }): Promise<HostWorkspace[]>;
   getNodeCapabilities(): Promise<{
     runtime: string;
     version: string;
