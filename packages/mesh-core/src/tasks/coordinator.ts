@@ -3,7 +3,7 @@ import type { HostRuntimeAdapter, HostWorkspace } from "../adapter/host-runtime.
 import type { AgentMeshClient } from "../client/discovery.js";
 import { invalidResponse, MeshError } from "../client/errors.js";
 import { object } from "../mcp/inspection.js";
-import { MeshTaskStore, states, type MeshTaskRecord } from "./store.js";
+import { MeshTaskStore, states, type MeshTaskRecord, type GitStatus } from "./store.js";
 
 export interface Worktree {
   action: "branch-off" | "checkout";
@@ -25,6 +25,10 @@ export interface SpawnRequest {
 }
 
 export interface TaskHost extends HostRuntimeAdapter {
+  sendPrompt(agentId: string, prompt: string, behavior: "queue" | "steer" | "interrupt"): Promise<void>;
+  getAgentStatus(agentId: string): Promise<{ state: "running" | "idle" | "closed" | "failed"; git?: GitStatus; summary?: string }>;
+  getAgentActivity(agentId: string, limit: number): Promise<{ entries: unknown[] }>;
+  cancelAgent(agentId: string, options: { archive: boolean }): Promise<void>;
   deliverWakeup(agentId: string, summary: string): Promise<void>;
   createWorkspace(request: Worktree & { projectId: string }): Promise<HostWorkspace>;
   spawnAgent(request: { workspaceId: string; title: string; prompt: string; idempotencyKey: string }): Promise<{ agentId: string; workspaceId: string }>;
@@ -80,7 +84,8 @@ function handle(row: MeshTaskRecord) {
   };
 }
 
-export const taskTools = ["mesh_create_workspace", "mesh_spawn_agent", "mesh_deliver_callback"];
+export const taskTools = ["mesh_create_workspace", "mesh_spawn_agent", "mesh_deliver_callback",
+  "mesh_send_prompt", "mesh_get_task_status", "mesh_get_task_activity", "mesh_cancel_agent"];
 
 export class TaskCoordinator {
   readonly store: MeshTaskStore;
@@ -91,7 +96,17 @@ export class TaskCoordinator {
     this.store = config.store;
   }
 
-  stop() { this.#stopped = true; }
+  #timer?: NodeJS.Timeout;
+  start() {
+    if (this.#timer) return;
+    const poll = async () => {
+      await this.reconcile();
+      if (!this.#stopped) this.#timer = setTimeout(poll, 30_000).unref();
+    };
+    this.#timer = setTimeout(poll, 1000).unref();
+  }
+
+  stop() { this.#stopped = true; clearTimeout(this.#timer); }
 
   async #exclusive<T>(id: string, action: () => Promise<T>): Promise<T> {
     const pending = (this.#locks.get(id) ?? Promise.resolve()).catch(() => {}).then(action);
@@ -144,6 +159,77 @@ export class TaskCoordinator {
       await this.store.put(row);
       return handle(row);
     });
+  }
+
+  #outbound(id: string) {
+    const row = this.store.get(id);
+    if (!row || row.direction !== "outbound" || row.callerPeerId !== this.#local() || row.protocol !== "mcp") denied();
+    return row;
+  }
+
+  async #remote(id: string, tool: string, args = {}) {
+    const row = this.#outbound(id);
+    return this.config.client.callMcp(row.calleePeerId, row.calleeServiceName, tool, { meshTaskId: id, ...args });
+  }
+
+  async #sync(id: string, tool: string, args = {}) {
+    const row = this.#outbound(id);
+    const data = await this.#remote(id, tool, args);
+    if (data.meshTaskId !== id || data.calleePeerId !== row.calleePeerId) invalidResponse();
+    await this.callback(row.calleePeerId, { ...data, seq: data.lastSeq });
+    const current = this.#outbound(id);
+    if (object(data.git)) {
+      const { branch, headSha, dirty } = data.git;
+      current.git = {
+        ...(typeof branch === "string" ? { branch } : {}),
+        ...(typeof headSha === "string" ? { headSha } : {}),
+        ...(typeof dirty === "boolean" ? { dirty } : {}),
+      };
+    }
+    return current;
+  }
+
+  send(id: string, prompt: string, behavior: "queue" | "steer" | "interrupt") {
+    return this.#sync(id, "mesh_send_prompt", { prompt, behavior });
+  }
+
+  cancel(id: string, archive = false) {
+    return this.#sync(id, "mesh_cancel_agent", { archive });
+  }
+
+  async status(id: string) {
+    const task = await this.#sync(id, "mesh_get_task_status");
+    const { entries } = await this.#remote(id, "mesh_get_task_activity");
+    if (!Array.isArray(entries)) invalidResponse();
+    return { task, entries };
+  }
+
+  async #refresh(row: MeshTaskRecord) {
+    if (!row.localAgentId || !["working", "input_required"].includes(row.state)) return row;
+    const snapshot = await this.config.host.getAgentStatus(row.localAgentId);
+    if (snapshot.git) row.git = snapshot.git;
+    if (snapshot.state === "closed" || snapshot.state === "failed") {
+      return this.#transition(row, "failed", "Remote agent is no longer running.");
+    }
+    if (snapshot.state === "idle" && snapshot.summary) return this.#transition(row, "completed", snapshot.summary);
+    return row;
+  }
+
+  async reconcile() {
+    if (!this.config.client.status().ready) return;
+    for (const row of this.store.list()) {
+      if (this.#stopped) return;
+      if (!["working", "input_required", "submitted"].includes(row.state)) continue;
+      try {
+        if (row.direction === "outbound" && row.protocol === "mcp") {
+          await this.#sync(row.meshTaskId, "mesh_get_task_status");
+        } else if (row.direction === "inbound" && this.config.allowedProjectIds.includes(row.projectId)) {
+          await this.#exclusive(row.meshTaskId, () => this.#refresh(this.store.get(row.meshTaskId)!));
+        }
+      } catch {
+        // Connectivity errors leave the durable record intact for the next bounded poll.
+      }
+    }
   }
 
   async callback(peerId: string, update: unknown) {
@@ -216,7 +302,24 @@ export class TaskCoordinator {
           row.protocol !== protocol || row.calleePeerId !== calleePeerId)) denied();
       const projectId = identifier(args.projectId ?? row?.projectId);
       if (!this.config.allowedProjectIds.includes(projectId) || (row && row.projectId !== projectId)) denied();
-      if (!["mesh_spawn_agent", "mesh_create_workspace"].includes(name)) denied();
+      if (!["mesh_spawn_agent", "mesh_create_workspace"].includes(name)) {
+        if (!row?.localAgentId) denied();
+        const { host } = this.config;
+        if (name === "mesh_get_task_status") return this.#refresh(row);
+        if (name === "mesh_get_task_activity") return host.getAgentActivity(row.localAgentId, 20);
+        if (name === "mesh_send_prompt") {
+          const behavior = args.behavior;
+          if (behavior !== "queue" && behavior !== "steer" && behavior !== "interrupt") denied();
+          await host.sendPrompt(row.localAgentId, text(args.prompt, 48000), behavior);
+          return this.#transition(row, "working", "Follow-up sent.");
+        }
+        if (name === "mesh_cancel_agent") {
+          if (!["working", "input_required"].includes(row.state)) denied();
+          await host.cancelAgent(row.localAgentId, { archive: args.archive === true });
+          return this.#transition(row, "canceled", "Remote agent stopped.");
+        }
+        denied();
+      }
       if (row?.localAgentId) return row;
       const { host } = this.config;
       const now = new Date().toISOString();

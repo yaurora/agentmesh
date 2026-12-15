@@ -6,7 +6,10 @@ import { serverHost } from "./host.mjs";
 
 async function pair(t) {
   const wakeups = [], created = [], events = [];
+  const commands = [];
   const agent = {
+    async refresh() { return { agent: { status: "running", cwd: "/tmp", pendingPermissions: [] } }; },
+    async archive() { events.push("archive"); },
     id: "remote",
     async send(...args) { wakeups.push(args); },
     timeline: { async refetch(options) {
@@ -30,7 +33,11 @@ async function pair(t) {
   async function host(id) {
     const node = await startNode(t, "tcp", id);
     const server = await serverHost(t, node.dataDir, {
-      paseo, settings: { nodeTransport: "tcp", nodePort: node.server.address().port,
+      async execCommand(command, args) {
+        commands.push([command, ...args]);
+        return { stdout: "# branch.oid abcdef123456\n# branch.head main\n? change\n" };
+      },
+      paseo, settings: { paseoPath: "/bin/paseo", nodeTransport: "tcp", nodePort: node.server.address().port,
         allowedProjectIds: ["repo"], defaultProvider: "codex", defaultModel: "test" },
     });
     await t.waitFor(async () => {
@@ -55,7 +62,7 @@ async function pair(t) {
     title: "Task", prompt: "Review", idempotencyKey: "key",
   });
   assert.equal(result.isError, false, result.text);
-  return { a, b, execute, agent, wakeups, created, events, meshTaskId: result.structuredContent.meshTaskId };
+  return { a, b, commands, execute, agent, wakeups, created, events, meshTaskId: result.structuredContent.meshTaskId };
 }
 
 test("Paseo spawn enforces host defaults and wakes the caller with only the settled turn", async t => {
@@ -86,4 +93,20 @@ test("live task subscribers share transitions, release independently and notify 
   assert.ok(Buffer.byteLength(JSON.stringify(alert.data)) <= 1024 && Buffer.byteLength(JSON.stringify(alert.open)) <= 1024);
   assert.ok(alert.title.length <= 160 && alert.body.length <= 500);
   await cleanup();
+});
+test("task controls inspect live Git state, preserve prompt behavior and stop without archive", async t => {
+  const { execute, commands, wakeups, events, meshTaskId } = await pair(t);
+  assert.equal((await execute("mesh_send_task", { meshTaskId, prompt: "next", behavior: "steer" })).isError, false);
+  assert.deepEqual(wakeups[0], ["next", { activeTurnBehavior: "steer" }]);
+  const result = await execute("mesh_task_status", { meshTaskId });
+  assert.deepEqual(result.structuredContent.task.git, { branch: "main", headSha: "abcdef123456", dirty: true });
+  assert.equal((await execute("mesh_cancel_task", { meshTaskId })).isError, false);
+  assert.deepEqual(commands.at(-1), ["/bin/paseo", "agent", "stop", "remote"]);
+  assert.ok(!events.includes("archive"));
+});
+
+test("unexpected agent close fails the remote task and wakes the caller", async t => {
+  const { b, agent, wakeups } = await pair(t);
+  await b.server.hook("agent.close.after", { agent });
+  await t.waitFor(() => assert.match(wakeups[0][0], /closed/));
 });

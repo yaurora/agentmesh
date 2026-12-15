@@ -91,3 +91,42 @@ test("completion wakes only the caller once despite retries, duplicates and forg
   assert.equal(a.host.wakeups.length, 1);
   assert.equal((await MeshTaskStore.open(a.node.dataDir)).get(meshTaskId)?.state, "completed");
 });
+
+test("follow-up, activity, cancellation and restart reconciliation remain scoped to the original task", async t => {
+  const { a, b } = await taskPair(t);
+  const { meshTaskId } = await a.tasks.spawn("caller", spawn);
+  for (const behavior of ["queue", "steer", "interrupt"] as const) {
+    await a.tasks.send(meshTaskId, "again", behavior);
+    assert.deepEqual(b.host.prompts.at(-1), ["agent-1", "again", behavior]);
+  }
+  const result = await a.tasks.status(meshTaskId);
+  assert.deepEqual(result.entries, ["activity"]);
+  assert.equal(result.task.git?.branch, "main");
+  b.host.stopFails = true;
+  await assert.rejects(a.tasks.cancel(meshTaskId));
+  assert.equal(b.store.get(meshTaskId)?.state, "working");
+  b.host.stopFails = false;
+  await a.tasks.cancel(meshTaskId);
+  assert.equal(b.store.get(meshTaskId)?.state, "canceled");
+  assert.deepEqual(b.host.stopped, [["agent-1", false]]);
+  await t.waitFor(() => assert.equal(a.host.wakeups.length, 1));
+  const next = await a.tasks.spawn("caller", { ...spawn, idempotencyKey: "next" });
+  b.node.faults.set("/mesh/a/mcp/paseo", { status: 503 });
+  b.tasks.stop();
+  b.host.dead = true;
+  const restarted = new TaskCoordinator({ ...b.config, store: await MeshTaskStore.open(b.node.dataDir) });
+  t.after(() => restarted.stop());
+  await restarted.reconcile();
+  assert.equal(restarted.store.get(next.meshTaskId)?.state, "failed");
+  assert.equal(b.host.spawns.length, 2);
+});
+
+test("caller wakes once by polling when completion was missed", async t => {
+  const { a, b } = await taskPair(t);
+  await a.tasks.spawn("caller", spawn);
+  b.node.faults.set("/mesh/a/mcp/paseo", { status: 503 });
+  await b.tasks.settle("agent-1", "completed", "missed");
+  await a.tasks.reconcile();
+  await a.tasks.reconcile();
+  assert.deepEqual(a.host.wakeups, [["caller", "missed"]]);
+});

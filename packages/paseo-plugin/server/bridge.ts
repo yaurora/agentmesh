@@ -62,7 +62,7 @@ export function registerBridge(server: PluginServerContext) {
       tasks = new TaskCoordinator({ client, host, store, allowedProjectIds, serviceName: state.values.mcpServiceName });
       for (const listener of listeners) listener();
       const next = await startInspectionBridge({ client, host, tasks, dataDir, port: bridgePort, allowedProjectIds });
-      if (current === generation) bridge = next;
+      if (current === generation) { bridge = next; tasks.start(); }
       else await next.close();
     }).catch(() => {
       console.error({ component: "agentmesh", message: "Check host settings, bridge.token permissions and bridge port." });

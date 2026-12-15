@@ -1,3 +1,6 @@
+import { delimiter, isAbsolute, join } from "node:path";
+import { access } from "node:fs/promises";
+import { constants } from "node:fs";
 import { meshSettings } from "../shared/settings";
 import type { TaskHost, HostWorkspace, Worktree } from "@agentmesh/core";
 import { createPaseoClient, type PaseoApi, type PaseoClient } from "@getpaseo/client";
@@ -87,6 +90,62 @@ export class PaseoRuntimeAdapter implements TaskHost {
       ...options, config: { provider: defaultProvider + "/" + model, toolPolicy },
     });
     return { agentId: agent.id, workspaceId };
+  }
+
+  async sendPrompt(agentId: string, prompt: string, behavior: "queue" | "steer" | "interrupt") {
+    const api = await this.#api();
+    await api.agents.ref(agentId).send(prompt, { activeTurnBehavior: behavior });
+  }
+
+  async getAgentActivity(agentId: string, limit: number) {
+    const api = await this.#api();
+    const { entries } = await api.agents.ref(agentId).timeline.refetch({ direction: "tail", limit });
+    return { entries: entries.slice(-limit).map(({ item, timestamp, turnId }) => ({
+      type: item.type, timestamp, turnId,
+      ...(item.type === "assistant_message" ? { text: item.text.slice(0, 2000) } : {}),
+    })) };
+  }
+
+  async getAgentStatus(agentId: string) {
+    const api = await this.#api();
+    const ref = api.agents.ref(agentId);
+    const snapshot = (await ref.refresh())?.agent;
+    if (!snapshot || snapshot.archivedAt || snapshot.status === "closed") return { state: "closed" as const };
+    if (snapshot.status === "error") return { state: "failed" as const };
+    const idle = snapshot.status === "idle" && !snapshot.activeTurn && !snapshot.nextTurnPending && !snapshot.pendingPermissions.length;
+    const result: Awaited<ReturnType<TaskHost["getAgentStatus"]>> = { state: idle ? "idle" : "running" };
+    if (idle) {
+      const { entries } = await ref.timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
+      for (const { item } of entries) if (item.type === "assistant_message") result.summary = item.text;
+    }
+    try {
+      const { stdout } = await execCommand("git", ["status", "--porcelain=v2", "--branch"], { cwd: snapshot.cwd, timeout: 5000 });
+      const branch = /^# branch.head (.+)$/m.exec(stdout)?.[1];
+      const headSha = /^# branch.oid ([0-9a-f]+)$/m.exec(stdout)?.[1];
+      result.git = { ...(branch ? { branch } : {}), ...(headSha ? { headSha } : {}), dirty: /^[12u?] /m.test(stdout) };
+    } catch {
+      // Non-Git workspaces have no Git metadata.
+    }
+    return result;
+  }
+
+  async cancelAgent(agentId: string, { archive }: { archive: boolean }) {
+    let path = this.policy.paseoPath;
+    if (!path) {
+      const names = process.platform === "win32" ? ["paseo.exe", "paseo.cmd", "paseo.bat"] : ["paseo"];
+      search: for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+        if (!isAbsolute(dir)) continue;
+        for (const name of names) {
+          const candidate = join(dir, name);
+          try { await access(candidate, constants.X_OK); } catch { continue; }
+          path = candidate;
+          break search;
+        }
+      }
+    }
+    if (!path || !isAbsolute(path)) throw new Error("Configure the absolute Paseo executable.");
+    await execCommand(path, ["agent", "stop", agentId], { timeout: 15000 });
+    if (archive) await (await this.#api()).agents.ref(agentId).archive();
   }
 
   async deliverWakeup(agentId: string, summary: string) {
