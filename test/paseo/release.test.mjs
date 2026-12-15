@@ -14,7 +14,12 @@ test("standalone release packs all runtime entries without a workspace or lifecy
   assert.equal(pkg.name, "@agentmesh/paseo");
   assert.equal(pkg.dependencies, undefined);
   assert.equal(pkg.scripts, undefined);
-  const npm = args => execFileSync(process.execPath, [process.env.npm_execpath, ...args, "--ignore-scripts"], { cwd, encoding: "utf8" });
+  // A user-level allowlist exported by npm test is invalid as a nested install flag.
+  const env = { ...process.env };
+  delete env.npm_config_allow_scripts;
+  const npm = args => execFileSync(process.execPath, [process.env.npm_execpath, ...args, "--ignore-scripts"], {
+    cwd, env, encoding: "utf8",
+  });
   npm(["ci", "--omit=dev", "--no-audit"]);
   const [{ files }] = JSON.parse(npm(["pack", "--dry-run", "--json"]));
   const manifest = JSON.parse(read("paseo-plugin.json"));
