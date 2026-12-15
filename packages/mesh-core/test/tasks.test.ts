@@ -148,6 +148,7 @@ test("task credentials are scoped and revoked, and a failed mint or readiness pr
   a.node.faults.set("/oauth/token", { status: 403 });
   await assert.rejects(a.tasks.spawn("caller", spawn), { code: "FORBIDDEN" });
   assert.ok(!a.node.requests.includes(path));
+  assert.equal(a.store.list()[0]?.state, "failed");
   a.node.faults.delete("/oauth/token");
   a.node.faults.set("/readyz", { status: 503 });
   await assert.rejects(a.tasks.spawn("caller", spawn), { code: "UNREADY" });
@@ -196,4 +197,21 @@ test("spawn and permission audit events omit prompts, permission payloads and ra
     assert.ok(Number.isFinite(Date.parse(entry.timestamp)));
     assert.deepEqual(entry, { timestamp: entry.timestamp, callerPeerId: "a", meshTaskId, projectId: "alpha", outcome: entry.outcome });
   }
+});
+
+test("settings changes revoke callbacks for an old project or local peer", async t => {
+  const { a, b } = await taskPair(t);
+  const { meshTaskId } = await a.tasks.spawn("caller", spawn);
+  b.tasks.stop();
+  for (const config of [{ allowedProjectIds: [] }, { client: a.node.client }]) {
+    const next = new TaskCoordinator({ ...b.config, ...config });
+    await next.permission("agent-1", { kind: "tool", permissionId: "p", toolName: "private" });
+    await next.settle("agent-1", "completed", "private");
+    await next.reconcile();
+    next.stop();
+    assert.equal(b.store.get(meshTaskId)?.state, "working");
+    assert.equal(b.store.get(meshTaskId)?.pendingPermission, undefined);
+    assert.equal(b.store.get(meshTaskId)?.git, undefined);
+  }
+  assert.equal(a.host.wakeups.length, 0);
 });
