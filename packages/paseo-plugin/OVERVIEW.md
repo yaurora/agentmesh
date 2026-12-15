@@ -1,0 +1,19 @@
+Agent Mesh Bridge connects Paseo to other machines enrolled in Google Agent Mesh. The Mesh screen shows peers, verified labels, available services and delegated work. Agents can inspect allowed projects, request a worktree and follow the remote task from the originating conversation.
+
+## How it works
+
+The plugin talks to the local mesh node. The node routes requests to a peer, where a loopback bridge checks a private bearer token and limits operations to projects the operator selected. The remote Paseo daemon runs delegated work. Requests for permission return to the caller for review.
+
+## Setup
+
+Use Paseo 0.21.3 or later and an enrolled agentmesh-node on each machine. Choose the projects to share in Mesh settings. The default list is empty. Check the generated service definitions against the node configuration and run Doctor. Keep the bridge token file private.
+
+On macOS and Linux the default connection uses an owner-only Unix socket. Windows uses loopback mutual TLS with a trusted CA, client certificate, private key and api-token file. Restrict those files to the daemon account. The node and plugin must use matching ports.
+
+Gateway wrapping, raw MCP access and native host pairing are optional. If sessions must depend on the launch wrapper, mark the plugin as required with `paseo plugin require agentmesh`. Pairing gives native access to the other Paseo host. Enable it only for trusted peers.
+
+## Data and limits
+
+Prompts, tool results, task summaries, permission requests and Git information may travel to the selected peer and the configured agent providers. The daemon keeps task records locally. Never put credentials in prompts, service descriptions or project labels.
+
+Remote actions require a ready mesh and a trusted caller identity at the receiving bridge. A node that does not forward verified caller identity cannot authorize those actions. Discovery alone grants no project access.
