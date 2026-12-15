@@ -214,8 +214,16 @@ On 2026-12-15, two Macs on one LAN ran the standalone npm package in isolated Pa
 - The caller discovered the provider's MCP and A2A services. An external `@agentmesh/core` client submitted an A2A 1.0 task to the provider and received the expected reply after observing submitted, working and completed states.
 - The caller's agent used `mesh_spawn_task` to branch a remote worktree and ended its turn. A remote tool request woke the caller through `queue`. Denying it in the workspace panel returned the decision to the remote agent. Both task stores recorded completion with the expected denial marker, and a second queued message woke the caller.
 - With explicit peer approval and relay enabled, **Pair Native Host** connected to the expected Paseo server ID over the E2EE relay. Unpair removed the registration. The provider had no active Tailscale address. Direct pairing remains unverified.
-- **Gateway routing failed the release check.** With the composer toggle enabled, a test launcher scoped the real node to an isolated offline gateway. It observed `wrap -- codex` and the gateway created a session. Codex returned the requested marker, yet the gateway's aggregate request and blocked counts were both zero. The transport used for inference remains unknown. Neither the wrap pill nor requiring the plugin proves provider traffic is confined. Before release, verify an allowed inference is metered and an offline request is denied through the same provider configuration.
+- **Initial gateway check failed with the environment-only wrapper.** With the composer toggle enabled, a test launcher scoped the real node to an isolated offline gateway. It observed `wrap -- codex` and the gateway created a session. Codex returned the requested marker, yet the gateway's aggregate request and blocked counts were both zero. See the [Codex routing check](#codex-gateway-routing) for the fix and its scope.
 - Inspected the Mesh screen, workspace panel, composer pill and popover, gateway toggle and Settings/Doctor in light and dark Paseo Web layouts at wide and compact widths. A full-length peer ID exposed clipping in the task card. After constraining the heading to its row, the panel and popover displayed the full ID. Doctor now recognizes the pinned node's development version. The packed manifest includes three English screenshots with sample data. Human desktop and mobile sign-off remains open.
+
+#### Codex gateway routing
+
+On 2026-12-15, Codex 0.177.4 selected its built-in `openai` provider when the wrapper supplied only environment variables. An isolated `codex app-server` with no account credentials and an outbound HTTPS proxy rejecting connections reached the turn deadline with zero inference requests recorded by the gateway. An explicit Responses provider sent the same public-model request to the gateway and received HTTP 403 in offline mode.
+
+The [Codex routing patch](../../patches/agentmesh-node-codex-routing.patch) adds a wrapper protocol identified by `agentmesh-node wrap --version` returning `wrap version codex-responses-v1`. The wrapper configures the app-server process with a dedicated `agentmesh` Responses provider, the gateway's loopback URL and an environment key reference to `AGENTMESH_SESSION_TOKEN`. It disables stream retries for this provider so a denied prompt is not resubmitted. The token stays out of arguments and config files. No user Codex settings are changed.
+
+Rechecked with the packaged plugin, Paseo 0.21.3 and a disposable offline gateway. A loopback Responses fixture classified as on-device returned a unique marker to the agent. The gateway metered one request and the fixture received no bearer. A public model then produced one metered denial and no fixture call. Replacing the launcher with the previous build stopped agent creation in `agent.open.before`. The fixture tests inference routing without paid inference. This covers fresh sessions with the built-in Codex provider. Custom providers, existing thread migrations and other harnesses were not verified. A launch wrapper does not isolate general network traffic.
 
 ### 3.3 Read-only MCP inspection (#5)
 
@@ -487,6 +495,7 @@ Verified against Paseo `0.21.3` (`@getpaseo/plugin@0.21.3`, `@getpaseo/client@0.
   - Read cached `agentmesh-node` readiness and cached provider `launchWrap` flags (never block session open on network discovery or `paseo.providers.snapshot()`).
   - Never `await` writes to the opening agent (`setMetadata`, `setLabels`, etc.) inside `agent.open.before` (would deadlock until the 30 s hook timeout).
   - **Optional `wrap` (applies to `interactive` and `history` opens):** If `enableGatewayWrap` is enabled (globally or via `request.metadata["agentmesh.wrap"] === true`), verify the resolved `agentmesh-node` path is an **absolute path** on the daemon host, verify the provider's cached snapshot reports `launchWrap: true`, and verify no conflicting `request.wrap` is already set before returning `wrap: [absAgentMeshNodePath, "wrap", "--"]`. Never return a bare binary name or set `wrap` on a provider with `launchWrap !== true` (both fail the open). A cold or unsupported provider cache and existing wrappers reject the requested wrap. Use `paseo plugin require agentmesh` for fail-closed enforcement across plugin crashes.
+  - **Built-in Codex:** For each wrapped `codex` open, check the local [wrapper protocol](#codex-gateway-routing) before returning the launch request. Missing support, execution errors and timeouts fail the open. Set `AGENTMESH_DATA_DIR` to the configured node directory and `AGENTMESH_EXPECTED_CLIENT=codex` in the launch environment. The patched wrapper rejects an unexpected harness, a non-loopback gateway or a missing session token. The launch prefix remains unchanged.
   - **Interactive-only injections:** Skip tools, MCP servers, and system prompts when `request.purpose === "history"` or `request.background` (when opted out):
     - If `request.capabilities.tools`: attach `defineAgentTool` tools (`mesh_discover_peers`, `mesh_spawn_task`, `mesh_send_task`, `mesh_task_status`, `mesh_cancel_task`, `mesh_call_a2a`), respecting `request.capabilities.disabledTools` and Paseo's `/^[a-z][a-z0-9_]*$/` (`<= 64` chars) naming rule.
     - If `request.capabilities.mcpServers` and `exposeRawMeshMcp` is enabled: inject `agentmesh: { type: "stdio", command: absAgentMeshNodePath, args: ["mcp-stdio"] }` (only when no name collision exists; returning `mcpServers` when `!request.capabilities.mcpServers` fails the open).
@@ -563,14 +572,17 @@ The [pinned node schema](https://github.com/google/agentmesh/blob/2cd63a2940231a
 
 The issuer validates the canonical libp2p ID and seals it into the task block. The client requires the same ID in the local exchange response before using the token. A missing or different ID triggers revocation and aborts the call. Each patched provider checks every bound block against its own libp2p identity, including MCP stream authorization. A missing identity or mismatched peer denies the request even when the service and operation match. Use compatible issuing and serving nodes for all delegated calls, including callbacks. Discovery requires no patch. The [two-Mac test](#two-mac-relay-validation) verified node-level caller forwarding separately from task attenuation.
 
-Build from a clean, disposable checkout of the pinned upstream revision with Go and `protoc` available. Set `BRIDGE_ROOT` to the absolute path of this repository. The patch uses zero context and must only be applied at the exact revision below.
+Build from a clean, disposable checkout of the pinned upstream revision with Go and `protoc` available. Set `BRIDGE_ROOT` to the absolute path of this repository. Both patches use zero context and require the exact revision below. The peer-binding patch is required for task delegation. The Codex routing patch is required on the launching host for wrapped Codex sessions.
 
 ```sh
 set -eu
 test "$(git rev-parse HEAD)" = 2cd63a2940231ab78ecb3b906af96bb149bce935
 git apply --index --unidiff-zero --whitespace=error "$BRIDGE_ROOT/patches/agentmesh-node-peer-binding.patch"
+git apply --index --unidiff-zero --whitespace=error "$BRIDGE_ROOT/patches/agentmesh-node-codex-routing.patch"
 GOBIN="$PWD/bin" go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
 PATH="$PWD/bin:$PATH" protoc --go_out=. --go_opt=paths=source_relative api/agentmesh.proto
 go test ./internal/node -run '^TestPeerBoundTaskExchange$'
+go test ./cmd/agentmesh-node -run '^TestCodex(AppServerRouting|UnexpectedLaunch)$'
 go build -o ./bin/agentmesh-node ./cmd/agentmesh-node
+./bin/agentmesh-node wrap --version
 ```
