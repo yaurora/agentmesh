@@ -1,7 +1,7 @@
 {
   "id": "agentmesh",
   "name": "Agent Mesh Bridge",
-  "description": "Discover mesh peers, verified labels and services from Paseo.",
+  "description": "Discover mesh peers and delegate work to allowed Paseo projects.",
   "media": [],
   "requirements": { "paseo": ">=0.21.3" }
 }
