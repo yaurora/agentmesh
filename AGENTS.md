@@ -2,7 +2,7 @@
 
 Zero-trust multi-machine agent orchestration plugin for Paseo (with a reusable mesh core for future Orca/CLI adapters), built on `google/agentmesh` with bidirectional A2A 1.0 + MCP and hybrid native Paseo host pairing.
 
-**Current state:** Ticket #2 implements Unix socket and authenticated loopback mTLS discovery with Seam 1. Live Windows verification is outstanding. Keep #4's Paseo contract platform-independent. Update this map when adding packages or canonical docs.
+**Current state:** Core discovery (#2) and the Paseo discovery tool, RPCs and Mesh screen (#4) have in-process contract coverage. Live Windows verification and standalone plugin packaging are outstanding. Update this map when adding packages or canonical docs.
 
 ## Repository map
 
@@ -16,8 +16,9 @@ Zero-trust multi-machine agent orchestration plugin for Paseo (with a reusable m
 
 - `packages/mesh-core/src/` — `@agentmesh/core` public exports in `index.ts`, discovery and transport in `client/`, host capability contract in `adapter/`. Protocol bridges and tasks are planned.
 - `packages/mesh-core/test/` — Seam 1 in-process node and in-memory host (`seam.ts`) plus discovery contract tests.
-- `packages/paseo-plugin/` — Private `@agentmesh/paseo` workspace with reserved `client/`, `server/`, `shared/`. Add the plugin manifest and two entry points in #4.
-- `scripts/check-core-imports.mjs` — Build and typecheck enforce local core and Node built-in imports. Only tests can import `node-forge` for temporary TLS certificates.
+- `packages/paseo-plugin/` — Private `@agentmesh/paseo` workspace. `index.server.ts` registers the hook and RPCs, `index.client.tsx` registers the Mesh screen and sidebar. Keep platform code in `client/` or `server/` and RPC schemas in `shared/`.
+- `test/paseo/` — Seam 2 SDK host, discovery and client rendering tests and negative import/DOM checks. Build the core before running individual test files.
+- `scripts/check-core-imports.mjs` and `scripts/check-paseo.mjs` — Build and typecheck enforce core isolation, plugin runtime boundaries and the client DOM audit. Only core tests can import `node-forge` for temporary TLS certificates.
 - `packages/orca-plugin/` — *(planned v2+)* Orca `trusted-worker` + panel adapter over `mesh-core`.
 
 From the root run `npm ci --ignore-scripts`, `npm run typecheck`, then `npm test` (includes build). No running daemon is required.

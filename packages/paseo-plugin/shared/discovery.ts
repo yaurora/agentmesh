@@ -1,0 +1,34 @@
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+const unavailable = z.object({
+  ready: z.literal(false),
+  error: z.object({ code: z.string(), message: z.string(), status: z.number().int().optional() }),
+});
+const ready = z.object({ ready: z.literal(true), localPeerId: z.string() });
+
+export const statusRpc = defineRpc({
+  name: "mesh.status",
+  input: z.strictObject({}),
+  output: z.discriminatedUnion("ready", [ready, unavailable]),
+});
+
+const type = z.enum(["mcp", "a2a", "acp", "inference"]);
+const labels = z.record(z.string(), z.string());
+const peer = z.object({
+  peerId: z.string(),
+  labels,
+  services: z.array(z.object({ name: z.string(), type })),
+});
+
+export const peersRpc = defineRpc({
+  name: "mesh.peers",
+  input: z.strictObject({
+    type: type.optional(),
+    labels: labels.optional().describe("Require every label to match exactly."),
+  }),
+  output: z.discriminatedUnion("ready", [
+    ready.extend({ peers: z.array(peer) }),
+    unavailable.extend({ peers: z.tuple([]) }),
+  ]),
+});

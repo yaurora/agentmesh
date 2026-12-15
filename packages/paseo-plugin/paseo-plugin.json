@@ -1,0 +1,7 @@
+{
+  "id": "agentmesh",
+  "name": "Agent Mesh Bridge",
+  "description": "Discover mesh peers, verified labels and services from Paseo.",
+  "media": [],
+  "requirements": { "paseo": ">=0.21.3" }
+}

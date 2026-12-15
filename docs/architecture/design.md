@@ -112,7 +112,7 @@ Configure the [node listener](https://github.com/google/agentmesh/blob/2cd63a294
 
 The client reads four operator-provisioned files from `dataDir` on each TCP refresh. `mesh-ca.pem` authenticates the server. `mesh-client.pem` and `mesh-client-key.pem` hold the client certificate chain and matching private key. `api-token` supplies `X-Mesh-Authentication: Bearer <api-token>`. Require current-user ownership, Unix mode `0600` for the key and token, and no group or other writes for certificates. On Windows, all four files require owner-only ACLs checked via PowerShell. Missing or rejected credentials clear readiness.
 
-`start()` refreshes immediately and every minute. Concurrent refreshes share one request sequence. Readers see the previous complete snapshot until the refresh succeeds or fails. `snapshot({ type, labels })` reads memory only, matching all requested labels and returning only matching services. Neither credentials nor raw HTTP responses are cached.
+`start()` refreshes immediately and every minute. Concurrent refreshes share one request sequence. Each refresh has a one-minute deadline. A full page without new services fails the refresh. Evidence reads run in bounded batches and stop on failure or disposal. Readers see the previous complete snapshot until the refresh succeeds or fails. `snapshot({ type, labels })` reads memory only, matching all requested labels and returning only matching services. Neither credentials nor raw HTTP responses are cached.
 
 | Core snapshot | Paseo behavior in #4 |
 | --- | --- |
@@ -120,7 +120,9 @@ The client reads four operator-provisioned files from `dataDir` on each TCP refr
 | `ready: true`, `localPeerId`, `peers` | `mesh.peers` and `mesh_discover_peers` return the same filtered data. Each peer carries `peerId`, `labels` and services with `type` and `name`. Zero matches is a successful result. |
 | `ready: false`, structured error, no peers | Clear prior results. Surface the error code, safe message and HTTP status when present. Never substitute an empty success or run a mesh request locally. |
 
-The server owns a single polling client and stops it on disposal. `agent.open.before` reads only cached state. Local sessions can open in all three states. Only a complete successful refresh restores readiness.
+The server owns a single polling client and stops it on disposal. `agent.open.before` and `mesh.status` call `client.status()` to read cached readiness and identity without copying the peer list. Local sessions can open in all three states. Only a complete successful refresh restores readiness.
+
+**Paseo discovery (#4).** The server resolves `AGENTMESH_DATA_DIR` or the [node's default user configuration directory](https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/internal/node/store.go). The server maps initial startup to the wire error code `STARTING`. `mesh.status` takes an empty object and returns readiness plus the local peer ID or a safe error. `mesh.peers` and `mesh_discover_peers` accept optional `type` and `labels` and include a peer list. The tool sets `isError` when discovery is unavailable. The Mesh screen queries the daemon cache by host ID. Only the core performs network discovery.
 
 **Setup and recovery (#6).** Doctor uses the same core checks and identifies the failing step, including credential access, certificate trust or expiry, bearer rejection, readiness and peer evidence. Show file names and remediation without exposing file contents. After an operator rotates credentials, the next refresh reads the replacement files. Keep the plugin bridge's inbound `bridge.token` separate from the node's `api-token`.
 

@@ -2,7 +2,7 @@
 
 Zero-trust, multi-machine agent orchestration for **Paseo** (with a reusable mesh core for future **Orca** and CLI adapters), built on [google/agentmesh](https://github.com/google/agentmesh).
 
-> **Status:** Core discovery supports Unix sockets and loopback mutual TLS. Verification on a Windows node remains open in #2. The Paseo workspace is a placeholder for #4. The full product scope below is planned.
+> **Status:** The core and Paseo workspace support discovery. The plugin contributes a Mesh sidebar row and screen, the `mesh_discover_peers` tool and `mesh.status` and `mesh.peers` RPCs. Live Windows validation, standalone distribution and the other orchestration features below are pending.
 
 ## Local development
 
@@ -17,6 +17,8 @@ npm test
 `npm run build` emits the core package. Create an `AgentMeshClient` with `{ dataDir }` for the platform default or `{ dataDir, transport: "tcp", port: 8080 }` for loopback mTLS. Use `await client.refresh()` for one refresh or `client.start()` and `client.stop()` for polling. Read `client.snapshot()` synchronously. A ready snapshot includes local identity and peer labels on both transports.
 
 Windows defaults to loopback mTLS. Configure the node with its server certificate, server key, trusted client CA and API token. Supply `mesh-ca.pem`, `mesh-client.pem`, `mesh-client-key.pem` and `api-token` in the client's data directory. See [file permissions and listener requirements](docs/architecture/design.md#31-local-agentmesh-node-client-agentmeshclient). Tests generate their own temporary credentials.
+
+The plugin reads the daemon's `AGENTMESH_DATA_DIR` or the platform's default `agentmesh` configuration directory. It uses the core's platform default transport. Run `npm run build` before running a single Seam 2 test with `node --test test/paseo/server.test.mjs` or `node --test test/paseo/client.test.mjs`. Standalone plugin packaging is tracked in #16.
 
 ## What this project builds
 
