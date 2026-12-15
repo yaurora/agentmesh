@@ -236,6 +236,9 @@ test("an input-required stream wakes the caller for a decision, then resumes and
   const outbound = new A2AClient(sender.client, tasks);
   t.after(() => { outbound.dispose(); tasks.stop(); });
   const { meshTaskId } = await outbound.call({ ...input, projectId: "alpha" }, "local-agent");
+  await assert.rejects(tasks.receive("builder", "mesh_deliver_callback", {
+    meshTaskId, seq: 99, state: "completed", lastSummary: "wrong protocol",
+  }), { code: "FORBIDDEN" });
   await peer.tasks.permission("agent-1", { permissionId: "ask", kind: "tool", toolName: "edit" });
   await t.waitFor(() => assert.equal(store.get(meshTaskId)?.state, "input_required"));
   assert.equal(store.get(meshTaskId)?.pendingPermission?.permissionId, "ask");

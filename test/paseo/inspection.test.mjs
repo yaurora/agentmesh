@@ -156,3 +156,20 @@ test("automatic transport on a Windows plugin host honors the configured TCP por
   await t.waitFor(async () => assert.equal((await host.rpc("mesh.status")).ready, true), { timeout: 3000 });
   assert.deepEqual(await ready(host), []);
 });
+
+test("a failed bridge bind blocks delegation until the listener can be restored", async t => {
+  const node = await startNode(t, "tcp");
+  const network = { nodeTransport: "tcp", nodePort: node.server.address().port };
+  const host = await serverHost(t, node.dataDir, { settings: network });
+  await host.update({ ...network, bridgePort: network.nodePort });
+  const launch = await host.open();
+  const tool = launch.tools.find(item => item.name === "mesh_spawn_task");
+  const reply = await host.execute(tool, {
+    peerId: "builder", projectId: "alpha", workspaceId: "ws", title: "Task", prompt: "Review",
+  });
+  assert.equal(reply.isError, true);
+  assert.match(reply.text, /bridge/i);
+  assert.ok(!node.requests.includes("/oauth/token"));
+  await host.update(network);
+  await t.waitFor(async () => assert.ok((await host.rpc("mesh.status")).ready));
+});

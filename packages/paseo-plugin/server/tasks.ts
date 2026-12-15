@@ -16,7 +16,7 @@ const spawnInput = z.strictObject({
 
 export function registerTasks(server: PluginServerContext, runtime: ReturnType<typeof registerBridge>) {
   function tasks() {
-    if (!runtime.tasks) throw new MeshError("UNREADY", "Wait for mesh task startup.");
+    if (!runtime.tasks) throw new MeshError("UNREADY", "Check mesh bridge startup, bridge.token permissions and the configured port.");
     return runtime.tasks;
   }
 

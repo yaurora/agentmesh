@@ -66,13 +66,17 @@ export function registerBridge(server: PluginServerContext) {
         });
       }
       if (current !== generation) return;
-      tasks = new TaskCoordinator({ client, host, store, allowedProjectIds, serviceName: state.values.mcpServiceName });
+      const coordinator = new TaskCoordinator({ client, host, store, allowedProjectIds, serviceName: state.values.mcpServiceName });
+      const next = await startInspectionBridge({
+        client, host, tasks: coordinator, dataDir, port: bridgePort, allowedProjectIds, pairing: pairingPolicy(state.values),
+      });
+      if (current !== generation) return next.close();
+      bridge = next;
+      tasks = coordinator;
+      const outbound = new A2AClient(client, tasks);
+      a2a = outbound;
+      tasks.start(() => outbound.reconcile());
       for (const listener of listeners) listener();
-      a2a = new A2AClient(client, tasks);
-      void client.refresh().then(() => a2a?.reconcile()).catch(() => {});
-      const next = await startInspectionBridge({ client, host, tasks, dataDir, port: bridgePort, allowedProjectIds, pairing: pairingPolicy(state.values) });
-      if (current === generation) { bridge = next; tasks.start(); }
-      else await next.close();
     }).catch(() => {
       console.error({ component: "agentmesh", message: "Check host settings, bridge.token permissions and bridge port." });
     });

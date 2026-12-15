@@ -124,9 +124,10 @@ export class TaskCoordinator {
   }
 
   #timer?: NodeJS.Timeout;
-  start() {
+  start(reconcileA2A: () => void) {
     if (this.#timer) return;
     const poll = async () => {
+      reconcileA2A();
       await this.reconcile();
       if (!this.#stopped) this.#timer = setTimeout(poll, 30_000).unref();
     };
@@ -169,9 +170,20 @@ export class TaskCoordinator {
       };
       if (row.direction !== "outbound" || row.callerAgentId !== callerAgentId) denied();
       if (row.remoteAgentId) return handle(row);
+      row.state = "submitted";
       await this.store.put(row);
       const args = { meshTaskId, projectId, callerServiceName: this.config.serviceName };
-      const call = (tool: string, input: object) => this.config.client.callMcp(calleePeerId, calleeServiceName, tool, { ...args, ...input });
+      const call = async (tool: string, input: object) => {
+        try {
+          return await this.config.client.callMcp(calleePeerId, calleeServiceName, tool, { ...args, ...input });
+        } catch (error) {
+          // Keep ambiguous transport failures available for reconciliation by task ID.
+          if (error instanceof MeshError && ["UNAUTHORIZED", "FORBIDDEN", "UNREADY", "INVALID_TOKEN", "PERMISSIONS"].includes(error.code)) {
+            await this.store.put({ ...row, state: "failed", updatedAt: new Date().toISOString() });
+          }
+          throw error;
+        }
+      };
       const workspace = request.createWorktree
         ? await call("mesh_create_workspace", { createWorktree: request.createWorktree })
         : { localWorkspaceId: request.workspaceId };
@@ -235,14 +247,15 @@ export class TaskCoordinator {
   }
 
   async reconcile() {
-    if (!this.config.client.status().ready) return;
+    const status = this.config.client.status();
+    if (!status.ready) return;
     for (const row of this.store.list()) {
       if (this.#stopped) return;
       if (!["working", "input_required", "submitted"].includes(row.state)) continue;
       try {
         if (row.direction === "outbound" && row.protocol === "mcp") {
           await this.#sync(row.meshTaskId, "mesh_get_task_status");
-        } else if (row.direction === "inbound" && this.config.allowedProjectIds.includes(row.projectId)) {
+        } else if (row.direction === "inbound" && row.calleePeerId === status.localPeerId && this.config.allowedProjectIds.includes(row.projectId)) {
           await this.#exclusive(row.meshTaskId, () => this.#refresh(this.store.get(row.meshTaskId)!));
         }
       } catch {
@@ -312,7 +325,9 @@ export class TaskCoordinator {
     if (row.protocol !== "mcp") return;
     for (const delay of [0, 200, 800, 3200]) {
       if (delay) await new Promise(resolve => setTimeout(resolve, delay).unref());
-      if (this.#stopped || this.store.get(row.meshTaskId)?.lastSeq !== row.lastSeq) return;
+      const status = this.config.client.status();
+      if (this.#stopped || !status.ready || row.calleePeerId !== status.localPeerId ||
+          !this.config.allowedProjectIds.includes(row.projectId) || this.store.get(row.meshTaskId)?.lastSeq !== row.lastSeq) return;
       try {
         await this.config.client.callMcp(row.callerPeerId, row.callerServiceName!, "mesh_deliver_callback", {
           meshTaskId: row.meshTaskId, state: row.state, seq: row.lastSeq, lastSummary: row.lastSummary, pendingPermission: row.pendingPermission, git: row.git,
@@ -333,7 +348,10 @@ export class TaskCoordinator {
   }
 
   inbound(agentId: string) {
-    return this.store.list().find(row => row.direction === "inbound" && row.localAgentId === agentId);
+    const status = this.config.client.status();
+    if (!status.ready || this.#stopped) return;
+    return this.store.list().find(row => row.direction === "inbound" && row.localAgentId === agentId &&
+      row.calleePeerId === status.localPeerId && this.config.allowedProjectIds.includes(row.projectId));
   }
 
   async settle(agentId: string, state: "completed" | "failed" | "canceled", summary: string, git?: GitStatus) {
@@ -351,6 +369,7 @@ export class TaskCoordinator {
     if (!object(args) || "cwd" in args || "path" in args || "projectPath" in args) denied();
     const meshTaskId = identifier(args.meshTaskId);
     if (name === "mesh_deliver_callback") {
+      if (this.store.get(meshTaskId)?.protocol !== "mcp") denied();
       await this.callback(peerId, args);
       return { ok: true };
     }
