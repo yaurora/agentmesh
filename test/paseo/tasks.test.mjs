@@ -25,6 +25,7 @@ async function pair(t, notify) {
   const workspace = { id: "ws", projectId: "repo", name: "New", directory: "/tmp",
     agents: { async create(request) { created.push(request); return agent; } } };
   const paseo = {
+    providers: { async listModels() { return { models: [] }; } },
     agents: { ref: () => agent },
     projects: { async list() { return { projects: [{ projectId: "repo", projectDisplayName: "Repo", projectRootPath: "/tmp" }] }; } },
     workspaces: {
@@ -68,6 +69,33 @@ async function pair(t, notify) {
   assert.equal(result.isError, false, result.text);
   return { a, b, commands, execute, agent, wakeups, created, events, meshTaskId: result.structuredContent.meshTaskId };
 }
+
+test("a host refusal after worktree creation fails both records and retry reuses the workspace", async t => {
+  const { a, b, execute, created } = await pair(t);
+  const settings = { nodeTransport: "tcp", nodePort: b.node.server.address().port,
+    allowedProjectIds: ["repo"], defaultProvider: "codex" };
+  async function configure(defaultModel) {
+    await b.server.update({ ...settings, defaultModel });
+    await t.waitFor(async () => assert.ok((await b.server.rpc("mesh.status")).ready));
+  }
+  const request = { peerId: "b", projectId: "repo", createWorktree: { action: "branch-off", baseBranch: "main" },
+    title: "Task", prompt: "Review", idempotencyKey: "no-model" };
+  await configure(null);
+  const rejected = await execute("mesh_spawn_task", request);
+  assert.equal(rejected.isError, true);
+  assert.equal(created.length, 3);
+  for (const { server } of [a, b]) {
+    const snapshots = [];
+    const stop = await server.subscribe("mesh.events", snapshot => snapshots.push(snapshot));
+    await stop();
+    assert.deepEqual(snapshots.at(-1).tasks.map(task => task.state).sort(), ["failed", "working"]);
+  }
+  assert.match(rejected.text, /model/i);
+  await configure("test");
+  const retry = await execute("mesh_spawn_task", request);
+  assert.equal(retry.isError, false, retry.text);
+  assert.equal(created.length, 4);
+});
 
 test("Paseo spawn enforces host defaults and wakes the caller with only the settled turn", async t => {
   const { b, agent, wakeups, created, events } = await pair(t);

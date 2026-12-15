@@ -312,3 +312,40 @@ test("a temporary A2A gateway outage resumes GetTask without another submission"
   assert.deepEqual(methods, ["SendMessage", "GetTask", "GetTask"]);
   assert.equal(host.wakeups.length, 1);
 });
+
+test("reconciliation notices a peer resolving input without waking twice for the same request", async t => {
+  const methods: string[] = [];
+  let completed = false;
+  const node = await external(t, async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { method, id } = JSON.parse(body);
+    methods.push(method);
+    const task = { id: "existing", status: completed ? { state: "TASK_STATE_COMPLETED" } : {
+      state: "TASK_STATE_INPUT_REQUIRED", message: { parts: [{ text: "Approve?" }],
+        metadata: { permission: { kind: "tool", permissionId: "ask", toolName: "edit" } } },
+    } };
+    res.end(JSON.stringify({ jsonrpc: "2.0", id, result: method === "SendMessage" ? { task } : task }));
+  });
+  const store = await MeshTaskStore.open(node.dataDir);
+  const host = new MemoryHost();
+  const tasks = new TaskCoordinator({ store, host, client: node.client, allowedProjectIds: [], serviceName: "coding" });
+  const outbound = new A2AClient(node.client, tasks);
+  t.after(() => { outbound.dispose(); tasks.stop(); });
+  const { meshTaskId } = await outbound.call(input, "local-agent");
+  assert.equal(store.get(meshTaskId)?.pendingPermission?.permissionId, "ask");
+  await t.waitFor(() => {
+    if (methods.length === 1) outbound.reconcile();
+    assert.equal(methods.length, 2);
+    assert.equal(node.grants.size, 0);
+  });
+  assert.equal(host.wakeups.length, 1);
+  completed = true;
+  await t.waitFor(() => {
+    outbound.reconcile();
+    assert.equal(store.get(meshTaskId)?.state, "completed");
+  });
+  assert.equal(store.get(meshTaskId)?.pendingPermission, undefined);
+  assert.deepEqual(methods, ["SendMessage", "GetTask", "GetTask"]);
+  assert.equal(host.wakeups.length, 2);
+});

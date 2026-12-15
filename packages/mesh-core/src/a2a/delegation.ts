@@ -54,7 +54,9 @@ export class A2AClient {
     try {
       for await (const update of updates) {
         if (this.tasks.store.get(row.meshTaskId)?.state === "canceled") return;
-        if (update.state !== row.state || update.lastSummary) await this.#record(row, update);
+        if (update.state !== row.state || update.lastSummary || update.state === "input_required") {
+          await this.#record(row, update);
+        }
       }
     } catch (error) {
       if (this.#shutdown.signal.aborted || this.tasks.store.get(row.meshTaskId)?.state === "canceled") return;
@@ -103,7 +105,7 @@ export class A2AClient {
     if (!status.ready || this.#shutdown.signal.aborted) return;
     for (const row of this.tasks.store.list()) {
       if (row.protocol !== "a2a" || row.direction !== "outbound" || row.callerPeerId !== status.localPeerId ||
-          !row.remoteTaskId || !["working", "submitted"].includes(row.state) || this.#active.has(row.meshTaskId)) continue;
+          !row.remoteTaskId || !["working", "submitted", "input_required"].includes(row.state) || this.#active.has(row.meshTaskId)) continue;
       void this.#watch(row, this.client.delegateA2A({
         peerId: row.calleePeerId, serviceName: row.calleeServiceName, taskId: row.remoteTaskId,
       }, this.#shutdown.signal));
