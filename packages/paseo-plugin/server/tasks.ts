@@ -1,0 +1,59 @@
+import { MeshError, type TaskCoordinator } from "@agentmesh/core";
+import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import type { registerBridge } from "./bridge";
+
+const id = z.string().min(1).max(256);
+const spawnInput = z.strictObject({
+  peerId: id, serviceName: id.optional(), projectId: id, title: id, prompt: z.string().min(1).max(48000),
+  workspaceId: id.optional(), idempotencyKey: id.optional(),
+  createWorktree: z.strictObject({
+    action: z.enum(["branch-off", "checkout"]), branchName: id.optional(), refName: id.optional(), baseBranch: id.optional(),
+    checkoutSource: z.strictObject({ kind: z.literal("change_request"), forge: id, number: z.int().positive() }).optional(),
+  }).optional(),
+}).refine(value => Boolean(value.workspaceId) !== Boolean(value.createWorktree), "Select a workspace or request a worktree.");
+
+export function registerTasks(server: PluginServerContext, runtime: ReturnType<typeof registerBridge>) {
+  function tasks() {
+    if (!runtime.tasks) throw new MeshError("UNREADY", "Wait for mesh task startup.");
+    return runtime.tasks;
+  }
+
+  function tool<S extends z.ZodType>(name: string, description: string, input: S,
+      run: (tasks: TaskCoordinator, input: z.output<S>, agentId: string, workspaceId: string | null) => Promise<unknown>) {
+    return defineAgentTool({
+      name, description, input,
+      async execute(args, { agent, paseo }) {
+        runtime.host.capture(paseo);
+        try {
+          const structuredContent = await run(tasks(), args, agent.id, agent.workspaceId);
+          return { isError: false, text: JSON.stringify(structuredContent), structuredContent };
+        } catch (error) {
+          const message = error instanceof MeshError ? error.message : "Mesh task failed. Check host settings and access.";
+          return { isError: true, text: message };
+        }
+      },
+    });
+  }
+
+  const tools = [
+    tool("mesh_spawn_task", "Delegate to a remote workspace or create an isolated worktree.", spawnInput,
+      (tasks, args, agentId, workspace) => tasks.spawn(agentId, args, workspace)),
+  ];
+  const removers = [
+    server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
+      runtime.host.capture(paseo);
+      const coordinator = runtime.tasks;
+      if (!coordinator?.inbound(agent.id)) return;
+      let summary: string = outcome.kind;
+      if (turnId) {
+        const page = await paseo.agents.ref(agent.id).timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
+        for (const entry of page.entries) {
+          if (entry.turnId === turnId && entry.item.type === "assistant_message") summary = entry.item.text;
+        }
+      }
+      await coordinator.settle(agent.id, outcome.kind, summary);
+    }),
+  ];
+  return { tools, async dispose() { for (const remove of removers) await remove(); } };
+}

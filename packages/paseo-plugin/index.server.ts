@@ -1,4 +1,5 @@
 import { registerSetup } from "./server/doctor";
+import { registerTasks } from "./server/tasks";
 import { registerBridge } from "./server/bridge";
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
 import { discovery, discoveryStatus } from "./server/discovery";
@@ -29,14 +30,16 @@ export default function contribute(server: PluginServerContext) {
       };
     },
   });
+  const tasks = registerTasks(server, runtime);
   const remove = server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     runtime.host.capture(paseo);
     const { capabilities } = request;
-    if (request.purpose === "history" || !capabilities.tools ||
-        capabilities.disabledTools.includes(tool.name) ||
-        request.tools.some(existing => existing.name === tool.name)) return;
-    const launch = { ...request, tools: [...request.tools, tool] };
-    if (capabilities.appendSystemPrompt) {
+    if (request.purpose === "history" || !capabilities.tools) return;
+    const additions = [tool, ...tasks.tools].filter(candidate =>
+      !capabilities.disabledTools.includes(candidate.name) && !request.tools.some(existing => existing.name === candidate.name));
+    if (!additions.length) return;
+    const launch = { ...request, tools: [...request.tools, ...additions] };
+    if (capabilities.appendSystemPrompt && additions.includes(tool)) {
       const snapshot = discoveryStatus(runtime.client);
       const node = snapshot.ready ? `Local mesh peer: ${snapshot.localPeerId}.` : "Mesh discovery is not ready yet.";
       launch.appendSystemPrompt = [...(request.appendSystemPrompt ?? []),
@@ -46,6 +49,7 @@ export default function contribute(server: PluginServerContext) {
   });
   return async () => {
     await remove();
+    await tasks.dispose();
     await runtime.dispose();
   };
 }

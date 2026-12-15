@@ -4,6 +4,7 @@ import { serverHost } from "./host.mjs";
 import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
 
 const name = "mesh_discover_peers";
+const taskTools = ["mesh_spawn_task"];
 
 test("tool and RPC share the latest filtered snapshot without fetching during open", { skip: process.platform === "win32" }, async t => {
   const node = await startNode(t, "unix");
@@ -32,7 +33,7 @@ test("interactive opens attach discovery and routing guidance within the cached 
   const start = performance.now();
   const launch = await host.open({ appendSystemPrompt: ["Existing instructions"] });
   assert.ok(performance.now() - start < 250);
-  assert.deepEqual(launch.tools.map(tool => tool.name), [name]);
+  assert.deepEqual(launch.tools.map(tool => tool.name), [name, ...taskTools]);
   assert.equal(launch.appendSystemPrompt[0], "Existing instructions");
   assert.match(launch.appendSystemPrompt[1], /mesh_discover_peers/);
   assert.deepEqual(launch.mcpServers, {});
@@ -46,11 +47,14 @@ test("history, tool policy, collisions and prompt capability are respected indep
     [{ tools: [{ name }] }, {}],
   ]) {
     const launch = await host.open(fields, caps);
-    assert.deepEqual(launch.tools, fields.tools ?? []);
+    assert.deepEqual(launch.tools.map(tool => tool.name), [
+      ...(fields.tools ?? []).map(tool => tool.name),
+      ...(fields.purpose === "history" || caps.tools === false ? [] : taskTools),
+    ]);
     assert.equal(launch.appendSystemPrompt, undefined);
   }
   const toolOnly = await host.open({ tools: [prior] }, { appendSystemPrompt: false, mcpServers: false });
-  assert.deepEqual(toolOnly.tools.map(tool => tool.name), ["existing", name]);
+  assert.deepEqual(toolOnly.tools.map(tool => tool.name), ["existing", name, ...taskTools]);
   assert.equal(toolOnly.appendSystemPrompt, undefined);
 });
 
