@@ -189,7 +189,23 @@ Single observations in milliseconds, including MCP initialization and echo, are 
 | Agent Card | 21 | 17 |
 | A2A GetTask | 24 | 14 |
 
-The two-host deployment gate remains open. Separate NATs, production enrollment, the selected network path, and a real Paseo workspace listing and prompt through `mcp-stdio` still require verification.
+#### Two-Mac relay validation
+
+On 2026-12-15, two arm64 Macs (macOS 26.5.1 and 27.0.1) ran separate patched nodes at the revision above. B hosted a disposable TLS `agentmesh-one` control plane and router behind a TCP forwarder restricted to the two test hosts. Both nodes enrolled by bootstrap token. Policy bound the caller and publisher grants to the individual test peer IDs. Node APIs used owner-only Unix sockets.
+
+The nodes shared a private LAN. A's connection log for B showed an active `/wss/p2p/<router>/p2p-circuit` connection during both the synthetic probes and the built-in Paseo test. The node sockets showed connections to the router listener. This confirms relay use. It leaves separate-NAT traversal and direct transport negotiation unverified.
+
+All six caller checks passed. All ten remote backend requests, including MCP initialization and both Agent Card fetches, had a valid bearer and exactly one `X-Peer-Id` matching A. Sending B's ID in that header on the second round still yielded A's ID. Local readiness probes received the bearer without a remote ID. Both remote routes also carried `X-Mesh-Actor-Node`, `X-Mesh-Origin`, `X-Mesh-Principal`, `X-Mesh-Roles`, `X-Forwarded-Host` and `X-Forwarded-Proto`. No dedicated OIDC subject or label header was observed during bootstrap enrollment. Header names alone do not establish claim semantics. Both cards exposed the expected JSON-RPC 1.0 interface under A's local mesh URL.
+
+| Request | Normal (ms) | Conflicting peer ID (ms) |
+| --- | ---: | ---: |
+| MCP initialization and echo | 143 | 53 |
+| Agent Card | 35 | 13 |
+| A2A GetTask | 17 | 16 |
+
+Paseo 0.21.3 on B returned HTTP 404 for `POST /mcp`. The daemon log and the published `@getpaseo/server@0.21.3` bootstrap identified `/mcp/agents`. It returned HTTP 401 without a bearer. The [isolated smoke test](../runbooks/m0.md#verify-paseo-and-the-network-path-separately) used that route with the disposable daemon's own credential. The plugin's separate `/mcp` path is unchanged.
+
+On A, `agentmesh-node mcp-stdio --auto-start=false --watch-interval=0` exposed the remote catalog. Via `call_remote_tool`, `list_workspaces` returned B's single empty test workspace (250 ms), `create_agent` started one Codex agent with a test prompt (5,209 ms to acknowledgment), and `get_agent_activity` retrieved the reply (125 ms). Each measurement includes starting a fresh stdio client and initialization. The reply was observed within 17,065 ms of submission including the delay before reading activity. The reply matched B's local assistant message and the workspace remained clean. These are individual observations. No plugin task credentials or native pairing were exercised. The test services, credentials and temporary homes were removed.
 
 ### 3.3 Read-only MCP inspection (#5)
 
@@ -535,7 +551,7 @@ Every failure boundary is **fail-closed**; silent fallback to local execution or
 
 The [pinned node schema](https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/api/agentmesh.proto#L1133-L1174) has no per-task peer restriction. The [companion patch](../../patches/agentmesh-node-peer-binding.patch) extends the Go node with `TaskAuthorizationRule.target_peer_id` (field 5). This is a local extension. Stock nodes reject unknown token options or unknown fields in received task blocks.
 
-The issuer validates the canonical libp2p ID and seals it into the task block. The client requires the same ID in the local exchange response before using the token. A missing or different ID triggers revocation and aborts the call. Each patched provider checks every bound block against its own libp2p identity, including MCP stream authorization. A missing identity or mismatched peer denies the request even when the service and operation match. Use compatible issuing and serving nodes for all delegated calls, including callbacks. Discovery requires no patch. The extension leaves caller identity forwarding verification (#3) open.
+The issuer validates the canonical libp2p ID and seals it into the task block. The client requires the same ID in the local exchange response before using the token. A missing or different ID triggers revocation and aborts the call. Each patched provider checks every bound block against its own libp2p identity, including MCP stream authorization. A missing identity or mismatched peer denies the request even when the service and operation match. Use compatible issuing and serving nodes for all delegated calls, including callbacks. Discovery requires no patch. The [two-Mac test](#two-mac-relay-validation) verified node-level caller forwarding separately from task attenuation.
 
 Build from a clean, disposable checkout of the pinned upstream revision with Go and `protoc` available. Set `BRIDGE_ROOT` to the absolute path of this repository. The patch uses zero context and must only be applied at the exact revision below.
 

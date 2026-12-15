@@ -2,7 +2,7 @@
 
 Zero-trust multi-machine agent orchestration plugin for Paseo (with a reusable mesh core for future Orca/CLI adapters), built on `google/agentmesh` with bidirectional A2A 1.0 + MCP and hybrid native Paseo host pairing.
 
-**Current state:** Core and Paseo implementations cover #2 and #4–#16 locally. Real mesh caller identity and bearer forwarding (#3), live Windows ACLs and release acceptance (#17) still need verification. Keep remote execution and pairing unpublished until the node's authenticated `X-Peer-Id` forwarding is proven. Update this map when adding packages or canonical docs.
+**Current state:** Core and Paseo implementations cover #2 and #4–#16 locally. [Two-Mac relay validation](docs/architecture/design.md#two-mac-relay-validation) confirmed caller identity, bearer forwarding and the Paseo MCP round trip on a shared LAN. Separate-NAT testing (#3), live Windows ACLs and release acceptance (#17) remain open. Keep execution and pairing unpublished until the deployment gate is satisfied. Update this map when adding packages or canonical docs.
 
 ## Repository map
 
