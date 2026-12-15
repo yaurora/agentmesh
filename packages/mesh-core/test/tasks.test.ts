@@ -144,6 +144,8 @@ test("task credentials are scoped and revoked, and a failed mint or readiness pr
   a.node.faults.delete("/readyz");
   await a.tasks.spawn("caller", spawn);
   assert.equal(a.node.requests.filter(p => p === "/oauth/revoke").length, 2);
+  assert.deepEqual([...new Set(a.node.scoped)], ["mesh_create_workspace", "mesh_spawn_agent"]);
+  assert.equal(a.node.grants.size, 0);
   assert.equal(b.host.spawns.length, 1);
   a.node.faults.set(path, { status: 401 });
   await assert.rejects(a.tasks.spawn("caller", { ...spawn, idempotencyKey: "new" }), { code: "UNAUTHORIZED" });
@@ -167,4 +169,20 @@ test("permission decisions require the original peer and pending permission ID e
     assert.deepEqual(b.host.decisions.at(-1), ["agent-1", kind, "deny", "skip"]);
   }
   assert.equal(b.host.decisions.length, 5);
+});
+
+test("spawn and permission audit events omit prompts, permission payloads and raw credentials", async t => {
+  const log = t.mock.method(console, "info", () => {});
+  const { a, b } = await taskPair(t);
+  const { meshTaskId } = await a.tasks.spawn("caller", { ...spawn, prompt: "Bearer secret" });
+  await b.tasks.permission("agent-1", { kind: "tool", toolName: "api-token", permissionId: "secret" });
+  await t.waitFor(() => assert.equal(a.store.get(meshTaskId)?.state, "input_required"));
+  await a.tasks.respondPermission({ meshTaskId, permissionId: "secret", decision: "deny", reason: "Biscuit credential" });
+  await b.tasks.resolved("agent-1", "secret");
+  const entries = log.mock.calls.map(call => call.arguments[0]);
+  assert.deepEqual(entries.map(entry => entry.outcome), ["spawn.created", "permission.deny"]);
+  for (const entry of entries) {
+    assert.ok(Number.isFinite(Date.parse(entry.timestamp)));
+    assert.deepEqual(entry, { timestamp: entry.timestamp, callerPeerId: "a", meshTaskId, projectId: "alpha", outcome: entry.outcome });
+  }
 });
