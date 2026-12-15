@@ -181,7 +181,8 @@ export class TaskCoordinator {
           });
         } catch (error) {
           // A lost reply after dispatch may still correspond to a running agent.
-          if (!spawnDispatched || (error instanceof MeshError && (error.status === 401 || error.status === 403))) {
+          if (!spawnDispatched || (error instanceof MeshError &&
+              (error.status === 401 || error.status === 403 || error.code === "SPAWN_REJECTED"))) {
             await this.store.put({ ...row, state: "failed", updatedAt: new Date().toISOString() });
           }
           throw error;
@@ -312,11 +313,17 @@ export class TaskCoordinator {
       }
       const state = states.find(value => value === update.state);
       if (!state) denied();
-      delete row.pendingPermission;
-      if (state === "input_required" && (row.protocol === "mcp" || update.pendingPermission)) {
-        row.pendingPermission = permission(update.pendingPermission);
-      }
       const summary = text(update.lastSummary ?? state, 16000);
+      const pending = state === "input_required" && (row.protocol === "mcp" || update.pendingPermission)
+        ? permission(update.pendingPermission) : undefined;
+      // GetTask repeats the current input request without a remote sequence number.
+      if (row.protocol === "a2a" && state === "input_required" && row.state === state &&
+          pending?.permissionId === row.pendingPermission?.permissionId && summary === row.lastSummary) {
+        if (gitChanged) await this.store.put(row);
+        return;
+      }
+      if (pending) row.pendingPermission = pending;
+      else delete row.pendingPermission;
       if (row.callerAgentId && ["completed", "failed", "canceled", "input_required"].includes(state)) {
         await this.config.host.deliverWakeup(row.callerAgentId, summary);
       }
@@ -436,8 +443,11 @@ export class TaskCoordinator {
       const agent = await host.spawnAgent({
         workspaceId: task.localWorkspaceId, prompt: text(args.prompt, 48_000), title: text(args.title),
         idempotencyKey: meshTaskId,
-      }).catch(error => {
+      }).catch(async error => {
         audit(task, "spawn.failed");
+        if (error instanceof MeshError && error.code === "SPAWN_REJECTED") {
+          await this.store.put({ ...task, state: "failed", updatedAt: new Date().toISOString() });
+        }
         throw error;
       });
       audit(task, "spawn.created");

@@ -106,6 +106,10 @@ async function handle(req: IncomingMessage, res: ServerResponse, config: Inspect
       if (error instanceof MeshError && error.code === "FORBIDDEN") {
         return reply({ error: { code: -32003, message: error.message } }, 403);
       }
+      if (error instanceof MeshError && error.code === "SPAWN_REJECTED") {
+        return reply({ result: { isError: true, structuredContent: { code: error.code },
+          content: [{ type: "text", text: "Agent creation rejected. Check the host provider and model." }] } });
+      }
       return reply({ error: { code: -32000, message: "Task operation failed. Check peer and host readiness." } }, 503);
     }
   }

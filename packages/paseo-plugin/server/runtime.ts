@@ -2,7 +2,7 @@ import { isAbsolute } from "node:path";
 import { executable } from "./executable";
 import { meshSettings } from "../shared/settings";
 import { offer } from "../shared/pairing";
-import type { TaskHost, HostWorkspace, Worktree, GitStatus } from "@agentmesh/core";
+import { MeshError, type TaskHost, type HostWorkspace, type Worktree, type GitStatus } from "@agentmesh/core";
 import { createPaseoClient, type PaseoApi, type PaseoClient } from "@getpaseo/client";
 import { execCommand } from "@getpaseo/plugin/server";
 
@@ -98,7 +98,7 @@ export class PaseoRuntimeAdapter implements TaskHost {
     const api = await this.#api();
     const { defaultProvider, defaultModel, toolPolicy } = this.policy;
     const model = defaultModel ?? (await api.providers.listModels(defaultProvider)).models?.find(row => row.isDefault && row.isSelectable !== false)?.id;
-    if (!model) throw new Error("Configure an inbound model.");
+    if (!model) throw new MeshError("SPAWN_REJECTED", "Configure an inbound model.");
     const agent = await api.workspaces.ref(workspaceId).agents.create({
       ...options, config: { provider: defaultProvider + "/" + model, toolPolicy },
     });

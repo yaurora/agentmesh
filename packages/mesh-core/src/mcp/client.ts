@@ -53,9 +53,15 @@ export async function callMcp(options: RequestOptions, peer: string, service: st
     await exchange("notifications/initialized", {});
     onDispatch?.();
     const response = await exchange("tools/call", { name, arguments: args }, 2);
-    if (response?.jsonrpc !== "2.0" || response.id !== 2 || response.result?.isError) invalidResponse();
+    if (response?.jsonrpc !== "2.0" || response.id !== 2) invalidResponse();
     if (response.error) {
       if (response.error.code === -32003) throw httpError("/mcp", 403);
+      invalidResponse();
+    }
+    if (response.result?.isError) {
+      if (name === "mesh_spawn_agent" && response.result.isError === true && response.result.structuredContent?.code === "SPAWN_REJECTED") {
+        throw new MeshError("SPAWN_REJECTED", "Agent creation rejected. Check the remote provider and model.");
+      }
       invalidResponse();
     }
     const result: unknown = response.result?.structuredContent ?? JSON.parse(response.result?.content?.[0]?.text);
