@@ -1,3 +1,4 @@
+import { registerEvents } from "./server/events";
 import { registerSetup } from "./server/doctor";
 import { registerTasks } from "./server/tasks";
 import { registerBridge } from "./server/bridge";
@@ -8,6 +9,7 @@ import { peersRpc, statusRpc } from "./shared/discovery";
 export default function contribute(server: PluginServerContext) {
   const runtime = registerBridge(server);
   registerSetup(server, runtime);
+  const stopEvents = registerEvents(server, runtime);
   server.handle(statusRpc, (_, { paseo }) => {
     runtime.host.capture(paseo);
     return discoveryStatus(runtime.client);
@@ -48,6 +50,7 @@ export default function contribute(server: PluginServerContext) {
     return launch;
   });
   return async () => {
+    stopEvents();
     await remove();
     await tasks.dispose();
     await runtime.dispose();

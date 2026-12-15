@@ -2,9 +2,11 @@ import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Text, View } from "react-native";
+import { Tasks } from "./tasks";
 import { peersRpc } from "../shared/discovery";
 
-export function MeshScreen({ host, layout, theme }: PluginScreenProps) {
+export function MeshScreen(props: PluginScreenProps) {
+  const { host, layout, theme } = props;
   const readPeers = useRpc(peersRpc);
   const { data, isError } = useQuery({
     queryKey: ["agentmesh", host.id, peersRpc.name],
@@ -64,6 +66,7 @@ export function MeshScreen({ host, layout, theme }: PluginScreenProps) {
           </View>
         </View>
       ))}
+      <Tasks {...props} />
     </ScrollView>
   );
 }

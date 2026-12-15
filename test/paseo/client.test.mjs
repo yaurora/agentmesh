@@ -15,6 +15,7 @@ function clientHost(t, invoke) {
     "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
     "@getpaseo/plugin/client/ui": { SidebarRow: "SidebarRow", ScrollView: "ScrollView" },
     "@getpaseo/plugin/client": {
+      useSubscription: () => ({ status: "live" }),
       useRpc: contract => async input => contract.output.parse(await invoke(contract.name, input)),
     },
   });
@@ -24,7 +25,7 @@ function clientHost(t, invoke) {
     map.set(item.id, item);
     return () => map.delete(item.id);
   };
-  const dispose = contribute({ addSettingsScreen: () => () => {}, addScreen: add(screens), addSidebarHeaderItem: add(items) });
+  const dispose = contribute({ onNotificationOpen: add(items), addWorkspacePanel: add(items), addComposerPillItem: add(items), addSettingsScreen: () => () => {}, addScreen: add(screens), addSidebarHeaderItem: add(items) });
   const client = new query.QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   let root;
   t.after(async () => {

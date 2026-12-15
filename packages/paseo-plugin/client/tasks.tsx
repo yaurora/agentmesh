@@ -1,0 +1,130 @@
+import {
+  useAgent, useRpc, useSettings, useSubscription, useWorkspace,
+  type PluginComposerPillItemProps, type PluginComposerPillPopoverProps,
+  type PluginSurfaceProps, type PluginWorkspacePanelProps,
+} from "@getpaseo/plugin/client";
+import { AgentChat, ComposerPill, ScrollView } from "@getpaseo/plugin/client/ui";
+import { useMutation } from "@tanstack/react-query";
+import { useState } from "react";
+import { Pressable, Text, View } from "react-native";
+import { actionRpc, events, type Task } from "../shared/events";
+import { meshSettings } from "../shared/settings";
+import { respondPermissionRpc } from "../shared/tasks";
+
+function useTasks(hostId: string) {
+  const [snapshot, set] = useState<{ hostId: string; tasks: Task[] }>();
+  const { status } = useSubscription(events, {}, ({ tasks }) => set({ hostId, tasks }));
+  return { status, tasks: snapshot?.hostId === hostId && status === "live" ? snapshot.tasks : [] };
+}
+
+function active(task: Task) {
+  return ["submitted", "working", "input_required"].includes(task.state);
+}
+
+type CardProps = PluginSurfaceProps & { task: Task; workspaceId?: string };
+
+function TaskCard({ task, theme, navigation, workspaceId, layout }: CardProps) {
+  const { meshTaskId, pendingPermission: permission, git, agentId } = task;
+  const agentWorkspace = useAgent(agentId ?? "", agent => agent.workspaceId);
+  const [chat, setChat] = useState(false);
+  const action = useRpc(actionRpc);
+  const respond = useRpc(respondPermissionRpc);
+  const operation = useMutation({
+    mutationFn: async (kind: "allow" | "deny" | "cancel" | "activity") => {
+      if (kind === "activity" || kind === "cancel") return (await action({ meshTaskId, action: kind })).entries;
+      if (!permission) throw new Error();
+      const response = await respond({ meshTaskId, permissionId: permission.permissionId, decision: kind });
+      if (!response.ok) throw new Error();
+      return [];
+    },
+  });
+  if (workspaceId && workspaceId !== (task.workspaceId ?? agentWorkspace)) return null;
+  const { colors, fontSize } = theme;
+  const normal = { color: colors.foreground, fontSize: fontSize?.base ?? 14 };
+  const small = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
+  const color = task.state === "failed" ? colors.statusDanger : task.state === "completed" ? colors.statusSuccess
+    : permission ? colors.statusWarning : colors.accent;
+  const button = (label: string, onPress: () => void, danger = false) => (
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} disabled={operation.isPending}
+      style={{ backgroundColor: colors.surface2, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 8 }}>
+      <Text style={{ ...normal, color: danger ? colors.statusDanger : colors.accent }}>{label}</Text>
+    </Pressable>
+  );
+  const outbound = task.direction === "outbound";
+  return (
+    <View style={{ padding: layout.compact ? 12 : 16, borderWidth: 1, borderColor: colors.border, gap: 9,
+      backgroundColor: colors.surface1, borderRadius: 12 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, justifyContent: "space-between" }}>
+        <Text selectable style={{ ...normal, fontWeight: "600" }}>{task.projectId} · {task.peerId}</Text>
+        <Text style={{ ...small, color }}>{task.state.replace("_", " ")}</Text>
+      </View>
+      <Text style={small}>{task.direction} · {task.protocol.toUpperCase()} · {meshTaskId.slice(0, 10)}</Text>
+      {git && <Text selectable style={small}>
+        {[git.branch, git.headSha?.slice(0, 8), git.dirty === undefined ? null : git.dirty ? "Modified" : "Clean", git.diffStat].filter(Boolean).join(" · ")}
+      </Text>}
+      {task.lastSummary && <Text selectable style={normal} numberOfLines={5}>{task.lastSummary}</Text>}
+      {permission && <View style={{ gap: 6 }}>
+        <Text style={{ ...normal, color: colors.statusWarning }}>{permission.kind} · {permission.toolName}</Text>
+        <Text style={normal}>{permission.title ?? "Permission requested"}</Text>
+        {permission.description && <Text selectable style={small}>{permission.description}</Text>}
+        {outbound && <View style={{ flexDirection: "row", gap: 8 }}>
+          {button("Allow", () => operation.mutate("allow"))}
+          {button("Deny", () => operation.mutate("deny"), true)}
+        </View>}
+      </View>}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        {outbound && task.protocol === "mcp" && button("Activity", () => operation.mutate("activity"))}
+        {outbound && active(task) && button("Cancel", () => operation.mutate("cancel"), true)}
+        {agentId && (typeof AgentChat === "function" ? button(chat ? "Hide chat" : "Show chat", () => setChat(!chat))
+          : navigation && button("Open agent", () => navigation.openAgent({ agentId })))}
+      </View>
+      {operation.isError && <Text style={{ ...small, color: colors.statusDanger }}>Action failed. Check task state and mesh access.</Text>}
+      {operation.data?.map((line, i) => <Text key={i} selectable style={small}>{line}</Text>)}
+      {chat && agentId && typeof AgentChat === "function" && <View style={{ height: 360 }}>
+        <AgentChat agentId={agentId} composer={false} />
+      </View>}
+    </View>
+  );
+}
+
+export function Tasks(props: PluginSurfaceProps & { workspaceId?: string; agentId?: string }) {
+  const { status, tasks } = useTasks(props.host.id);
+  const { colors, fontSize } = props.theme;
+  const filtered = tasks.filter(t => (!props.agentId || t.agentId === props.agentId) &&
+    (!props.workspaceId || !t.workspaceId || t.workspaceId === props.workspaceId));
+  return <View style={{ gap: 10 }}>
+    <Text accessibilityRole="header" style={{ fontSize: fontSize?.xl ?? 20, color: colors.foreground, fontWeight: "600" }}>Tasks</Text>
+    {!filtered.length && <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 }}>
+      {status === "live" ? "No tasks yet." : status === "connecting" ? "Connecting…" : "Task updates unavailable."}
+    </Text>}
+    {filtered.map(task => <TaskCard key={task.meshTaskId} {...props} task={task} />)}
+  </View>;
+}
+
+export function TaskPanel(props: PluginWorkspacePanelProps) {
+  const name = useWorkspace(props.workspaceId, workspace => workspace.title ?? workspace.name);
+  return <ScrollView style={{ flex: 1, backgroundColor: props.theme.colors.surface0 }}
+    contentContainerStyle={{ gap: 12, padding: props.layout.compact ? 12 : 20 }}>
+    <Text style={{ color: props.theme.colors.foregroundMuted, fontSize: props.theme.fontSize?.sm ?? 12 }}>{name}</Text>
+    <Tasks {...props} />
+  </ScrollView>;
+}
+
+function TaskPopover(props: PluginComposerPillPopoverProps) {
+  return <View style={{ flex: 1, minHeight: 0, maxHeight: 440 }}>
+    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 12 }}>
+      <Tasks {...props} />
+    </ScrollView>
+  </View>;
+}
+
+export function TaskPill(props: PluginComposerPillItemProps) {
+  const { tasks } = useTasks(props.host.id);
+  const wrap = useAgent(props.agentId, agent => agent.metadata["agentmesh.wrap"] === true);
+  const settings = useSettings(meshSettings);
+  const wrapped = wrap || (settings.status === "ready" && "enableGatewayWrap" in settings.values && settings.values.enableGatewayWrap);
+  const count = tasks.filter(task => task.agentId === props.agentId && active(task)).length;
+  if (!count && !wrapped) return null;
+  const label = [count ? `${count} remote task${count === 1 ? "" : "s"}` : "", wrapped ? "Gateway wrap" : ""].filter(Boolean).join(" · ");
+  return <ComposerPill icon="Network" label={label} onPress={() => props.openPopover(TaskPopover)} />;
+}

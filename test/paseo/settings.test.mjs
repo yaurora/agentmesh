@@ -50,7 +50,7 @@ test("compact and wide settings keep drafts on conflicts, reset invalid values, 
       useSettings: () => state,
       useRpc: () => async () => ({ yaml: "services: []" }),
     },
-  })({ addSettingsScreen(item) { screen = item; return () => {}; }, addScreen: add, addComposerItem: add, addSidebarHeaderItem: add });
+  })({ onNotificationOpen: add, addWorkspacePanel: add, addComposerPillItem: add, addSettingsScreen(item) { screen = item; return () => {}; }, addScreen: add, addComposerItem: add, addSidebarHeaderItem: add });
   t.after(async () => { await act(() => tree?.unmount()); dispose(); });
   const render = async compact => act(async () => {
     const view = h(screen.Component, { host: { id: "a" }, layout: { compact }, theme: { colors: {} } });

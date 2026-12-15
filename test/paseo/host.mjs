@@ -51,6 +51,7 @@ export async function serverHost(t, dataDir, options = {}) {
     "@getpaseo/plugin/server": { ...require("@getpaseo/plugin/server"), execCommand: options.execCommand ?? denied },
     "@getpaseo/client": { createPaseoClient: options.createPaseoClient ?? denied },
   }, options.platform);
+  const alerts = [];
   const hooks = new Map();
   const rpcs = new Map();
   const previous = process.env.AGENTMESH_DATA_DIR;
@@ -59,6 +60,10 @@ export async function serverHost(t, dataDir, options = {}) {
   process.env.AGENTMESH_DATA_DIR = dataDir;
   try {
     cleanup = contribute({
+      notifications: { async send(input) {
+        alerts.push(input);
+        return options.notify?.(input) ?? { status: "sent", notificationId: "alert" };
+      } },
       registerSettings(contract) {
         definition = contract;
         return {
@@ -80,6 +85,15 @@ export async function serverHost(t, dataDir, options = {}) {
     else process.env.AGENTMESH_DATA_DIR = previous;
   }
   return {
+    alerts,
+    async subscribe(name, receive) {
+      const { contract, handler } = rpcs.get(name);
+      const controller = new AbortController();
+      const remove = await handler(contract.input.parse({}), {
+        signal: controller.signal, paseo, async push(value) { receive(contract.event.parse(value)); },
+      });
+      return async () => { controller.abort(); await remove(); };
+    },
     definition, bridgePort, tokenFile: join(home, "plugins", "agentmesh", "bridge.token"),
     update(values) { return listener(state({ bridgePort, ...values })); },
     async dispose() { await cleanup(); cleanup = undefined; },

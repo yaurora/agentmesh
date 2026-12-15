@@ -1,6 +1,7 @@
 import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { MeshSettingsScreen } from "./client/settings";
+import { TaskPanel, TaskPill } from "./client/tasks";
 import { MeshScreen } from "./client/mesh-screen";
 
 function MeshItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
@@ -17,7 +18,17 @@ export default function contribute(client: PluginClientContext) {
   const removeSettings = client.addSettingsScreen({ id: "mesh-settings", title: "Agent Mesh", icon: "Network", Component: MeshSettingsScreen });
   const removeScreen = client.addScreen({ id: "mesh", title: "Mesh", Component: MeshScreen });
   const removeItem = client.addSidebarHeaderItem({ id: "mesh", title: "Mesh", Component: MeshItem });
+  const panel = client.addWorkspacePanel({ id: "mesh-tasks", title: "Mesh tasks", icon: "Network", Component: TaskPanel });
+  const pill = client.addComposerPillItem({ id: "mesh-status", title: "Mesh status", Component: TaskPill });
+  const taps = client.onNotificationOpen(({ event, navigation, openScreen }) => {
+    const agentId = event.data?.agentId;
+    if (typeof agentId === "string" && agentId) navigation.openAgent({ agentId });
+    else openScreen({ screenId: "mesh" });
+  });
   return () => {
+    taps();
+    panel();
+    pill();
     removeItem();
     removeScreen();
     removeSettings();

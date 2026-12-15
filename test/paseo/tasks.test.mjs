@@ -66,3 +66,24 @@ test("Paseo spawn enforces host defaults and wakes the caller with only the sett
   assert.deepEqual(events, [{ direction: "tail", limit: 1, wholeTurns: true }]);
   await t.waitFor(() => assert.deepEqual(wakeups, [["done", { activeTurnBehavior: "queue" }]]));
 });
+
+test("live task subscribers share transitions, release independently and notify once per terminal state", async t => {
+  const { a, b, agent } = await pair(t);
+  const left = [], right = [];
+  const remove = await a.server.subscribe("mesh.events", next => left.push(next));
+  const cleanup = await a.server.subscribe("mesh.events", next => right.push(next));
+  assert.equal(left[0].tasks[0].state, "working");
+  assert.deepEqual(left, right);
+  await remove();
+  const before = a.node.requests.length;
+  await b.server.hook("agent.turn.after", { agent, turnId: "chosen", outcome: { kind: "completed" } });
+  await t.waitFor(() => assert.equal(right.at(-1).tasks[0].state, "completed"));
+  assert.equal(left.length, 1);
+  assert.equal(a.node.requests.length, before);
+  assert.equal(a.server.alerts.length, 1);
+  const alert = a.server.alerts[0];
+  assert.deepEqual(alert.open, { type: "agent", agentId: "local-agent" });
+  assert.ok(Buffer.byteLength(JSON.stringify(alert.data)) <= 1024 && Buffer.byteLength(JSON.stringify(alert.open)) <= 1024);
+  assert.ok(alert.title.length <= 160 && alert.body.length <= 500);
+  await cleanup();
+});
