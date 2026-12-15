@@ -7,6 +7,7 @@ import type { AgentMeshClient } from "../client/discovery.js";
 import { inspect, object, tools } from "./inspection.js";
 import { taskTools, type TaskCoordinator } from "../tasks/coordinator.js";
 import { MeshError } from "../client/errors.js";
+import { handleA2A } from "../a2a/server.js";
 import { bridgeToken } from "./token.js";
 
 export interface InspectionConfig {
@@ -29,6 +30,7 @@ function parseCaller(headers: IncomingMessage["headers"]) {
 async function handle(req: IncomingMessage, res: ServerResponse, config: InspectionConfig) {
   const caller = parseCaller(req.headers);
   if (req.headers.origin !== undefined || !caller) return res.writeHead(403).end();
+  if (req.url?.startsWith("/a2a")) return handleA2A(req, res, config, caller.peerId);
   if (req.url !== "/mcp") return res.writeHead(404).end();
   if (req.method !== "POST") return res.writeHead(405, { Allow: "POST" }).end();
   if (req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") return res.writeHead(415).end();
