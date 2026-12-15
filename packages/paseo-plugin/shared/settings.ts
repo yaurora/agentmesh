@@ -11,6 +11,8 @@ export const meshSettings = defineSettings({
     nodeTransport: z.enum(["auto", "unix", "tcp"]).default("auto"),
     nodePort: port.default(8080),
     nodeDataDir: path,
+    enableGatewayWrap: z.boolean().default(false),
+    exposeRawMeshMcp: z.boolean().default(false),
     nodeConfigPath: path,
     nodePath: path,
     paseoPath: path,

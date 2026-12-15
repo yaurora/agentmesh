@@ -1,0 +1,83 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { serverHost, entry } from "./host.mjs";
+import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
+
+test("gateway opt-in wraps active and history launches only with cached support and a resolved executable", async t => {
+  const node = await startNode(t, "tcp");
+  const settings = { nodeTransport: "tcp", nodePort: node.server.address().port, nodePath: process.execPath,
+    enableGatewayWrap: true, exposeRawMeshMcp: true };
+  let calls = 0;
+  const host = await serverHost(t, node.dataDir, { settings, paseo: { providers: { async snapshot() {
+    calls++;
+    return { entries: [{ provider: "codex", launchWrap: true }, { provider: "no", launchWrap: false }] };
+  } } } });
+  assert.equal(host.definition.schema.safeParse({ nodePath: "agentmesh-node" }).success, false);
+  await t.waitFor(async () => assert.equal((await host.rpc("mesh.status")).ready, true));
+  const history = await host.open({ purpose: "history" });
+  assert.deepEqual(history.wrap, [process.execPath, "wrap", "--"]);
+  assert.deepEqual(history.mcpServers, {});
+  const launch = await host.open({}, { tools: false });
+  assert.deepEqual(launch.wrap, history.wrap);
+  assert.deepEqual(launch.mcpServers.agentmesh, { type: "stdio", command: process.execPath, args: ["mcp-stdio"] });
+  await assert.rejects(host.open({ provider: "no" }), /launchWrap/);
+  await assert.rejects(host.open({ wrap: ["/other"] }), /conflict/);
+  assert.deepEqual((await host.open({}, { mcpServers: false })).mcpServers, {});
+  const mcpServers = { paseo: { type: "stdio", command: "host" }, agentmesh: { type: "stdio", command: "other" } };
+  assert.deepEqual((await host.open({ mcpServers })).mcpServers, mcpServers);
+  assert.equal(calls, 1);
+  await host.update({ ...settings, enableGatewayWrap: false, exposeRawMeshMcp: false });
+  assert.equal((await host.open()).wrap, undefined);
+  assert.deepEqual((await host.open({ metadata: { "agentmesh.wrap": true } })).wrap, history.wrap);
+  await host.update({ ...settings, nodePath: process.execPath + "-missing" });
+  await assert.rejects(host.open(), /executable/);
+});
+
+test("mesh.status surfaces the live gateway mode and redacts untrusted session payloads", async t => {
+  const node = await startNode(t, "tcp");
+  const host = await serverHost(t, node.dataDir, { settings: { nodeTransport: "tcp", nodePort: node.server.address().port } });
+  const route = "/gateway/session-status";
+  node.faults.set(route, { status: 200, body: { mode: "GATEWAY_MODE_BOTH", biscuit: "secret" } });
+  await t.waitFor(async () => assert.equal((await host.rpc("mesh.status")).ready, true));
+  assert.deepEqual(await host.rpc("mesh.status"), { ready: true, localPeerId: "local", zone: "both" });
+  node.faults.set(route, { status: 403, body: "secret" });
+  const denied = await host.rpc("mesh.status");
+  assert.equal(denied.zone, undefined);
+  assert.equal(denied.zoneError.code, "FORBIDDEN");
+  assert.doesNotMatch(JSON.stringify(denied), /secret/);
+});
+
+import { act, createElement as h } from "react";
+import { create } from "react-test-renderer";
+
+test("composer mounts twice without writing until the user changes the wrap toggle", async t => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const changes = [];
+  const composer = { agent: { metadata: {} }, async setMetadata(patch) { changes.push(patch); } };
+  let item;
+  const add = () => () => {};
+  const dispose = entry("index.client.tsx", {
+    "@getpaseo/plugin/client": { useComposer: () => composer },
+    "@getpaseo/plugin/client/ui": { Toggle: "Toggle" },
+    "react-native": {},
+  })({ onNotificationOpen: add, addWorkspacePanel: add, addComposerPillItem: add, addScreen: add, addSidebarHeaderItem: add, addSettingsScreen: add,
+    addComposerItem(control) { item = control; return () => {}; } });
+  t.after(dispose);
+  assert.equal(item.id, "mesh-wrap-toggle");
+  let tree;
+  await act(async () => { tree = create([h(item.Component, { key: "a" }), h(item.Component, { key: "b" })]); });
+  t.after(() => act(() => tree.unmount()));
+  assert.deepEqual(changes, []);
+  const toggle = tree.root.findAllByType("Toggle")[0];
+  await toggle.props.onValueChange({ value: true });
+  await toggle.props.onValueChange({ value: false });
+  assert.deepEqual(changes, [{ "agentmesh.wrap": true }, { "agentmesh.wrap": null }]);
+});
+
+test("a cold open cannot silently bypass the saved gateway requirement", async t => {
+  const host = await serverHost(t, undefined, {
+    settings: { enableGatewayWrap: true, nodePath: process.execPath },
+    paseo: { providers: { snapshot: () => new Promise(() => {}) } },
+  });
+  await assert.rejects(host.open(), /launchWrap/);
+});

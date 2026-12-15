@@ -1,4 +1,5 @@
 import { registerEvents } from "./server/events";
+import { MeshError } from "@agentmesh/core";
 import { registerSetup } from "./server/doctor";
 import { registerTasks } from "./server/tasks";
 import { registerBridge } from "./server/bridge";
@@ -10,12 +11,24 @@ export default function contribute(server: PluginServerContext) {
   const runtime = registerBridge(server);
   registerSetup(server, runtime);
   const stopEvents = registerEvents(server, runtime);
-  server.handle(statusRpc, (_, { paseo }) => {
+  server.handle(statusRpc, async (_, { paseo }) => {
     runtime.host.capture(paseo);
-    return discoveryStatus(runtime.client);
+    runtime.gateway.warm(paseo);
+    const { client } = runtime;
+    const status = discoveryStatus(client);
+    if (!client || !status.ready) return status;
+    try {
+      return { ...status, zone: await client.gatewayZone() };
+    } catch (cause) {
+      if (cause instanceof MeshError && cause.status === 404) return status;
+      const zoneError = cause instanceof MeshError ? { code: cause.code, message: cause.message, status: cause.status }
+        : { code: "UNAVAILABLE", message: "Check the gateway listener." };
+      return { ...status, zoneError };
+    }
   });
   server.handle(peersRpc, (filter, { paseo }) => {
     runtime.host.capture(paseo);
+    runtime.gateway.warm(paseo);
     return discovery(runtime.client, filter);
   });
   const tool = defineAgentTool({
@@ -24,6 +37,7 @@ export default function contribute(server: PluginServerContext) {
     input: peersRpc.input,
     execute(filter, { paseo }) {
       runtime.host.capture(paseo);
+      runtime.gateway.warm(paseo);
       const result = discovery(runtime.client, filter);
       return {
         isError: !result.ready,
@@ -35,12 +49,15 @@ export default function contribute(server: PluginServerContext) {
   const tasks = registerTasks(server, runtime);
   const remove = server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     runtime.host.capture(paseo);
+    runtime.gateway.warm(paseo);
+    await runtime.settingsLoaded;
+    const opened = await runtime.gateway.launch(request, runtime.values);
     const { capabilities } = request;
-    if (request.purpose === "history" || !capabilities.tools) return;
+    if (request.purpose === "history" || !capabilities.tools) return opened === request ? undefined : opened;
     const additions = [tool, ...tasks.tools].filter(candidate =>
       !capabilities.disabledTools.includes(candidate.name) && !request.tools.some(existing => existing.name === candidate.name));
-    if (!additions.length) return;
-    const launch = { ...request, tools: [...request.tools, ...additions] };
+    if (!additions.length) return opened === request ? undefined : opened;
+    const launch = { ...opened, tools: [...request.tools, ...additions] };
     if (capabilities.appendSystemPrompt && additions.includes(tool)) {
       const snapshot = discoveryStatus(runtime.client);
       const node = snapshot.ready ? `Local mesh peer: ${snapshot.localPeerId}.` : "Mesh discovery is not ready yet.";

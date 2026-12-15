@@ -3,6 +3,7 @@ import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { meshSettings, type MeshSettings } from "../shared/settings";
+import { Gateway } from "./gateway";
 import { nodeDirectory } from "./discovery";
 import { PaseoRuntimeAdapter } from "./runtime";
 
@@ -11,6 +12,7 @@ export function registerBridge(server: PluginServerContext) {
   const dataDir = join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "plugins", "agentmesh");
   const defaultDir = nodeDirectory();
   const host = new PaseoRuntimeAdapter();
+  const gateway = new Gateway();
   let values: MeshSettings | undefined;
   let tasks: TaskCoordinator | undefined;
   let store: MeshTaskStore | undefined;
@@ -29,7 +31,8 @@ export function registerBridge(server: PluginServerContext) {
     const closing = bridge?.close();
     bridge = undefined;
     client = undefined;
-    values = undefined;
+    values = state?.status === "ready" ? state.values : undefined;
+    if (values) gateway.configure(values);
     pending = pending.then(async () => {
       await closing;
       if (current !== generation) return;
@@ -49,7 +52,6 @@ export function registerBridge(server: PluginServerContext) {
       client = new AgentMeshClient(tcp
         ? { dataDir: dir, transport: "tcp", port: nodePort }
         : { dataDir: dir, transport: "unix" });
-      values = state.values;
       client.start();
       host.policy = state.values;
       if (!store) {
@@ -69,13 +71,13 @@ export function registerBridge(server: PluginServerContext) {
   }
 
   const unsubscribe = settings.subscribe(update);
-  void settings.read().then(state => {
-    if (!generation) return update(state);
+  const settingsLoaded = settings.read().then(state => {
+    if (!generation) void update(state);
   }).catch(() => {
     if (!generation) client = null;
   });
   return {
-    host, dataDir,
+    host, dataDir, gateway, settingsLoaded,
     get values() { return values; },
     get tasks() { return tasks; },
     subscribeTasks(listener: (record?: MeshTaskRecord) => void) {
@@ -84,6 +86,7 @@ export function registerBridge(server: PluginServerContext) {
     },
     get client() { return client; },
     async dispose() {
+      gateway.dispose();
       await unsubscribe();
       await update();
     },

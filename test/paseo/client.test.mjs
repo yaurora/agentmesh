@@ -25,7 +25,7 @@ function clientHost(t, invoke) {
     map.set(item.id, item);
     return () => map.delete(item.id);
   };
-  const dispose = contribute({ onNotificationOpen: add(items), addWorkspacePanel: add(items), addComposerPillItem: add(items), addSettingsScreen: () => () => {}, addScreen: add(screens), addSidebarHeaderItem: add(items) });
+  const dispose = contribute({ addComposerItem: () => () => {}, onNotificationOpen: add(items), addWorkspacePanel: add(items), addComposerPillItem: add(items), addSettingsScreen: () => () => {}, addScreen: add(screens), addSidebarHeaderItem: add(items) });
   const client = new query.QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   let root;
   t.after(async () => {
@@ -91,6 +91,7 @@ test("the screen reads verified services through the server entry and the local 
 
 test("wide and compact Mesh screens show the local ID, verified labels and advertised services", async t => {
   const host = clientHost(t, async (name, input) => {
+    if (name === "mesh.status") return { ready: true, localPeerId: "local-id", zone: "mesh" };
     assert.equal(name, "mesh.peers");
     assert.deepEqual(input, {});
     return { ready: true, localPeerId: "local-id", peers: [
@@ -100,6 +101,7 @@ test("wide and compact Mesh screens show the local ID, verified labels and adver
   for (const compact of [false, true]) {
     const view = await host.render(host.screens.get("mesh").Component, props(compact));
     await expectText(t, view, /builder/);
+    await expectText(t, view, /Trust zone · mesh/);
     assert.match(visible(view), /local-id/);
     assert.match(visible(view), /team=dev/);
     assert.match(visible(view), /a2a:\/\/coding/);
