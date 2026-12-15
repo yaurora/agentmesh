@@ -1,6 +1,7 @@
+import { randomUUID } from "node:crypto";
 import type { MeshTaskRecord } from "@agentmesh/core";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { actionRpc, events, type Task } from "../shared/events";
+import { planRpc, actionRpc, events, type Task } from "../shared/events";
 import type { registerBridge } from "./bridge";
 
 function view(record: MeshTaskRecord): Task {
@@ -36,16 +37,42 @@ async function notify(server: PluginServerContext, record: MeshTaskRecord) {
 }
 
 export function registerEvents(server: PluginServerContext, runtime: ReturnType<typeof registerBridge>) {
-  const subscribers = new Set<(tasks: Task[]) => void>();
+  const streamId = randomUUID();
+  let revision = 0;
   function snapshot() {
-    return (runtime.tasks?.store.list() ?? []).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(view);
+    const identity = runtime.client?.status();
+    const tasks = identity?.ready ? (runtime.tasks?.store.list() ?? []).filter(row =>
+      row.direction === "outbound" ? row.callerPeerId === identity.localPeerId :
+        row.calleePeerId === identity.localPeerId && runtime.values?.allowedProjectIds.includes(row.projectId)
+    ).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(view) : [];
+    return { streamId, revision, tasks, runs: runtime.tasks?.teams() ?? [] };
   }
+  const subscribers = new Set<(value: ReturnType<typeof snapshot>) => void>();
   const stop = runtime.subscribeTasks(record => {
+    revision++;
     if (subscribers.size) {
-      const tasks = snapshot();
-      for (const publish of subscribers) publish(tasks);
+      const value = snapshot();
+      for (const publish of subscribers) publish(value);
     }
     if (record) void notify(server, record).catch(() => console.warn("Mesh notification delivery failed."));
+  });
+  server.handle(planRpc, async ({ runId, revision, action }, { paseo }) => {
+    runtime.host.capture(paseo);
+    try {
+      const tasks = runtime.tasks;
+      if (!tasks) throw new Error();
+      if (action !== "release") {
+        await tasks.reviewPlan(runId, revision, action);
+        return { ok: true, message: action === "approve" ? "Approved for one hour." : "New dispatches paused." };
+      }
+      const results = await tasks.release(runId, revision);
+      const failed = results.filter(result => result.status === "rejected");
+      return { ok: !failed.length, message: failed.length
+        ? "Some tasks could not start. Check provider, base revision and mesh access before reconciling."
+        : results.length ? "Started " + results.length + " tasks." : "No eligible work. Check prerequisites and capacity." };
+    } catch {
+      return { ok: false, message: "Check mesh access and review the current plan revision." };
+    }
   });
   server.handle(actionRpc, async ({ meshTaskId, action }, { paseo }) => {
     runtime.host.capture(paseo);
@@ -75,9 +102,9 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
   server.handle(events, async (_, { push, paseo, signal }) => {
     runtime.host.capture(paseo);
     let pending = Promise.resolve();
-    const publish = (tasks: Task[]) => {
+    const publish = (value: ReturnType<typeof snapshot>) => {
       pending = pending.then(async () => {
-        if (!signal.aborted && subscribers.has(publish)) await push({ tasks });
+        if (!signal.aborted && subscribers.has(publish) && value.revision === revision) await push(value);
       }).catch(() => { subscribers.delete(publish); });
     };
     subscribers.add(publish);

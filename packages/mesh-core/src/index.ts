@@ -8,3 +8,12 @@ export { MeshTaskStore, type MeshTaskRecord, type PendingPermission, type GitSta
 export { TaskCoordinator, type SpawnRequest, type TaskHost, type Worktree } from "./tasks/coordinator.js";
 export { generateNodeConfig, diagnoseNode, type Diagnostic } from "./config/node.js";
 export { A2AClient } from "./a2a/delegation.js";
+export { teamPlan, type TeamPlan, type TeamRun } from "./tasks/runs.js";
+export { assignmentSchema, progressSchema } from "./tasks/runs.js";
+export * from "./delivery/knowledge.js";
+export * from "./delivery/quality.js";
+export * from "./delivery/release.js";
+export * from "./delivery/outcomes.js";
+export * from "./delivery/placement.js";
+export * from "./delivery/admission.js";
+export { bindA2ATask } from "./tasks/a2a-membership.js";

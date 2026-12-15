@@ -10,6 +10,14 @@ Zero-trust, multi-machine agent orchestration for **Paseo** (with a reusable mes
 
 Use the [two-machine validation runbook](docs/runbooks/m0.md) for #3. The isolated probe records MCP and A2A transport checks without exposing the plugin. Paseo 0.21.3 uses `/mcp/agents` for the built-in smoke test. The plugin serves its own `/mcp`.
 
+## Team runs in local builds
+
+Ask a lead agent to use `mesh_recommend_workers` and `mesh_plan_run`. For a manual assignment, pass the returned run ID, task ID and revision to `mesh_spawn_task`. For a scheduled plan, review the exact requirements, providers, projects and base commits under **Team runs**. Approve it and choose **Release ready tasks** for each batch. The Team, Machines and Dependencies views separate roles, confirmed providers and prerequisites. Workers report milestones with `mesh_report_progress`.
+
+A disconnect preserves the current owner. To enable checkpoint recovery, configure **Approved recovery mappings** on both hosts. For example, the lead uses `worker:alpha:app:local` and the worker uses `lead:alpha:app:local`, substituting real peer IDs, the worker's allowed project ID and the same repository identifier. Use `portable` only when authorized to transfer source files. Select the attempt to request a checkpoint. After a confirmed failure, review the destination and reconcile external effects before confirming a replacement. See [recovery limits](docs/architecture/design.md#42-durable-task-correlation-meshtaskrecord).
+
+Local builds also support manual evidence review, release drafts and approved project lessons. [Host integration limits](docs/architecture/design.md#43-distributed-software-delivery) describe the remaining work before live delivery.
+
 ## Local development
 
 With Node.js 22.18+ and npm, run the following from the repository root. Tests use temporary Unix sockets and loopback listeners without a live mesh or Paseo daemon.

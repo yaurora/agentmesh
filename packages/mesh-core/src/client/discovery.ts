@@ -205,9 +205,9 @@ export class AgentMeshClient {
   }
 
   /** Background failures remain visible on the unready snapshot. */
-  start(): void {
+  start(onRefresh?: () => void): void {
     if (this.#timer) return;
-    const poll = () => { void this.refresh().catch(() => {}); };
+    const poll = () => { void this.refresh().catch(() => {}).then(() => onRefresh?.()); };
     this.#timer = setInterval(poll, refreshIntervalMs).unref();
     poll();
   }

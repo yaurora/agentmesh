@@ -37,14 +37,15 @@ test("outbound MCP crosses the authenticated proxy route and never retries a pol
 
 import { TaskCoordinator } from "../src/index.js";
 
-async function taskPair(t: TestContext) {
+async function taskPair(t: TestContext, portable = false) {
   async function peer(id: string) {
     const node = await startNode(t, "tcp", id);
     const { dataDir, client } = node;
     await client.refresh();
     const host = new MemoryHost();
     const store = await MeshTaskStore.open(dataDir);
-    const config = { host, store, client, allowedProjectIds: ["alpha"], serviceName: "paseo" };
+    const config = { host, store, client, allowedProjectIds: ["alpha"], serviceName: "paseo",
+      recovery: portable ? [{ peerId: id === "a" ? "b" : "a", projectId: "alpha", repositoryId: "example", mode: "portable" as const }] : [] };
     const tasks = new TaskCoordinator(config);
     const bridge = await startInspectionBridge({ ...config, tasks, dataDir, port: 0 });
     t.after(async () => { tasks.stop(); await bridge.close(); });
@@ -54,7 +55,7 @@ async function taskPair(t: TestContext) {
   const b = await peer("b");
   a.node.targets.set("/mesh/b/mcp/paseo", b.target);
   b.node.targets.set("/mesh/a/mcp/paseo", a.target);
-  return { a, b };
+  return { a, b, peer };
 }
 
 const spawn = {
@@ -238,4 +239,210 @@ test("pre-dispatch rejection and unconfirmed peer binding never leave a task act
   a.node.faults.clear();
   await a.tasks.spawn("caller", spawn);
   assert.deepEqual(a.store.list().map(task => task.state), ["working"]);
+});
+
+test("team dispatch binds the confirmed provider, protects dependencies and reconciles reported progress", async t => {
+  const { a, b } = await taskPair(t);
+  const run = await a.tasks.plan("lead", {
+    title: "Release", members: [{ id: "worker", role: "Build", peerId: "b", provider: "model" },
+      { id: "qa", role: "QA", peerId: "b", provider: "unavailable" }],
+    tasks: [
+      { id: "compile", memberId: "worker", title: "Compile", projectId: "alpha", requires: [] },
+      { id: "verify", memberId: "qa", title: "Verify", projectId: "alpha", requires: ["compile"] },
+    ],
+  }, "here");
+  const dispatch = (caller: string, taskId: string) => a.tasks.spawn(caller, {
+    ...spawn, assignment: { runId: run.id, taskId, revision: 1 },
+  }, "here");
+  await assert.rejects(dispatch("other", "compile"), { code: "FORBIDDEN" });
+  await assert.rejects(dispatch("lead", "verify"), { code: "FORBIDDEN" });
+  const [one,two] = await Promise.all([dispatch("lead", "compile"),dispatch("lead", "compile")]);
+  assert.equal(one.meshTaskId, two.meshTaskId);
+  const current = () => a.tasks.teams()[0]!;
+  assert.equal(current().tasks[0]!.confirmedProvider, "model");
+  assert.equal(current().tasks[0]!.agentId, "agent-1");
+  await b.tasks.progress("agent-1", { phase: "Compiling", milestones: [{ id: "build", done: true }] });
+  await t.waitFor(() => assert.equal(current().tasks[0]!.progress?.phase, "Compiling"));
+  assert.equal(current().completed, 0);
+  await b.tasks.settle("agent-1", "completed", "OK");
+  await t.waitFor(() => assert.equal(current().completed, 1));
+  assert.deepEqual(current().tasks[1]!.waiting, []);
+  await assert.rejects(dispatch("lead", "verify"), { code: "FORBIDDEN" });
+  assert.equal(b.host.created.length, 1);
+  const reload = new TaskCoordinator({ ...a.config, store: await MeshTaskStore.open(a.node.dataDir) });
+  assert.equal(reload.teams()[0]?.completed, 1);
+});
+
+test("a reviewed plan releases only current, non-conflicting work on the agreed base", async t => {
+  const { a,b } = await taskPair(t);
+  a.node.catalog.mcp.push({ peer_id: "b", srv_name: "paseo" });
+  await a.node.client.refresh();
+  const baseCommit = "a".repeat(40);
+  const definition = {
+    title: "Ship", schedule: { source: "issue-1", digest: "a".repeat(64), maxParallel: 2,
+      requirements: [{ id: "auth", text: "Verify identity", criteria: ["passes"] }] },
+    members: [{ id: "dev", role: "Developer", peerId: "b", provider: "model" }],
+    tasks: ["first","second"].map(id => ({
+      id, title: id, memberId: "dev", projectId: "alpha", baseCommit, criteria: ["passes"], writes: ["src/api"], requires: [] as string[],
+    })),
+  };
+  await assert.rejects(a.tasks.plan("lead", definition, null), /overlap/);
+  definition.tasks[1]!.requires.push("first");
+  const plan = await a.tasks.plan("lead", definition, null);
+  await assert.rejects(a.tasks.release(plan.id, 1), { code: "FORBIDDEN" });
+  await assert.rejects(a.tasks.spawn("lead", { ...spawn, assignment: { runId: plan.id, taskId: "first", revision: 1 } }));
+  await a.tasks.reviewPlan(plan.id, 1, "approve");
+  await assert.rejects(a.tasks.reviewPlan(plan.id, 1, "approve"));
+  assert.equal(b.host.created.length, 0);
+  const [left, right] = await Promise.all([a.tasks.release(plan.id, 2),a.tasks.release(plan.id, 2)]);
+  assert.equal(left.length + right.length, 1);
+  assert.equal(b.host.created.length, 1);
+  assert.equal(b.host.spawns.length, 1);
+  await a.tasks.reviewPlan(plan.id, 2, "pause");
+  await assert.rejects(a.tasks.release(plan.id, 3));
+  assert.equal(a.tasks.teams()[0]?.tasks[0]?.state, "working");
+});
+
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { writeFile } from "node:fs/promises";
+
+test("verified checkpoint recovery requires retirement and restores a single new isolated attempt", async t => {
+  const {a,b} = await taskPair(t,true);
+  const cwd = join(b.node.dataDir, "repo"), restored = join(b.node.dataDir, "fresh");
+  const git = (...args: string[]) => promisify(execFile)("git",args,{cwd:b.node.dataDir});
+  await git("init","-q","--template=",cwd);
+  await git("-C",cwd,"-c","user.name=Test","-c","user.email=test@localhost","commit","-qm","base","--allow-empty");
+  await git("-C",cwd,"worktree","add","-q","--detach",restored,"HEAD");
+  b.host.worktreePaths = [cwd,restored];
+  const run = await a.tasks.plan("lead", { title: "Recovery", members: [{ id:"dev",role:"Dev",peerId:"b" }],
+    tasks:[{ id: "fix", memberId:"dev", title:"Finish",projectId:"alpha", requires:[] }] },null);
+  const { meshTaskId } = await a.tasks.spawn("lead",{ ...spawn,assignment:{ runId:run.id,revision:1,taskId:"fix" } });
+  await writeFile(join(cwd,"work"),"verified work");
+  await assert.rejects(a.tasks.checkpoint(meshTaskId));
+  b.host.dead = true;
+  await b.tasks.settle("agent-1","failed","Interrupted");
+  await t.waitFor(() => assert.equal(a.store.get(meshTaskId)?.state,"failed"));
+  const checkpoint = await a.tasks.checkpoint(meshTaskId);
+  assert.equal(checkpoint.availability,"portable");
+  assert.doesNotMatch(JSON.stringify(a.tasks.teams()),/verified work/);
+  const destination = {peerId:"b",projectId:"alpha",provider:"model"};
+  a.config.recovery[0]!.repositoryId = "different";
+  await assert.rejects(a.tasks.prepareRecovery(meshTaskId,destination));
+  a.config.recovery[0]!.repositoryId = "example";
+  const plan = await a.tasks.prepareRecovery(meshTaskId,destination);
+  await assert.rejects(a.tasks.recover(plan.confirmation,false));
+  const result = await Promise.allSettled([a.tasks.recover(plan.confirmation,true),a.tasks.recover(plan.confirmation,true)]);
+  assert.ok(result.some(r => r.status === "fulfilled"));
+  assert.equal(b.host.spawns.length,2);
+  assert.equal(await readFile(join(restored,"work"),"utf8"),"verified work");
+  const reloaded = new TaskCoordinator({...a.config,store:await MeshTaskStore.open(a.node.dataDir)});
+  assert.equal(reloaded.teams()[0]?.tasks[0]?.attempts.length,2);
+  await assert.rejects(reloaded.prepareRecovery(meshTaskId,destination));
+  await assert.rejects(a.tasks.send(meshTaskId,"repeat","queue"));
+  await a.tasks.callback("b",{meshTaskId,seq:90,state:"completed",lastSummary:"late"});
+  assert.equal(a.tasks.teams()[0]?.completed,0);
+  assert.equal(a.host.wakeups.length,1);
+});
+
+test("portable recovery to another provider holds without stop evidence, then follows a verified isolation receipt", async t => {
+  const { a, b, peer } = await taskPair(t,true);
+  const c = await peer("c");
+  a.config.recovery.push({ peerId: "c", projectId:"alpha",repositoryId:"example",mode:"portable" });
+  a.node.targets.set("/mesh/c/mcp/paseo", c.target);
+  c.node.targets.set("/mesh/a/mcp/paseo", a.target);
+  const cwd = join(b.node.dataDir,"repo"), target = join(c.node.dataDir,"target");
+  const git = (...args:string[]) => promisify(execFile)("git",args);
+  await git("init","-q","--template=",cwd);
+  await git("-C",cwd,"-c","user.name=Test","-c","user.email=test@localhost","commit","-qm","base","--allow-empty");
+  await git("clone","-q","--local","--template=",cwd,target);
+  b.host.worktreePaths = [cwd];
+  c.host.worktreePaths = [target];
+  c.host.providers = ["replacement"];
+  const plan = await a.tasks.plan("lead",{title:"Ship",members:[{id:"dev",role:"Dev",peerId:"b"}],
+    tasks:[{id:"fix",title:"Recover me",projectId:"alpha",memberId:"dev",requires:[]}]},null);
+  const {meshTaskId} = await a.tasks.spawn("lead",{...spawn,assignment:{runId:plan.id,taskId:"fix",revision:1}});
+  await writeFile(join(cwd,"edit"),"checkpoint");
+  b.host.dead = true;
+  await b.tasks.settle("agent-1","failed","Closed");
+  await t.waitFor(() => assert.equal(a.store.get(meshTaskId)?.state,"failed"));
+  await a.tasks.checkpoint(meshTaskId);
+  a.node.targets.delete("/mesh/b/mcp/paseo");
+  const prepare = () => a.tasks.prepareRecovery(meshTaskId,{peerId:"c",projectId:"alpha",provider:"replacement"});
+  await assert.rejects(a.tasks.recover((await prepare()).confirmation,true));
+  assert.equal(c.host.spawns.length,0);
+  a.host.isolated = meshTaskId;
+  const next = await a.tasks.recover((await prepare()).confirmation,true);
+  assert.equal(next.peerId,"c");
+  assert.equal(await readFile(join(target,"edit"),"utf8"),"checkpoint");
+  assert.equal(a.tasks.teams()[0]?.tasks[0]?.confirmedProvider,"replacement");
+  assert.equal(c.host.spawns.length,1);
+});
+
+test("a scheduled worker binds the provider and cannot repeat an uncertain launch after restart", async t => {
+  const { b } = await taskPair(t);
+  const input = { meshTaskId: "uncertain", projectId: "alpha", base: "a".repeat(40), provider: "model",
+    assignment: { runId: "ed98c200-3d0a-410f-ac99-07a260f2abb8", taskId: "compile", revision: 2 } };
+  await b.tasks.receive("a", "mesh_create_workspace", { ...input, createWorktree: { action: "branch-off", baseBranch: input.base } });
+  const request = { ...input, workspaceId: "worktree-1", title: "Build", prompt: "Compile" };
+  b.host.providers = ["other"];
+  await assert.rejects(b.tasks.receive("a", "mesh_spawn_agent", { ...request, provider: "other" }));
+  b.host.providers = ["model"];
+  b.host.loseSpawnReply = true;
+  await assert.rejects(b.tasks.receive("a", "mesh_spawn_agent", request), /Lost agent creation/);
+  b.host.loseSpawnReply = false;
+  const reloaded = new TaskCoordinator({ ...b.config, store: await MeshTaskStore.open(b.node.dataDir) });
+  await assert.rejects(reloaded.receive("a", "mesh_spawn_agent", request));
+  assert.equal(b.host.spawns.length, 1);
+  assert.equal(b.host.created.length, 1);
+});
+
+test("parallel releases respect one receiving slot across independent runs", async t => {
+  const {a,b} = await taskPair(t);
+  a.node.catalog.mcp.push({ peer_id: "b", srv_name: "paseo" });
+  await a.node.client.refresh();
+  const start = async () => {
+    const plan = await a.tasks.plan("lead", {title:"Ship",
+      schedule:{source:"ticket",digest:"d".repeat(64),maxParallel:2,requirements:[{id:"one",text:"Build",criteria:["compiled"]}]},
+      members:[{id:"worker",role:"Build",provider:"model",peerId:"b"}],
+      tasks:[{id:"compile",title:"Compile",memberId:"worker",projectId:"alpha",baseCommit:"a".repeat(40),criteria:["compiled"],requires:[]}]},null);
+    await a.tasks.reviewPlan(plan.id,1,"approve");
+    return a.tasks.release(plan.id,2);
+  };
+  const results = await Promise.all([start(),start()]);
+  assert.equal(results.flat().filter(r => r.status === "fulfilled").length,1);
+  assert.equal(b.host.created.length,1);
+  await b.tasks.settle("agent-1","completed","OK");
+  assert.equal((await start())[0]?.status,"fulfilled");
+  assert.equal(b.host.spawns.length,2);
+});
+
+test("a lead sees only consented nested progress and stale workers keep their identity on reconnect", async t => {
+  const {a,b,peer} = await taskPair(t);
+  const c = await peer("c");
+  b.node.targets.set("/mesh/c/mcp/paseo",c.target);
+  c.node.targets.set("/mesh/b/mcp/paseo",b.target);
+  async function assign(host:typeof a, lead:string, peerId:string) {
+    const run = await host.tasks.plan(lead,{title:"Run",members:[{id:"dev",role:"Dev",peerId}],
+      tasks:[{id:"fix",title:"Fix",projectId:"alpha",memberId:"dev",requires:[]}]},null);
+    return host.tasks.spawn(lead,{...spawn,peerId,assignment:{runId:run.id,taskId:"fix",revision:1}});
+  }
+  await assign(a,"lead","b");
+  const child = await assign(b,"agent-1","c");
+  const status = () => a.tasks.teams()[0]!.tasks[0]!;
+  const report = {phase:"Reviewing",milestones:[]};
+  await assert.rejects(b.tasks.progress("agent-1",report,child.meshTaskId));
+  await c.tasks.progress("agent-1",{...report,shareWith:"a"});
+  await t.waitFor(() => assert.equal(b.store.get(child.meshTaskId)?.progress?.phase,"Reviewing"));
+  await b.tasks.progress("agent-1",report,child.meshTaskId);
+  await t.waitFor(() => assert.equal(status().relayed?.peerId,"c"));
+  assert.equal(a.store.get(child.meshTaskId),undefined);
+  a.node.faults.set("/mesh/b/mcp/paseo",{status:503});
+  await a.tasks.reconcile();
+  assert.equal(status().stale,true);
+  assert.equal(status().state,"working");
+  a.node.faults.clear();
+  await a.tasks.reconcile();
+  assert.equal(status().stale,false);
+  assert.equal(b.host.spawns.length,1);
 });

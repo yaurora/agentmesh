@@ -23,6 +23,8 @@ export class MemoryHost implements HostRuntimeAdapter {
   stopped: [string, boolean][] = [];
   stopFails = false;
   dead = false;
+  isolated = "";
+  async verifyIsolation(claim: { meshTaskId: string }) { return this.isolated === claim.meshTaskId; }
   async sendPrompt(id: string, prompt: string, behavior: string) { this.prompts.push([id, prompt, behavior]); }
   async getAgentStatus() { return { state: this.dead ? "closed" as const : "running" as const, git: { branch: "main" } }; }
   async getAgentActivity() { return { entries: ["activity"] }; }
@@ -34,17 +36,22 @@ export class MemoryHost implements HostRuntimeAdapter {
   wakeups: string[][] = [];
   async deliverWakeup(agentId: string, summary: string) { this.wakeups.push([agentId, summary]); }
 
+  loseSpawnReply = false;
   spawns: string[] = [];
   created: string[] = [];
+  worktreePaths: string[] = [];
 
   async createWorkspace({ projectId }: { projectId: string }) {
     this.created.push(projectId);
-    return { workspaceId: "worktree-" + this.created.length, name: "test", cwd: "/test", projectId };
+    return { workspaceId: "worktree-" + this.created.length, name: "test", cwd: this.worktreePaths[this.created.length - 1] ?? "/test", projectId };
   }
 
+  async verifyBase(_workspace: unknown, base: string) { return base === "a".repeat(40); }
+  async acceptsProvider(provider: string) { return this.providers[0] === provider; }
   async spawnAgent({ workspaceId }: { workspaceId: string }) {
     this.spawns.push(workspaceId);
-    return { workspaceId, agentId: "agent-" + this.spawns.length };
+    if (this.loseSpawnReply) throw new Error("Lost agent creation receipt");
+    return { workspaceId, provider: this.providers[0]!, agentId: "agent-" + this.spawns.length };
   }
 
   async listProjects() {
@@ -55,9 +62,12 @@ export class MemoryHost implements HostRuntimeAdapter {
 
   async listWorkspaces() {
     // Return mixed results so the bridge must independently enforce scope.
-    return (await this.listProjects()).map(({ projectId }) => ({
-      workspaceId: projectId + "-1", projectId, name: "work", branch: "main", cwd: "/private",
-    }));
+    return [
+      ...this.created.map((projectId, i) => ({ workspaceId: "worktree-" + (i + 1), name: "test", cwd: this.worktreePaths[i] ?? "/test", projectId })),
+      ...(await this.listProjects()).map(({ projectId }) => ({
+        workspaceId: projectId + "-1", projectId, name: "work", branch: "main", cwd: "/private",
+      })),
+    ];
   }
 
   async getNodeCapabilities() {

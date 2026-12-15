@@ -93,6 +93,17 @@ export class PaseoRuntimeAdapter implements TaskHost {
     };
   }
 
+  async verifyBase(workspace: HostWorkspace, base: string) {
+    const git = await this.gitStatus(workspace.cwd);
+    return git?.headSha === base && git.dirty === false;
+  }
+
+  async acceptsProvider(provider: string) {
+    if (this.policy.defaultProvider !== provider) return false;
+    const api = await this.#api();
+    return (await api.providers.listAvailable()).providers.some(p => p.provider === provider && p.available);
+  }
+
   async spawnAgent(request: { workspaceId: string; title: string; prompt: string; idempotencyKey: string }) {
     const { workspaceId, ...options } = request;
     const api = await this.#api();
@@ -102,7 +113,8 @@ export class PaseoRuntimeAdapter implements TaskHost {
     const agent = await api.workspaces.ref(workspaceId).agents.create({
       ...options, config: { provider: defaultProvider + "/" + model, toolPolicy },
     });
-    return { agentId: agent.id, workspaceId };
+    const provider = agent.current?.()?.provider;
+    return { agentId: agent.id, workspaceId, ...(provider ? { provider } : {}) };
   }
 
   async respondPermission(agentId: string, permissionId: string, decision: "allow" | "deny", reason?: string) {
@@ -131,7 +143,8 @@ export class PaseoRuntimeAdapter implements TaskHost {
     const api = await this.#api();
     const ref = api.agents.ref(agentId);
     const snapshot = (await ref.refresh())?.agent;
-    if (!snapshot || snapshot.archivedAt || snapshot.status === "closed") return { state: "closed" as const };
+    if (!snapshot) throw new MeshError("UNREADY", "Cannot confirm remote agent state.");
+    if (snapshot.archivedAt || snapshot.status === "closed") return { state: "closed" as const };
     if (snapshot.status === "error") return { state: "failed" as const };
     const idle = snapshot.status === "idle" && !snapshot.activeTurn && !snapshot.nextTurnPending && !snapshot.pendingPermissions.length;
     const result: Awaited<ReturnType<TaskHost["getAgentStatus"]>> = { state: idle ? "idle" : "running" };
@@ -186,6 +199,8 @@ export class PaseoRuntimeAdapter implements TaskHost {
     ]);
     return {
       runtime: this.runtimeName, version: "0.0.0",
+      placement: { providers: available.providers.filter(row => row.available && row.provider === this.policy.defaultProvider)
+        .map(row => ({ id: row.provider })) },
       providers: available.providers.filter(row => row.available).map(row => row.provider),
       profiles: (config.agentProfiles ?? []).map(({ id }) => ({ id })),
       allowlistedProjects: projects, supportsNativePairing: this.policy.pairing.mode !== "off",

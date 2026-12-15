@@ -1,3 +1,7 @@
+import { MeshError } from "../client/errors.js";
+import { AdmissionBook } from "../delivery/admission.js";
+import { checkpointInfo, type CheckpointInfo } from "./recovery.js";
+import { RunBook, relayedSchema, type Relayed, assignmentSchema, progressSchema, teamId, type Assignment, type Progress } from "./runs.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -29,6 +33,16 @@ export interface MeshTaskRecord {
   remoteWorkspaceId?: string;
   remoteTaskId?: string;
   state: typeof states[number];
+  checkpoint?: CheckpointInfo;
+  retired?: boolean;
+  scheduledBase?: string;
+  requestedProvider?: string;
+  spawnClaimed?: boolean;
+  assignment?: Assignment;
+  confirmedProvider?: string;
+  progress?: Progress;
+  relayed?: Relayed;
+  stale?: boolean;
   lastSeq: number;
   lastSummary?: string;
   pendingPermission?: PendingPermission;
@@ -66,6 +80,16 @@ function valid(row: unknown): row is MeshTaskRecord {
         return id === undefined || (typeof id === "string" && /^[\w][\w.-]{0,255}$/.test(id));
       }) &&
     (row.remoteTaskId === undefined || text(row.remoteTaskId)) && optionalText(row.lastSummary, 16000) &&
+    (row.scheduledBase === undefined || (typeof row.scheduledBase === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(row.scheduledBase))) &&
+    (row.requestedProvider === undefined || teamId.safeParse(row.requestedProvider).success) &&
+    (row.spawnClaimed === undefined || typeof row.spawnClaimed === "boolean") &&
+    (row.retired === undefined || typeof row.retired === "boolean") &&
+    (row.checkpoint === undefined || checkpointInfo.safeParse(row.checkpoint).success) &&
+    (row.assignment === undefined || assignmentSchema.safeParse(row.assignment).success) &&
+    (row.stale === undefined || typeof row.stale === "boolean") &&
+    (row.relayed === undefined || relayedSchema.safeParse(row.relayed).success) &&
+    (row.progress === undefined || progressSchema.safeParse(row.progress).success) &&
+    (row.confirmedProvider === undefined || teamId.safeParse(row.confirmedProvider).success) &&
     (row.pendingPermission === undefined || (row.state === "input_required" && validPermission(row.pendingPermission))) &&
     (row.git === undefined || validGit(row.git)) &&
     (row.direction === "outbound" || row.direction === "inbound") &&
@@ -79,11 +103,12 @@ export class MeshTaskStore {
   readonly #listeners = new Set<(record: MeshTaskRecord, previousSeq?: number) => void>();
   #writes = Promise.resolve();
 
-  private constructor(private readonly path: string) {}
+  private constructor(readonly directory: string, readonly runs: RunBook, readonly admission: AdmissionBook) {}
+  private get path() { return join(this.directory, "tasks.json"); }
 
   static async open(dir: string) {
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    const store = new MeshTaskStore(join(dir, "tasks.json"));
+    const store = new MeshTaskStore(dir, await RunBook.open(dir), await AdmissionBook.open(dir));
     const json = await readFile(store.path, "utf8").catch(error => {
       if (error.code === "ENOENT") return "[]";
       throw error;
@@ -101,11 +126,38 @@ export class MeshTaskStore {
     return () => { this.#listeners.delete(listener); };
   }
 
-  put(record: MeshTaskRecord) {
+  put(record: MeshTaskRecord) { return this.write(record); }
+  async bindTask(id: string, assignment: Assignment) {
+    const row = this.get(id);
+    if (!row || row.direction !== "outbound" || row.protocol !== "a2a") throw new MeshError("FORBIDDEN", "Select an outbound A2A task.");
+    await this.write(row, undefined, assignmentSchema.parse(assignment));
+  }
+
+  replaceAttempt(previous: MeshTaskRecord, next: MeshTaskRecord) {
+    return this.write(next, previous);
+  }
+
+  private write(record: MeshTaskRecord, previous?: MeshTaskRecord, bind?: Assignment) {
     const row = structuredClone(record);
     const write = this.#writes.then(async () => {
+      const original = this.#records.get(row.meshTaskId);
+      if (bind) {
+        if (!original || original.assignment) throw new MeshError("FORBIDDEN", "Task is already assigned.");
+        Object.assign(row, structuredClone(original), { assignment: bind });
+      } else if (original?.assignment) row.assignment = original.assignment;
+      if (original?.retired && !row.retired) throw new MeshError("FORBIDDEN", "Attempt is retired.");
+      if (row.direction === "outbound" && row.assignment && !previous && !original?.assignment &&
+          [...this.#records.values()].some(r => r.direction === "outbound" &&
+            r.assignment?.runId === row.assignment!.runId && r.assignment.taskId === row.assignment!.taskId))
+        throw new MeshError("FORBIDDEN", "The task already has an attempt.");
       if (!valid(row)) throw new Error("Invalid mesh task record.");
       const records = new Map(this.#records).set(row.meshTaskId, row);
+      if (previous) {
+        const current = this.#records.get(previous.meshTaskId);
+        if (!current || current.retired || current.lastSeq !== previous.lastSeq || current.state !== "failed" ||
+            this.#records.has(row.meshTaskId)) throw new Error("Attempt changed.");
+        records.set(current.meshTaskId, { ...current, retired: true });
+      }
       const tmp = this.path + "." + randomUUID();
       try {
         await writeFile(tmp, JSON.stringify([...records.values()]), { flag: "wx", mode: 0o600 });
@@ -115,6 +167,7 @@ export class MeshTaskStore {
         throw error;
       }
       const previousSeq = this.#records.get(row.meshTaskId)?.lastSeq;
+      if (previous) this.#records.set(previous.meshTaskId, records.get(previous.meshTaskId)!);
       this.#records.set(row.meshTaskId, row);
       for (const listener of this.#listeners) listener(structuredClone(row), previousSeq);
     });

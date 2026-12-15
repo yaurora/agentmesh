@@ -7,14 +7,21 @@ import { AgentChat, ComposerPill, ScrollView } from "@getpaseo/plugin/client/ui"
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { actionRpc, events, type Task } from "../shared/events";
+import { Teams } from "./teams";
+import { actionRpc, events, type Run, type Task } from "../shared/events";
 import { meshSettings } from "../shared/settings";
 import { respondPermissionRpc } from "../shared/tasks";
 
 function useTasks(hostId: string) {
-  const [snapshot, set] = useState<{ hostId: string; tasks: Task[] }>();
-  const { status } = useSubscription(events, {}, ({ tasks }) => set({ hostId, tasks }));
-  return { status, tasks: snapshot?.hostId === hostId && status === "live" ? snapshot.tasks : [] };
+  const [snapshot, set] = useState<{
+    hostId: string; tasks: Task[]; runs: Run[]; streamId?: string; revision?: number;
+  }>();
+  const { status } = useSubscription(events, {}, ({ tasks, runs, streamId, revision }) => set(previous => {
+    if (previous?.hostId === hostId && previous.streamId === streamId &&
+        previous.revision !== undefined && revision !== undefined && revision <= previous.revision) return previous;
+    return { hostId, tasks, runs: runs ?? [], streamId, revision };
+  }));
+  return { status, runs: snapshot?.hostId === hostId ? snapshot.runs : [], tasks: snapshot?.hostId === hostId && status === "live" ? snapshot.tasks : [] };
 }
 
 function active(task: Task) {
@@ -90,11 +97,13 @@ function TaskCard({ task, theme, navigation, workspaceId, layout }: CardProps) {
 }
 
 export function Tasks(props: PluginSurfaceProps & { workspaceId?: string; agentId?: string }) {
-  const { status, tasks } = useTasks(props.host.id);
+  const { status, tasks, runs } = useTasks(props.host.id);
   const { colors, fontSize } = props.theme;
   const filtered = tasks.filter(t => (!props.agentId || t.agentId === props.agentId) &&
     (!props.workspaceId || !t.workspaceId || t.workspaceId === props.workspaceId));
   return <View style={{ gap: 10 }}>
+    {(!props.agentId || props.workspaceId) && <Teams key={props.host.id} {...props} stale={status !== "live"}
+      runs={runs.filter(r => !props.workspaceId || r.workspaceId === props.workspaceId)} />}
     <Text accessibilityRole="header" style={{ fontSize: fontSize?.xl ?? 20, color: colors.foreground, fontWeight: "600" }}>Tasks</Text>
     {!filtered.length && <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 }}>
       {status === "live" ? "No tasks yet." : status === "connecting" ? "Connecting…" : "Task updates unavailable."}

@@ -1,3 +1,4 @@
+import { placementFacts } from "../delivery/placement.js";
 import type { InspectionConfig } from "./bridge.js";
 
 export const tools = [
@@ -39,7 +40,13 @@ export async function inspect(config: InspectionConfig, params: Record<string, u
     .filter(project => allowedProjectIds.includes(project.projectId))
     .map(({ projectId, name }) => ({ projectId, name }));
   if (!info) return result({ projects });
+  const placement = info.placement === undefined ? undefined : placementFacts.parse(info.placement);
+  if (placement?.bases) {
+    placement.bases = Object.fromEntries(Object.entries(placement.bases)
+      .filter(([projectId]) => projects.some(p => p.projectId === projectId)));
+  }
   return result({
+    ...(placement && { placement }),
     peerId: status.localPeerId, runtime: info.runtime, version: info.version,
     providers: info.providers, profiles: info.profiles.map(({ id }) => ({ id })),
     supportsNativePairing: info.supportsNativePairing, allowlistedProjects: projects,

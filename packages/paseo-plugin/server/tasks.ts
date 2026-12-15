@@ -1,5 +1,6 @@
+import { membershipTool } from "./membership";
 import { respondPermissionRpc } from "../shared/tasks";
-import { MeshError, type TaskCoordinator } from "@agentmesh/core";
+import { assignmentSchema, progressSchema, teamPlan, MeshError, type TaskCoordinator } from "@agentmesh/core";
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import type { registerBridge } from "./bridge";
@@ -7,7 +8,7 @@ import type { registerBridge } from "./bridge";
 const id = z.string().min(1).max(256);
 const spawnInput = z.strictObject({
   peerId: id, serviceName: id.optional(), projectId: id, title: id, prompt: z.string().min(1).max(48000),
-  workspaceId: id.optional(), idempotencyKey: id.optional(),
+  assignment: assignmentSchema.optional(), workspaceId: id.optional(), idempotencyKey: id.optional(),
   createWorktree: z.strictObject({
     action: z.enum(["branch-off", "checkout"]), branchName: id.optional(), refName: id.optional(), baseBranch: id.optional(),
     checkoutSource: z.strictObject({ kind: z.literal("change_request"), forge: id, number: z.int().positive() }).optional(),
@@ -43,6 +44,18 @@ export function registerTasks(server: PluginServerContext, runtime: ReturnType<t
     return tasks;
   }
   const tools = [
+    tool("mesh_plan_run", "Plan a named team with roles, tasks, parent IDs and prerequisite task IDs. Starts no agents.", teamPlan,
+      (tasks, plan, lead, workspace) => tasks.plan(lead, plan, workspace ?? null)),
+    tool("mesh_run_status", "Inspect your team, assignments, dependencies and progress.", z.strictObject({ runId: z.uuid() }),
+      async (tasks, { runId }, lead) => {
+        const run = tasks.teams().find(r => r.id === runId && r.lead === lead);
+        if (!run) throw new MeshError("FORBIDDEN", "Check team ownership.");
+        return run;
+      }),
+    tool("mesh_report_progress", "Report the phase and explicit milestones for your assigned task. Set shareWith to authorize a lead peer, or shareTask to relay a consenting child's status.",
+      progressSchema.extend({ shareTask: id.optional() }),
+      (tasks, { shareTask, ...input }, agent) => tasks.progress(agent, input, shareTask)),
+    membershipTool(runtime),
     tool("mesh_call_a2a", "Delegate to an advertised A2A 1.0 service. For coding peers supply an allowed project ID.",
       z.strictObject({ peerId: id, serviceName: id, projectId: id.optional(), prompt: z.string().trim().min(1).max(48000) }),
       async (_, input, agentId, workspace) => {

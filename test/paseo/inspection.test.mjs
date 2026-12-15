@@ -11,7 +11,7 @@ test("mesh host settings default to no projects and accept only non-secret local
   assert.equal(definition.version, 1);
   assert.deepEqual(definition.schema.parse({}), {
     nodeTransport: "auto", nodePort: 8080, nodeDataDir: null,
-    bridgePort: 6780, paseoPort: null, allowedProjectIds: [],
+    bridgePort: 6780, paseoPort: null, allowedProjectIds: [], recovery: [],
     enableGatewayWrap: false, exposeRawMeshMcp: false,
     pairing: { mode: "off", approvedPeerIds: [], trustedRoles: [], tailscaleUrl: null, relay: false },
     nodePath: null, paseoPath: null, nodeConfigPath: null,
@@ -20,6 +20,7 @@ test("mesh host settings default to no projects and accept only non-secret local
   });
   for (const invalid of [
     { bridgePort: 0 }, { nodePort: 65536 }, { paseoPort: "example.org" }, { token: "private" },
+    { recovery: [{ peerId: "builder", projectId: "repo", repositoryId: "project", mode: "auto" }] },
     { allowedProjectIds: ["../outside"] }, { nodeTransport: "http" },
   ]) assert.equal(definition.schema.safeParse(invalid).success, false);
 });

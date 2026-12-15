@@ -18,8 +18,8 @@ The [node API][api] is the integration boundary. The plugin consumes all five [s
 
 | Service | Current in Paseo | Proposed use and first proof |
 | --- | --- | --- |
-| `mcp://` | Inspect permitted projects and worktrees, delegate, answer permissions and receive callbacks. Optional raw `mcp-stdio` has broader reach. | Feed authenticated task and Git updates into the graph. Deliver the same callback twice and show one update. |
-| `a2a://` | Exchange tasks with remote agents using the Agent Card and track remote task IDs. | Include external workers with explicitly reported capabilities. Reconnect to the same task after a lost response without resending the prompt. |
+| `mcp://` | Inspect projects, delegate team tasks, track progress, answer permissions and recover verified checkpoints with explicit grants. Optional raw `mcp-stdio` has broader reach. | Validate the graph and recovery across live hosts, including a disconnect during retirement. |
+| `a2a://` | Exchange tasks using the Agent Card and bind existing service handles to manual team assignments. | Verify externally reported worker capabilities. Reconnect to the same task after a lost response without resending the prompt. |
 | `acp://` | Discover supervisors. The plugin cannot yet attach to one. | Attach to one authorized existing session, disconnect while a permission is pending, replay events and resolve it once. |
 | `inference://` | Discover private model services. Opt-in wrapping sends supported launches through the local gateway. | Show actual served model and cost only with verified session attribution. Run two concurrent agents and check for cross-session leakage. |
 | `egress://` | Discover destination hostnames and verified provider labels. No destination calls. | Read one pull request through a policy-assigned broker. Prove that the wrong peer, repository, method and path are denied before reaching a stub upstream. |

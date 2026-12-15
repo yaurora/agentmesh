@@ -1,3 +1,5 @@
+import type { PlacementFacts } from "../delivery/placement.js";
+
 export interface HostProject {
   projectId: string;
   name: string;
@@ -31,5 +33,6 @@ export interface HostRuntimeAdapter {
     profiles: Array<{ id: string; notes?: string }>;
     allowlistedProjects: HostProject[];
     supportsNativePairing: boolean;
+    placement?: PlacementFacts;
   }>;
 }

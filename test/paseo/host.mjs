@@ -34,8 +34,11 @@ export async function serverHost(t, dataDir, options = {}) {
   const paseo = options.paseo ?? { agents: { ref: denied } };
   const bridgePort = await freePort();
   const home = await mkdtemp(join(tmpdir(), "mesh-paseo-"));
-  t.after(() => rm(home, { recursive: true, force: true }));
   let definition, listener, cleanup;
+  t.after(async () => {
+    try { await cleanup?.(); }
+    finally { await rm(home, { recursive: true, force: true }); }
+  });
   let revision = 0;
   function state(values) {
     const result = definition.schema.safeParse(values);
@@ -77,7 +80,6 @@ export async function serverHost(t, dataDir, options = {}) {
       },
       handle(contract, handler) { rpcs.set(contract.name, { contract, handler }); },
     });
-    t.after(async () => { await cleanup?.(); });
   } finally {
     if (previousHome === undefined) delete process.env.PASEO_HOME;
     else process.env.PASEO_HOME = previousHome;
