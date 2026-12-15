@@ -1,6 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "@getpaseo/client";
-import type { Diagnostic, PairingPolicy } from "@agentmesh/core";
+import type { Diagnostic } from "@agentmesh/core";
 import { offer, pairedRpc, pairRpc, unpairRpc } from "../shared/pairing";
 import type { MeshSettings } from "../shared/settings";
 import type { registerBridge } from "./bridge";
@@ -8,22 +9,6 @@ import type { registerBridge } from "./bridge";
 async function status(values: MeshSettings) {
   const { stdout } = await execCommand(values.paseoPath ?? "paseo", ["daemon", "status", "--json"], { timeout: 5000 });
   return JSON.parse(stdout);
-}
-
-export function pairingPolicy(values: MeshSettings): PairingPolicy {
-  const { pairing } = values;
-  return {
-    ...pairing,
-    async issue() {
-      const { serverId } = await status(values);
-      if (pairing.tailscaleUrl) return offer.parse({ serverId, transport: "tailscale", connection: pairing.tailscaleUrl });
-      if (!pairing.relay || pairing.mode !== "manual-approval") throw new Error("No authorized transport.");
-      const { stdout } = await execCommand(values.paseoPath ?? "paseo", ["daemon", "pair", "--relay", "--json"], { timeout: 10000 });
-      const relay = JSON.parse(stdout);
-      if (relay.relayEnabled !== true) throw new Error("Relay unavailable.");
-      return offer.parse({ serverId, transport: "paseo-relay", connection: relay.url });
-    },
-  };
 }
 
 export async function pairingChecks(values: MeshSettings): Promise<Diagnostic[]> {
@@ -49,7 +34,10 @@ async function registrations(paseo: PaseoApi) {
 }
 
 export function registerPairing(server: PluginServerContext, runtime: ReturnType<typeof registerBridge>) {
-  const pending = new Map<string, string>();
+  const pending = new Map<string, {
+    service: string; registrationId: string; previousId: string | null;
+    serverId: string; connection: string; confirmationId: string;
+  }>();
   server.handle(pairedRpc, async (_, { paseo }) => {
     runtime.host.capture(paseo);
     return { peerIds: (await registrations(paseo)).map(row => row.metadata["agentmesh.peerId"]!) };
@@ -61,34 +49,63 @@ export function registerPairing(server: PluginServerContext, runtime: ReturnType
     pending.delete(peerId);
     return { removed: Boolean(row) };
   });
-  server.handle(pairRpc, async ({ peerId, service, confirmServerId }, { paseo }) => {
+  server.handle(pairRpc, async ({ peerId, service, confirmServerId, confirmationId }, { paseo }) => {
     runtime.host.capture(paseo);
     const { client } = runtime;
     const target = client?.snapshot({ type: "mcp" }).peers.find(peer => peer.peerId === peerId);
     if (!client || !target?.services.some(item => item.name === service)) throw new Error("Check peer discovery.");
-    const result = offer.safeParse(await client.callMcp(peerId, service, "mesh_request_host_pairing", {}));
-    if (!result.success) throw new Error("Invalid native pairing offer.");
-    const { connection, serverId } = result.data;
     const sourceKey = "agentmesh:" + peerId;
     const previous = (await registrations(paseo)).find(host => host.source.key === sourceKey);
+    const confirm = confirmationId !== undefined || confirmServerId !== undefined;
+    let connection: string, serverId: string;
+    if (confirm) {
+      // Consume exactly the offer the operator reviewed. A second call could rotate the connection.
+      const saved = pending.get(peerId);
+      if (!saved || !previous || saved.confirmationId !== confirmationId || saved.serverId !== confirmServerId ||
+          saved.service !== service || saved.registrationId !== previous.registrationId || saved.previousId !== previous.serverId) {
+        throw new Error("Refresh the pairing offer and verify the server identity again.");
+      }
+      pending.delete(peerId);
+      ({ connection, serverId } = saved);
+    } else {
+      pending.delete(peerId);
+      const result = offer.safeParse(await client.callMcp(peerId, service, "mesh_request_host_pairing", {}));
+      if (!result.success) throw new Error("Invalid native pairing offer.");
+      ({ connection, serverId } = result.data);
+    }
     const mismatch = () => {
-      pending.set(peerId, serverId);
-      return { status: "server_id_mismatch" as const, serverId };
+      if (!previous || confirm) throw new Error("Native host identity mismatch. Refresh the pairing offer.");
+      const id = randomUUID();
+      pending.set(peerId, { service, registrationId: previous.registrationId, previousId: previous.serverId,
+        serverId, connection, confirmationId: id });
+      setTimeout(() => {
+        if (pending.get(peerId)?.confirmationId === id) pending.delete(peerId);
+      }, 60_000).unref();
+      return { status: "server_id_mismatch" as const, serverId, confirmationId: id };
     };
-    const confirm = previous && confirmServerId === serverId && pending.get(peerId) === serverId;
     if (previous && !confirm && (previous.error?.code === "server_id_mismatch" ||
         (previous.serverId && previous.serverId !== serverId))) return mismatch();
-    pending.delete(peerId);
+    let host;
     try {
-      const host = previous
+      host = previous
         ? await paseo.hosts.update(previous.registrationId, { connection, ...(confirm ? { replaceIdentity: true } : {}) })
         : await paseo.hosts.add({ connection, label: peerId, metadata: { "agentmesh.peerId": peerId }, sourceKey });
-      if (host.error?.code === "server_id_mismatch") return mismatch();
-      if (host.error) throw new Error();
-      return { status: "paired" as const, serverId };
     } catch (error) {
       if ((error as { code?: string })?.code === "server_id_mismatch") return mismatch();
       throw new Error("Native host registration failed. Check Paseo host access.");
     }
+    if (host.serverId !== null && host.serverId !== serverId) {
+      // The SDK accepts a connection but has no expected-server-ID parameter.
+      try {
+        const disabled = await paseo.hosts.update(host.registrationId, { enabled: false });
+        if (disabled.enabled !== false) throw new Error();
+      } catch {
+        throw new Error("Unexpected native host identity. Disable this registration in Paseo immediately.");
+      }
+      throw new Error("Unexpected native host identity. Registration disabled.");
+    }
+    if (host.error?.code === "server_id_mismatch") return mismatch();
+    if (host.error) throw new Error("Native host registration failed. Check Paseo host access.");
+    return { status: "paired" as const, serverId };
   });
 }

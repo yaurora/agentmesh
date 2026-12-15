@@ -13,7 +13,14 @@ export interface HostWorkspace {
   branch?: string;
 }
 
+export interface NativePairingOffer {
+  transport: "tailscale" | "paseo-relay";
+  connection: string;
+  serverId: string;
+}
+
 export interface HostRuntimeAdapter {
+  createNativePairingOffer?(caller: { peerId: string; roles: readonly string[] }): Promise<NativePairingOffer>;
   readonly runtimeName: string;
   listProjects(): Promise<HostProject[]>;
   listWorkspaces(filter: { projectId: string }): Promise<HostWorkspace[]>;

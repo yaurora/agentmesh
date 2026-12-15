@@ -12,7 +12,7 @@ export function PairHostButton({ peerId, service, host, theme }: Props) {
   const pair = useRpc(pairRpc);
   const unpair = useRpc(unpairRpc);
   const toast = useToast();
-  const [mismatch, setMismatch] = useState<string>();
+  const [mismatch, setMismatch] = useState<{ serverId: string; confirmationId: string }>();
   const [busy, setBusy] = useState(false);
   const registrations = useQuery({
     queryKey: ["agentmesh", host.id, pairedRpc.name], queryFn: () => list({}), retry: false, gcTime: 0,
@@ -23,9 +23,11 @@ export function PairHostButton({ peerId, service, host, theme }: Props) {
     try {
       if (action === "unpair") await unpair({ peerId });
       else {
-        const result = await pair({ peerId, service, ...(action === "confirm" ? { confirmServerId: mismatch } : {}) });
+        if (action === "confirm" && !mismatch) return;
+        const result = await pair({ peerId, service, ...(action === "confirm"
+          ? { confirmServerId: mismatch!.serverId, confirmationId: mismatch!.confirmationId } : {}) });
         if (result.status === "server_id_mismatch") {
-          setMismatch(result.serverId);
+          setMismatch(result);
           return;
         }
       }
@@ -33,7 +35,8 @@ export function PairHostButton({ peerId, service, host, theme }: Props) {
       await registrations.refetch();
       toast.show(action === "unpair" ? "Host unpaired" : "Host registered", { variant: "success" });
     } catch {
-      toast.error("Could not update the native host. Check peer pairing policy and connectivity.");
+      setMismatch(undefined);
+      toast.error("Could not update the native host. Check peer policy and identity, then refresh the offer.");
     } finally { setBusy(false); }
   };
   const button = (label: string, action: "pair" | "unpair" | "confirm") =>
@@ -49,7 +52,7 @@ export function PairHostButton({ peerId, service, host, theme }: Props) {
     <Modal title="Server identity changed" open={!!mismatch} onOpenChange={open => { if (!open) setMismatch(undefined); }}>
       <Modal.Content>
         <Text selectable style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.base ?? 14 }}>
-          Verify the new server ID with the operator of {peerId} before replacing its saved identity. New ID · {mismatch}
+          Verify the new server ID with the operator of {peerId} before replacing its saved identity. New ID · {mismatch?.serverId}
         </Text>
         {button("Replace verified identity", "confirm")}
       </Modal.Content>
