@@ -1,10 +1,11 @@
+import { isIP } from "node:net";
 import { TaskAccess } from "./credentials.js";
 import { callMcp } from "../mcp/client.js";
 import { exchange, type A2ARequest } from "../a2a/client.js";
 import { invalidResponse, MeshError } from "./errors.js";
 import { connect, request, type MeshConnection } from "./transport.js";
 
-const types = ["mcp", "a2a", "acp", "inference"] as const;
+const types = ["mcp", "a2a", "acp", "inference", "egress"] as const;
 const refreshIntervalMs = 60_000;
 const evidenceBatchSize = 8;
 export type ServiceType = typeof types[number];
@@ -35,6 +36,12 @@ function peerId(value: unknown): string {
   return value;
 }
 
+// Match the node's ValidateEgressName. A destination is a bare hostname,
+// never a URL, an IP address or a wildcard from a policy grant.
+function validDestination(name: string) {
+  return !isIP(name) && name.split(".").every(label => /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/.test(label));
+}
+
 async function discover(config: MeshConnection, signal: AbortSignal): Promise<DiscoverySnapshot> {
   const options = await connect(config);
   const read = (path: string) => request(options, path, signal);
@@ -54,6 +61,7 @@ async function discover(config: MeshConnection, signal: AbortSignal): Promise<Di
         const row = record(item);
         const id = peerId(row.peer_id);
         if (typeof row.srv_name !== "string" || !row.srv_name.trim()) invalidResponse();
+        if (type === "egress" && !validDestination(row.srv_name)) invalidResponse();
         const service = `${id}:${row.srv_name}`;
         if (seen.has(service)) continue;
         seen.add(service);
@@ -145,11 +153,30 @@ export class AgentMeshClient {
   }
 
   async gatewayZone() {
+    return (await this.gatewayStatus()).zone;
+  }
+
+  async gatewayStatus() {
     const response = record(await request(await connect(this.#config), "/gateway/session-status", AbortSignal.timeout(3000)));
     if (typeof response.mode !== "string") invalidResponse();
     const zone = response.mode.replace(/^GATEWAY_MODE_/, "").toLowerCase();
     if (zone !== "public" && zone !== "mesh" && zone !== "both" && zone !== "offline") invalidResponse();
-    return zone;
+    const { org_locked, providers, mesh_model_count } = response;
+    if (org_locked !== undefined && typeof org_locked !== "boolean") invalidResponse();
+    if (providers !== undefined) {
+      if (!Array.isArray(providers)) invalidResponse();
+      for (const provider of providers) record(provider);
+    }
+    if (mesh_model_count !== undefined && (typeof mesh_model_count !== "number" ||
+        !Number.isInteger(mesh_model_count) || mesh_model_count < 0 || mesh_model_count > 2_147_483_647)) invalidResponse();
+
+    // Allowlist host-level diagnostics. Never forward session, policy or routing data.
+    return {
+      zone,
+      ...(org_locked !== undefined && { orgLocked: org_locked }),
+      ...(providers !== undefined && { providerCount: providers.length }),
+      ...((zone === "mesh" || zone === "both") && mesh_model_count !== undefined && { meshModelCount: mesh_model_count }),
+    } as const;
   }
 
   refresh(): Promise<void> {

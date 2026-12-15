@@ -28,7 +28,7 @@ test("Unix discovery joins attested labels and services, with synchronous filter
   assert.equal(requests.length, count);
 });
 
-test("loopback mTLS and mesh header provide identity, verified labels and all four service types", async t => {
+test("loopback mTLS and mesh header provide identity, verified labels and all five service types", async t => {
   const { client } = await startNode(t, "tcp");
   await client.refresh();
   const snapshot = client.snapshot();
@@ -37,10 +37,35 @@ test("loopback mTLS and mesh header provide identity, verified labels and all fo
   assert.deepEqual(client.snapshot({ type: "mcp", labels: { os: "linux", team: "dev" } }).peers, [{
     peerId: "builder", labels: { os: "linux", team: "dev" }, services: [{ name: "memory", type: "mcp" }],
   }]);
-  for (const type of ["mcp", "a2a", "acp", "inference"] as const) {
+  for (const type of ["mcp", "a2a", "acp", "inference", "egress"] as const) {
     const services = client.snapshot({ type }).peers.flatMap(peer => peer.services);
     assert.equal(services.length, type === "mcp" ? 2 : 1);
     assert.ok(services.every(service => service.type === type));
+  }
+});
+
+test("egress-only peers need evidence and expose only a destination name", async t => {
+  const { client, catalog, faults, requests } = await startNode(t, "tcp");
+  const destination = { peer_id: "broker", srv_name: "api.example.org", local_proxy_url: "private", srv_description: secret };
+  catalog.egress = [destination];
+  await client.refresh();
+  assert.deepEqual(client.snapshot({ type: "egress" }).peers, [{
+    peerId: "broker", labels: { os: "linux", team: "ops" }, services: [{ type: "egress", name: "api.example.org" }],
+  }]);
+  assert.ok(requests.every(path => !path.includes("/egress/")));
+  faults.set("/mesh/peer/broker/evidence", { status: 403 });
+  await assert.rejects(client.refresh(), { code: "FORBIDDEN" });
+  assert.deepEqual(client.snapshot().peers, []);
+});
+
+test("an invalid egress destination invalidates discovery before publication", async t => {
+  const { client, catalog } = await startNode(t, "tcp");
+  await client.refresh();
+  for (const srv_name of ["https://user:secret@example.org", "127.0.0.1", "*.example.org", "api.example.org:443"]) {
+    catalog.egress = [{ peer_id: "ops", srv_name }];
+    await assert.rejects(client.refresh(), { code: "INVALID_RESPONSE" });
+    assert.deepEqual(client.snapshot().peers, []);
+    assert.doesNotMatch(JSON.stringify(client.snapshot()), /secret/);
   }
 });
 

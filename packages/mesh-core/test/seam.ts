@@ -82,6 +82,7 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp", peerI
     a2a: [{ peer_id: "builder", srv_name: "coding" }],
     acp: [{ peer_id: "ops", srv_name: "terminal" }],
     inference: capabilities.providers.map(srv_name => ({ peer_id: "builder", srv_name })),
+    egress: [{ peer_id: "ops", srv_name: "api.example.org" }],
   };
   const faults = new Map<string, { status: number; body?: unknown }>();
   const a2a = new Map<string, { port: number; token: string }>();

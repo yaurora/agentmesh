@@ -40,7 +40,11 @@ Gateway wrapping and raw MCP injection are opt-in. Wrapped Codex requires the [C
    - Supports **hybrid native Paseo host pairing** over Tailscale or Paseo's E2EE relay (`paseo.hosts.add`) via a policy-gated mesh handshake.
 3. **Future Adapters (v2+)** — An Orca `trusted-worker` adapter (`@agentmesh/orca`) and standalone CLI adapters built on the same `HostRuntimeAdapter` seam.
 
+To find advertised egress destinations, use `mesh_discover_peers` with `{"type":"egress"}`. The Mesh screen lists destination hostnames for discovery only. Use a node that accepts all five service types. A rejected catalog query clears the snapshot.
+
 ## Documentation map
+
+- [Agent Mesh capability map](docs/architecture/agentmesh-capabilities.md) — Plugin coverage, operator responsibilities and next integration opportunities.
 
 - [Live agent team graph](docs/specs/live-agent-team-graph.md) and [interrupted task recovery](docs/specs/interrupted-task-recovery.md) — Post-release specifications [#18](https://github.com/yaurora/agentmesh/issues/18) and [#19](https://github.com/yaurora/agentmesh/issues/19).
 - [Product Requirements Document (PRD)](docs/product/prd.md) — Goals, non-goals, user journeys, functional/non-functional requirements, and phased milestones.

@@ -104,7 +104,9 @@ agentmesh/
 
 ### 3.1 Local `agentmesh-node` Client (`AgentMeshClient`)
 
-**Discovery contract ([ADR-0004](../adr/0004-cross-platform-discovery.md)).** `@agentmesh/core` owns transport selection. For a refresh to succeed, both probes must return HTTP 200, local identity must supply a peer ID, all four service catalogs must be read through their final page, and every distinct provider must have matching peer evidence. An omitted label map in a valid evidence response represents an empty map. Missing or mismatched evidence fails the whole refresh.
+**Discovery contract ([ADR-0004](../adr/0004-cross-platform-discovery.md)).** `@agentmesh/core` owns transport selection. For a refresh to succeed, both probes must return HTTP 200, local identity must supply a peer ID, all five service catalogs must be read through their final page, and every distinct provider must have matching peer evidence. An omitted label map in a valid evidence response represents an empty map. Missing or mismatched evidence fails the whole refresh. Nodes that reject the `egress` query also fail discovery. A successful catalog can omit unreachable providers, so a missing peer cannot prove a task stopped.
+
+Egress entries must be individual lowercase destination hostnames. Reject IP literals, wildcards, ports and URLs. Return only the service type, name, peer ID and verified labels. Discovery invokes no destination and adds no proxy, pairing action or credentials. See the [upstream capability map](agentmesh-capabilities.md) for integration limits.
 
 **Transport setup.** The [node API](https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/reference/node-api.md) restricts identity and peer evidence to owner-only Unix sockets or verified mTLS. On macOS/Linux the default is `<data-dir>/agentmesh.sock` (mode `0600`). On Windows or explicit `transport: "tcp"`, the client connects to `127.0.0.1` (default port `8080`) over mutual TLS. Both transports check each evidence peer ID against the discovered provider.
 
@@ -132,12 +134,12 @@ Verified `agentmesh-node` HTTP endpoints used by `@agentmesh/core`:
 | :--- | :--- | :--- |
 | Liveness & readiness | `GET /healthz`, `GET /readyz` | Require HTTP 200 on both before reading identity or services |
 | Local identity | `GET /mesh/identity` | Retain only `peer_id` from the evidence response |
-| Peer & service discovery | `GET /mesh/service/discover?type={type}&limit={limit}&offset={offset}` | Group `peer_id` and `srv_name` rows by provider for `mcp`, `a2a`, `acp` and `inference` |
+| Peer & service discovery | `GET /mesh/service/discover?type={type}&limit={limit}&offset={offset}` | Group `peer_id` and `srv_name` rows by provider for `mcp`, `a2a`, `acp`, `inference` and `egress` |
 | Attested peer labels | `GET /mesh/peer/{peer-id}/evidence` | Read `labels` from verified peer evidence |
 | Call remote MCP service | `POST /mesh/{peer-id}/mcp/{name}` | Streamable HTTP JSON-RPC; mesh token in `X-Mesh-Authentication` (`Authorization` reserved for target backend) |
 | Call remote A2A 1.0 service | `ANY /mesh/{peer-id}/a2a/{name}/{path}` | Fetches rewritten `/.well-known/agent-card.json` and calls A2A endpoints |
 | Task-scoped Biscuit (M3) | `POST /oauth/token`, `POST /oauth/revoke` | Mints/revokes short-lived task-attenuated Biscuits for delegated runs |
-| Gateway status (UI) | `GET /gateway/session-status` | Surfaces active trust-zone mode (`public`/`mesh`/`both`/`offline`) when wrapped |
+| Gateway status (UI) | `GET /gateway/session-status` | On ready discovery, `mesh.status` returns host mode and optional `orgLocked`, `providerCount` and `meshModelCount` (last only in `mesh` or `both`). Count visible provider records locally. Omit absent fields, provider details, URLs and session data. A 404 omits gateway status. Other failures return `zoneError` without changing peer readiness. |
 
 ### 3.2 Static Service Publication (`agentmesh-node.yaml`)
 
@@ -514,7 +516,7 @@ Verified against Paseo `0.21.3` (`@getpaseo/plugin@0.21.3`, `@getpaseo/client@0.
 
 ### 7.2 Client Entry (`index.client.tsx`)
 All components use React Native primitives + Paseo UI kit (`@getpaseo/plugin/client/ui`) + theme tokens (`theme.colors.*`, `theme.fontSize?.<token> ?? <fallback>`, `layout.compact`) with zero DOM globals outside `client/web.ts` and only Paseo's allowlisted client modules. All contribution IDs match `/^[a-z][a-z0-9-]*$/`:
-- `addSidebarHeaderItem("mesh")` + `addScreen("mesh")` — Rendered with `SidebarRow`, `FlatList` / `ScrollView` from `/client/ui`, `Icon` / `ProviderIcon` / `ProjectIcon`, `useToast`, and `Modal`. Displays peer topology (peer ID, online status, labels, advertised `mcp`/`a2a`/`acp`/`inference` services), inbound/outbound mesh tasks, trust-zone badge, **Pair Native Host** button, and optional embedded `<AgentChat>` (guarded with `typeof AgentChat === "function"` and falling back to `navigation?.openAgent`).
+- `addSidebarHeaderItem("mesh")` + `addScreen("mesh")` — Rendered with `SidebarRow`, `FlatList` / `ScrollView` from `/client/ui`, `Icon` / `ProviderIcon` / `ProjectIcon`, `useToast`, and `Modal`. Displays peer topology (peer ID, online status, labels, advertised `mcp`/`a2a`/`acp`/`inference`/`egress` services), inbound/outbound mesh tasks, trust-zone badge, **Pair Native Host** button, and optional embedded `<AgentChat>` (guarded with `typeof AgentChat === "function"` and falling back to `navigation?.openAgent`).
 - `addWorkspacePanel("mesh-tasks")` — Tasks delegated from or into the current workspace (read cached workspace/agent state via `useWorkspace`/`useAgent` selectors, never an RPC), with permission approval cards and Git branch/diff summaries.
 - `addComposerPillItem("mesh-status")` — Renders `ComposerPill` (or `null` when idle) showing active remote mesh tasks or gateway trust-zone mode; popover uses `/client/ui` `ScrollView` inside a bounded `flex: 1, minHeight: 0` container.
 - `addComposerItem("mesh-wrap-toggle")` — Renders `Toggle` from `/client/ui` setting `composer.setMetadata({ "agentmesh.wrap": value ? true : null })` (idempotent effects safe for double-mount in the mobile overflow sheet).

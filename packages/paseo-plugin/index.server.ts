@@ -20,7 +20,7 @@ export default function contribute(server: PluginServerContext) {
     const status = discoveryStatus(runtime.discoveryClient);
     if (!client || !status.ready) return status;
     try {
-      return { ...status, zone: await client.gatewayZone() };
+      return { ...status, ...await client.gatewayStatus() };
     } catch (cause) {
       if (cause instanceof MeshError && cause.status === 404) return status;
       const zoneError = cause instanceof MeshError ? { code: cause.code, message: cause.message, status: cause.status }

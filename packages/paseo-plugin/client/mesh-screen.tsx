@@ -48,7 +48,12 @@ export function MeshScreen(props: PluginScreenProps) {
   }
   return (
     <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }} contentContainerStyle={{ padding, gap: 12 }}>
-      {status?.ready && status.zone && <Text style={detail}>Trust zone · {status.zone}</Text>}
+      {status?.ready && status.zone && <>
+        <Text style={detail}>Trust zone · {status.zone}</Text>
+        {status.orgLocked && <Text style={detail}>Organization policy enforced</Text>}
+        {status.providerCount !== undefined && <Text style={detail}>Visible providers · {status.providerCount}</Text>}
+        {status.meshModelCount !== undefined && <Text style={detail}>Mesh models · {status.meshModelCount}</Text>}
+      </>}
       {status?.ready && status.zoneError && <Text style={detail}>Gateway · {status.zoneError.message}</Text>}
       <Text style={detail} selectable>Local peer · {data.localPeerId}</Text>
       <Text accessibilityRole="header" style={{ ...title, fontSize: fontSize?.xl ?? 20 }}>
@@ -67,11 +72,13 @@ export function MeshScreen(props: PluginScreenProps) {
           </View>
           <View style={{ flexDirection: layout.compact ? "column" : "row", flexWrap: "wrap", gap: 8 }}>
             {peer.services.map(({ type, name }) => (
-              <Text key={type + ":" + name} selectable style={{ color: colors.foreground, fontSize: fontSize?.code ?? 13 }}>
+              <Text key={type + ":" + name} selectable style={{ color: colors.foreground, fontSize: fontSize?.code ?? 13, maxWidth: "100%" }}>
                 {type}://{name}
               </Text>
             ))}
           </View>
+          {peer.services.some(item => item.type === "egress") &&
+            <Text style={detail}>Egress destinations · discovery only. Access depends on mesh policy.</Text>}
           {peer.services.filter(item => item.type === "mcp").map(item =>
             <PairHostButton key={host.id + ":" + item.name} theme={theme} host={host} peerId={peer.peerId} service={item.name} />)}
         </View>

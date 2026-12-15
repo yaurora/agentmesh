@@ -13,12 +13,15 @@ export const statusRpc = defineRpc({
   output: z.discriminatedUnion("ready", [
     ready.extend({
       zone: z.enum(["public", "mesh", "both", "offline"]).optional(),
+      orgLocked: z.boolean().optional(),
+      providerCount: z.int().nonnegative().optional(),
+      meshModelCount: z.int().nonnegative().optional(),
       zoneError: unavailable.shape.error.optional(),
     }), unavailable,
   ]),
 });
 
-const type = z.enum(["mcp", "a2a", "acp", "inference"]);
+const type = z.enum(["mcp", "a2a", "acp", "inference", "egress"]);
 const labels = z.record(z.string(), z.string());
 const peer = z.object({
   peerId: z.string(),
