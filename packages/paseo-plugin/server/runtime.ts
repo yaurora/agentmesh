@@ -2,7 +2,7 @@ import { delimiter, isAbsolute, join } from "node:path";
 import { access } from "node:fs/promises";
 import { constants } from "node:fs";
 import { meshSettings } from "../shared/settings";
-import type { TaskHost, HostWorkspace, Worktree } from "@agentmesh/core";
+import type { TaskHost, HostWorkspace, Worktree, GitStatus } from "@agentmesh/core";
 import { createPaseoClient, type PaseoApi, type PaseoClient } from "@getpaseo/client";
 import { execCommand } from "@getpaseo/plugin/server";
 
@@ -126,15 +126,23 @@ export class PaseoRuntimeAdapter implements TaskHost {
       const { entries } = await ref.timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
       for (const { item } of entries) if (item.type === "assistant_message") result.summary = item.text;
     }
-    try {
-      const { stdout } = await execCommand("git", ["status", "--porcelain=v2", "--branch"], { cwd: snapshot.cwd, timeout: 5000 });
-      const branch = /^# branch.head (.+)$/m.exec(stdout)?.[1];
-      const headSha = /^# branch.oid ([0-9a-f]+)$/m.exec(stdout)?.[1];
-      result.git = { ...(branch ? { branch } : {}), ...(headSha ? { headSha } : {}), dirty: /^[12u?] /m.test(stdout) };
-    } catch {
-      // Non-Git workspaces have no Git metadata.
-    }
+    const git = await this.gitStatus(snapshot.cwd);
+    if (git) result.git = git;
     return result;
+  }
+
+  async gitStatus(cwd: string): Promise<GitStatus | undefined> {
+    if (!cwd || !isAbsolute(cwd)) return;
+    const options = { cwd, timeout: 5000 };
+    const status = await execCommand("git", ["status", "--porcelain=v2", "--branch"], options).catch(() => undefined);
+    if (!status) return;
+    const branch = /^# branch\.head (.+)$/m.exec(status.stdout)?.[1];
+    const headSha = /^# branch\.oid ([0-9a-f]+)$/m.exec(status.stdout)?.[1];
+    const dirty = /^[12u?] /m.test(status.stdout);
+    const diff = dirty && headSha ? await execCommand("git",
+      ["diff", "--shortstat", "--no-ext-diff", "--no-textconv", "HEAD", "--"], options).catch(() => undefined) : undefined;
+    const diffStat = diff?.stdout.trim().slice(0, 240);
+    return { branch, headSha, dirty, diffStat: diffStat || undefined };
   }
 
   async cancelAgent(agentId: string, { archive }: { archive: boolean }) {
@@ -179,7 +187,7 @@ export class PaseoRuntimeAdapter implements TaskHost {
       runtime: this.runtimeName, version: "0.0.0",
       providers: available.providers.filter(row => row.available).map(row => row.provider),
       profiles: (config.agentProfiles ?? []).map(({ id }) => ({ id })),
-      allowlistedProjects: projects, supportsNativePairing: false,
+      allowlistedProjects: projects, supportsNativePairing: this.policy.pairing.mode !== "off",
     };
   }
 

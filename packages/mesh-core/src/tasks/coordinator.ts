@@ -70,6 +70,20 @@ function permission(value: unknown): PendingPermission {
   };
 }
 
+function updateGit(row: MeshTaskRecord, value: unknown) {
+  if (!object(value)) return false;
+  const { branch, headSha, dirty, diffStat } = value;
+  const git: GitStatus = {
+    ...(typeof branch === "string" ? { branch: branch.slice(0, 256) } : {}),
+    ...(typeof headSha === "string" && /^[a-f0-9]{7,64}$/.test(headSha) ? { headSha } : {}),
+    ...(typeof dirty === "boolean" ? { dirty } : {}),
+    ...(typeof diffStat === "string" ? { diffStat: diffStat.slice(0, 240) } : {}),
+  };
+  if (!Object.keys(git).length || JSON.stringify(git) === JSON.stringify(row.git)) return false;
+  row.git = git;
+  return true;
+}
+
 function worktree(value: unknown): Worktree {
   if (!object(value) || !["branch-off", "checkout"].includes(String(value.action))) denied();
   const input: Worktree = { action: value.action === "checkout" ? "checkout" : "branch-off" };
@@ -190,16 +204,7 @@ export class TaskCoordinator {
     const data = await this.#remote(id, tool, args);
     if (data.meshTaskId !== id || data.calleePeerId !== row.calleePeerId) invalidResponse();
     await this.callback(row.calleePeerId, { ...data, seq: data.lastSeq });
-    const current = this.#outbound(id);
-    if (object(data.git)) {
-      const { branch, headSha, dirty } = data.git;
-      current.git = {
-        ...(typeof branch === "string" ? { branch } : {}),
-        ...(typeof headSha === "string" ? { headSha } : {}),
-        ...(typeof dirty === "boolean" ? { dirty } : {}),
-      };
-    }
-    return current;
+    return this.#outbound(id);
   }
 
   send(id: string, prompt: string, behavior: "queue" | "steer" | "interrupt") {
@@ -220,11 +225,12 @@ export class TaskCoordinator {
   async #refresh(row: MeshTaskRecord) {
     if (!row.localAgentId || !["working", "input_required"].includes(row.state)) return row;
     const snapshot = await this.config.host.getAgentStatus(row.localAgentId);
-    if (snapshot.git) row.git = snapshot.git;
+    const gitChanged = updateGit(row, snapshot.git);
     if (snapshot.state === "closed" || snapshot.state === "failed") {
       return this.#transition(row, "failed", "Remote agent is no longer running.");
     }
     if (snapshot.state === "idle" && snapshot.summary) return this.#transition(row, "completed", snapshot.summary);
+    if (gitChanged) await this.store.put(row);
     return row;
   }
 
@@ -282,7 +288,12 @@ export class TaskCoordinator {
       if (!row || row.direction !== "outbound" || row.calleePeerId !== peerId || row.callerPeerId !== this.#local()) denied();
       const seq = update.seq;
       if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0) denied();
-      if (seq <= row.lastSeq) return;
+      if (seq < row.lastSeq) return;
+      const gitChanged = updateGit(row, update.git);
+      if (seq === row.lastSeq) {
+        if (gitChanged) await this.store.put(row);
+        return;
+      }
       const state = states.find(value => value === update.state);
       if (!state) denied();
       delete row.pendingPermission;
@@ -304,7 +315,7 @@ export class TaskCoordinator {
       if (this.#stopped || this.store.get(row.meshTaskId)?.lastSeq !== row.lastSeq) return;
       try {
         await this.config.client.callMcp(row.callerPeerId, row.callerServiceName!, "mesh_deliver_callback", {
-          meshTaskId: row.meshTaskId, state: row.state, seq: row.lastSeq, lastSummary: row.lastSummary, pendingPermission: row.pendingPermission,
+          meshTaskId: row.meshTaskId, state: row.state, seq: row.lastSeq, lastSummary: row.lastSummary, pendingPermission: row.pendingPermission, git: row.git,
         });
         return;
       } catch (error) {
@@ -325,12 +336,14 @@ export class TaskCoordinator {
     return this.store.list().find(row => row.direction === "inbound" && row.localAgentId === agentId);
   }
 
-  async settle(agentId: string, state: "completed" | "failed" | "canceled", summary: string) {
+  async settle(agentId: string, state: "completed" | "failed" | "canceled", summary: string, git?: GitStatus) {
     const task = this.inbound(agentId);
     if (!task) return;
     await this.#exclusive(task.meshTaskId, async () => {
       const current = this.store.get(task.meshTaskId)!;
-      if (["working", "input_required"].includes(current.state)) await this.#transition(current, state, summary);
+      if (!["working", "input_required"].includes(current.state)) return;
+      updateGit(current, git);
+      await this.#transition(current, state, summary);
     });
   }
 
