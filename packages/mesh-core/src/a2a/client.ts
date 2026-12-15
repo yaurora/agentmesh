@@ -13,6 +13,7 @@ export interface A2ARequest {
   prompt?: string;
   projectId?: string;
   taskId?: string;
+  cancel?: boolean;
   permissionId?: string;
   decision?: "allow" | "deny";
   reason?: string;
@@ -23,6 +24,7 @@ export interface A2AUpdate {
   state: "submitted" | "working" | "input_required" | "completed" | "failed" | "canceled";
   lastSummary?: string;
   pendingPermission?: unknown;
+  git?: unknown;
 }
 
 function invalid(): never {
@@ -86,6 +88,21 @@ function parts(message: unknown) {
   return message.parts.flatMap(part => object(part) && typeof part.text === "string" ? [part.text] : []).join("\n");
 }
 
+function gitSummary(artifacts: unknown) {
+  if (!Array.isArray(artifacts)) return;
+  const git = artifacts.find(item => object(item) && item.name === "Git");
+  if (!object(git) || !Array.isArray(git.parts)) return;
+  const data: unknown = git.parts[0]?.data;
+  if (!object(data)) return;
+  const { branch, headSha, dirty, stats, diffStat } = data;
+  if (object(stats) && [stats.files, stats.additions, stats.deletions]
+      .every(n => typeof n === "number" && Number.isSafeInteger(n) && n >= 0)) {
+    return { branch, headSha, dirty: dirty ?? (stats.files !== 0 || undefined),
+      diffStat: `${stats.files} files · +${stats.additions} −${stats.deletions}` };
+  }
+  return { branch, headSha, dirty, diffStat };
+}
+
 function update(task: unknown): A2AUpdate {
   if (!object(task) || typeof task.id !== "string" || !task.id || !object(task.status)) invalid();
   const state = task.status.state;
@@ -97,7 +114,7 @@ function update(task: unknown): A2AUpdate {
   const metadata = object(task.status.message) ? task.status.message.metadata : undefined;
   const text = parts(task.status.message) || (Array.isArray(task.artifacts) ? task.artifacts.map(parts).join("\n") : "");
   return {
-    remoteTaskId: task.id, state: states[state as keyof typeof states],
+    remoteTaskId: task.id, state: states[state as keyof typeof states], git: gitSummary(task.artifacts),
     ...(state === "TASK_STATE_INPUT_REQUIRED" && object(metadata) ? { pendingPermission: metadata.permission } : {}),
     ...(text ? { lastSummary: text.slice(0, 8192) } : {}),
   };
@@ -140,14 +157,22 @@ export async function* exchange(config: MeshConnection, args: A2ARequest, signal
     }
     async function rpc(method: string, params: Record<string, unknown>) {
       if (rest && method === "SendMessage") return json(await send(endpoint("/message:send"), params));
-      if (rest && method === "GetTask" && typeof params.id === "string") {
+      if (rest && (method === "GetTask" || method === "CancelTask") && typeof params.id === "string") {
         if (params.id === "." || params.id === "..") invalid();
-        return json(await send(endpoint("/tasks/" + encodeURIComponent(params.id))));
+        const resource = "/tasks/" + encodeURIComponent(params.id);
+        return json(await (method === "CancelTask" ? send(endpoint(resource + ":cancel"), {}) : send(endpoint(resource))));
       }
       const id = randomUUID();
       return unwrap(await json(await send(path, { jsonrpc: "2.0", id, method, params })), id);
     }
     let taskId = args.taskId;
+    if (args.cancel) {
+      if (!taskId || args.prompt || args.decision) invalid();
+      const canceled = update(await rpc("CancelTask", { id: taskId }));
+      if (canceled.remoteTaskId !== taskId || canceled.state !== "canceled") invalid();
+      yield canceled;
+      return;
+    }
     const submit = args.prompt || args.decision;
     if (submit && object(card.capabilities) && card.capabilities.streaming === true) {
       const id = randomUUID();

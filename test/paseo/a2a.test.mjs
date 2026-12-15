@@ -6,7 +6,7 @@ import { MeshTaskStore, TaskCoordinator, startInspectionBridge } from "@agentmes
 import { MemoryHost, startNode } from "../../packages/mesh-core/dist/test/seam.js";
 import { serverHost } from "./host.mjs";
 
-test("mesh_call_a2a registers, returns a durable handle and queues a single completion", async t => {
+async function delegate(t) {
   const remote = await startNode(t, "tcp", "builder");
   await remote.client.refresh();
   const host = new MemoryHost();
@@ -32,6 +32,37 @@ test("mesh_call_a2a registers, returns a durable handle and queues a single comp
   assert.equal(reply.structuredContent.protocol, "a2a");
   assert.equal(reply.structuredContent.remoteTaskId, tasks.store.list()[0].meshTaskId);
   assert.deepEqual(calls, []);
-  await tasks.settle("agent-1", "completed", "Approved");
+  return { plugin, host, tasks, calls, meshTaskId: reply.structuredContent.meshTaskId };
+}
+
+test("mesh_call_a2a registers, returns a durable handle and queues a single completion with Git metadata", async t => {
+  const { plugin, tasks, calls } = await delegate(t);
+  const updates = [];
+  const stop = await plugin.subscribe("mesh.events", ({ tasks }) => updates.push(tasks[0]));
+  const git = { branch: "review", headSha: "abcdef1234", dirty: true, diffStat: "1 file changed" };
+  await tasks.settle("agent-1", "completed", "Approved", git);
+  await t.waitFor(() => assert.deepEqual(updates.at(-1).git, git));
+  await stop();
   await t.waitFor(() => assert.deepEqual(calls, [["local-agent", "Approved", { activeTurnBehavior: "queue" }]]));
+});
+
+test("mesh.task-action cancels the linked A2A task once and rejects MCP-only activity", async t => {
+  const { plugin, host, meshTaskId, calls } = await delegate(t);
+  const snapshots = [];
+  const stop = await plugin.subscribe("mesh.events", ({ tasks }) => snapshots.push(tasks[0]));
+  await t.waitFor(() => assert.equal(snapshots.at(-1).state, "working"));
+  const action = action => plugin.rpc("mesh.task-action", { meshTaskId, action });
+  await assert.rejects(action("activity"));
+  try {
+    assert.deepEqual(await action("cancel"), { entries: [] });
+  } catch (error) {
+    await plugin.dispose();
+    throw error;
+  }
+  await t.waitFor(() => assert.equal(snapshots.at(-1).state, "canceled"));
+  await assert.rejects(action("cancel"));
+  assert.deepEqual(host.stopped, [["agent-1", false]]);
+  assert.equal(calls.length, 1);
+  assert.equal(plugin.alerts.length, 1);
+  await stop();
 });

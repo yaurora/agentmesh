@@ -36,6 +36,7 @@ function install(t) {
       },
       useRpc: contract => async input => {
         calls.push([contract.name, input]);
+        if (contract.name === "mesh.task-action") return { entries: ["Review complete"] };
         if (contract.name === "mesh.peers") return { ready: true, localPeerId: "local", peers: [] };
         return { ok: true };
       },
@@ -109,4 +110,24 @@ test("composer pill hides when idle and opens a bounded active task or wrap popo
   await ui.show("mesh-status");
   await ui.send([]);
   assert.match(view.root.findByType("ComposerPill").props.label, /wrap/i);
+});
+
+test("task cards send linked activity and cancel actions only when available", async t => {
+  const ui = install(t);
+  const view = await ui.show("mesh-tasks");
+  const row = { ...task, state: "working", pendingPermission: undefined };
+  const action = name => view.root.findAllByType("Pressable").find(n => n.props.accessibilityLabel === name);
+  await ui.send([row]);
+  await act(async () => action("Activity").props.onPress());
+  assert.deepEqual(ui.calls.at(-1), ["mesh.task-action", { meshTaskId: "task1", action: "activity" }]);
+  assert.match(text(view), /Review complete/);
+  await ui.send([{ ...row, protocol: "a2a" }]);
+  assert.ok(!action("Activity"));
+  await act(async () => action("Cancel").props.onPress());
+  assert.deepEqual(ui.calls.at(-1), ["mesh.task-action", { meshTaskId: "task1", action: "cancel" }]);
+  for (const update of [{ direction: "inbound" }, { state: "submitted" }, { state: "completed" }]) {
+    await ui.send([{ ...row, ...update }]);
+    assert.ok(!action("Cancel"));
+    if (update.state !== "completed") assert.ok(!action("Activity"));
+  }
 });
