@@ -25,6 +25,14 @@ test("gateway opt-in wraps active and history launches only with cached support 
   assert.deepEqual((await host.open({}, { mcpServers: false })).mcpServers, {});
   const mcpServers = { paseo: { type: "stdio", command: "host" }, agentmesh: { type: "stdio", command: "other" } };
   assert.deepEqual((await host.open({ mcpServers })).mcpServers, mcpServers);
+  const existing = { name: "mesh_spawn_task" };
+  const [conflict, concurrent] = await Promise.allSettled([
+    host.open({ wrap: ["/other"] }), host.open({ mcpServers, tools: [existing] }),
+  ]);
+  assert.equal(conflict.status, "rejected");
+  assert.equal(concurrent.status, "fulfilled");
+  assert.deepEqual(concurrent.value.mcpServers, mcpServers);
+  assert.deepEqual(concurrent.value.tools.filter(tool => tool.name === existing.name), [existing]);
   assert.equal(calls, 1);
   await host.update({ ...settings, enableGatewayWrap: false, exposeRawMeshMcp: false });
   assert.equal((await host.open()).wrap, undefined);
