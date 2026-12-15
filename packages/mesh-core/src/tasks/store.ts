@@ -37,9 +37,37 @@ export interface MeshTaskRecord {
   updatedAt: string;
 }
 
+function text(value: unknown) {
+  return typeof value === "string" && !!value.trim() && !value.includes("\0") && value.length <= 256;
+}
+
+function optionalText(value: unknown, max: number) {
+  return value === undefined || (typeof value === "string" && value.length <= max);
+}
+
+function validPermission(value: unknown) {
+  return object(value) && text(value.permissionId) && text(value.toolName) &&
+    typeof value.kind === "string" && ["tool", "plan", "question", "mode", "other"].includes(value.kind) &&
+    optionalText(value.title, 500) && optionalText(value.description, 4000);
+}
+
+function validGit(value: unknown) {
+  return object(value) && optionalText(value.branch, 256) && optionalText(value.diffStat, 240) &&
+    (value.headSha === undefined || (typeof value.headSha === "string" && /^[a-f0-9]{7,64}$/.test(value.headSha))) &&
+    (value.dirty === undefined || typeof value.dirty === "boolean");
+}
+
 function valid(row: unknown): row is MeshTaskRecord {
   return object(row) && ["meshTaskId", "projectId", "callerPeerId", "calleePeerId", "calleeServiceName",
-    "updatedAt", "createdAt"].every(key => typeof row[key] === "string" && row[key]) &&
+    "updatedAt", "createdAt"].every(key => text(row[key])) &&
+    ["callerAgentId", "localAgentId", "remoteAgentId", "localWorkspaceId", "remoteWorkspaceId", "callerServiceName"]
+      .every(key => {
+        const id = row[key];
+        return id === undefined || (typeof id === "string" && /^[\w][\w.-]{0,255}$/.test(id));
+      }) &&
+    (row.remoteTaskId === undefined || text(row.remoteTaskId)) && optionalText(row.lastSummary, 16000) &&
+    (row.pendingPermission === undefined || (row.state === "input_required" && validPermission(row.pendingPermission))) &&
+    (row.git === undefined || validGit(row.git)) &&
     (row.direction === "outbound" || row.direction === "inbound") &&
     (row.protocol === "mcp" || row.protocol === "a2a") && states.some(state => row.state === state) &&
     typeof row.lastSeq === "number" && Number.isSafeInteger(row.lastSeq) && row.lastSeq >= 0;
