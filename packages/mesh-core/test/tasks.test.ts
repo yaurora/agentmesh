@@ -130,3 +130,22 @@ test("caller wakes once by polling when completion was missed", async t => {
   await a.tasks.reconcile();
   assert.deepEqual(a.host.wakeups, [["caller", "missed"]]);
 });
+
+test("task credentials are scoped and revoked, and a failed mint or readiness probe prevents dispatch", async t => {
+  const { a, b } = await taskPair(t);
+  const path = "/mesh/b/mcp/paseo";
+  a.node.faults.set("/oauth/token", { status: 403 });
+  await assert.rejects(a.tasks.spawn("caller", spawn), { code: "FORBIDDEN" });
+  assert.ok(!a.node.requests.includes(path));
+  a.node.faults.delete("/oauth/token");
+  a.node.faults.set("/readyz", { status: 503 });
+  await assert.rejects(a.tasks.spawn("caller", spawn), { code: "UNREADY" });
+  assert.equal(b.host.spawns.length, 0);
+  a.node.faults.delete("/readyz");
+  await a.tasks.spawn("caller", spawn);
+  assert.equal(a.node.requests.filter(p => p === "/oauth/revoke").length, 2);
+  assert.equal(b.host.spawns.length, 1);
+  a.node.faults.set(path, { status: 401 });
+  await assert.rejects(a.tasks.spawn("caller", { ...spawn, idempotencyKey: "new" }), { code: "UNAUTHORIZED" });
+  assert.equal(a.node.requests.filter(p => p === "/oauth/revoke").length, 3);
+});

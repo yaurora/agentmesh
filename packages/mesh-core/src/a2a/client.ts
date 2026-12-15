@@ -1,3 +1,4 @@
+import { TaskAccess } from "../client/credentials.js";
 import { randomUUID } from "node:crypto";
 import { request as http, type IncomingMessage } from "node:http";
 import { request as https } from "node:https";
@@ -26,8 +27,8 @@ function invalid(): never {
   throw new MeshError("INVALID_RESPONSE", "Check the remote A2A 1.0 card and task response.");
 }
 
-async function requestNode(config: MeshConnection, path: string, signal: AbortSignal, body?: object, stream = false) {
-  const options = await connect(config);
+async function requestNode(access: TaskAccess, config: MeshConnection, path: string, signal: AbortSignal, body?: object, stream = false) {
+  const options = await access.authorize(await connect(config), path);
   const request = options.socketPath ? http : https;
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
     request({
@@ -108,10 +109,11 @@ function message(args: A2ARequest) {
 export async function* exchange(config: MeshConnection, args: A2ARequest, signal: AbortSignal, ready: () => boolean) {
   const { peerId, serviceName } = args;
   if (!/^[\w-]+$/.test(peerId) || !/^[\w-][\w.-]*$/.test(serviceName)) invalid();
+  const access = new TaskAccess(peerId, "a2a", serviceName);
   const root = `/mesh/${peerId}/a2a/${serviceName}`;
   const send = (path: string, body?: object, stream = false) => {
     if (!ready()) throw new MeshError("UNREADY", "Refresh mesh discovery before calling A2A.");
-    return requestNode(config, path, signal, body, stream);
+    return requestNode(access, config, path, signal, body, stream);
   };
   try {
     const card = await json(await send(root + "/.well-known/agent-card.json"));
@@ -192,5 +194,7 @@ export async function* exchange(config: MeshConnection, args: A2ARequest, signal
     if (error instanceof MeshError) throw error;
     if (error instanceof SyntaxError) invalid();
     throw new MeshError("UNREACHABLE", "Check the mesh connection to the remote A2A service.");
+  } finally {
+    await access.revoke();
   }
 }

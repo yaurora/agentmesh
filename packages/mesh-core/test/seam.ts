@@ -81,6 +81,7 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp", peerI
   const faults = new Map<string, { status: number; body?: unknown }>();
   const a2a = new Map<string, { port: number; token: string }>();
   const targets = new Map<string, { port: number; token: string }>();
+  const grants = new Map<string, { service: string; tool?: string }>();
   const requests: string[] = [];
   const handle: RequestListener = (req, res) => {
     const { pathname, searchParams } = new URL(req.url!, "http://localhost");
@@ -91,9 +92,31 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp", peerI
     };
     const auth = req.headers["x-mesh-authentication"];
     if (req.headers.authorization) return send(400, {});
-    if (transport === "tcp" ? auth !== `Bearer ${secret}` : auth !== undefined) return send(401, auth);
+    const grant = typeof auth === "string" && grants.get(auth);
+    if (grant) {
+      const [, protocol, service] = /^\/mesh\/[^/]+\/(mcp|a2a)\/([^/]+)/.exec(pathname) ?? [];
+      if (grant.service !== protocol + "://" + service) return send(403, {});
+    } else if (transport === "tcp" ? auth !== `Bearer ${secret}` : auth !== undefined) return send(401, auth);
     const fault = faults.get(pathname);
     if (fault) return send(fault.status, fault.body ?? auth);
+    if (pathname.startsWith("/oauth/") && req.method === "POST") {
+      let body = "";
+      req.on("data", chunk => { body += chunk; });
+      req.on("end", () => {
+        const form = new URLSearchParams(body);
+        if (pathname === "/oauth/revoke") return send(grants.delete("Bearer " + form.get("token")) ? 200 : 400, {});
+        if (form.get("grant_type") !== "urn:ietf:params:oauth:grant-type:token-exchange" || form.get("seal") !== "true") return send(400, {});
+        const tar = JSON.parse(form.get("options")!);
+        const ttl = Date.parse(tar.expire_time) - Date.now();
+        if (!(ttl > 0 && ttl <= 300_000) || tar.rules?.length !== 1) return send(400, {});
+        const key = Buffer.from("credential-" + requests.length).toString("base64");
+        const [rule] = tar.rules;
+        grants.set("Bearer " + key, { service: rule.allowed_services[0], tool: rule.operation?.allowed_tools?.[0] });
+        send(200, { token_type: "Bearer", issued_token_type: "urn:agentmesh:params:oauth:token-type:biscuit",
+          access_token: key, expires_in: Math.ceil(ttl / 1000) });
+      });
+      return;
+    }
     const base = pathname.match(/^\/mesh\/[^/]+\/a2a\/[^/]+/)?.[0];
     const agent = base && a2a.get(base);
     if (agent && base) {
@@ -185,5 +208,5 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp", peerI
   const address = server.address()!;
   if (typeof address === "string") await chmod(socket, 0o600);
   const client = new AgentMeshClient(typeof address === "string" ? { dataDir } : { dataDir, transport: "tcp", port: address.port });
-  return { client, a2a, targets, requests, faults, catalog, socket, token, server, dataDir };
+  return { client, grants, a2a, targets, requests, faults, catalog, socket, token, server, dataDir };
 }
