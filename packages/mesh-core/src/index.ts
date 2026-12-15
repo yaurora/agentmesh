@@ -6,3 +6,4 @@ export type { HostProject, HostWorkspace, HostRuntimeAdapter } from "./adapter/h
 export { startInspectionBridge } from "./mcp/bridge.js";
 export { MeshTaskStore, type MeshTaskRecord, type PendingPermission, type GitStatus } from "./tasks/store.js";
 export { TaskCoordinator, type SpawnRequest, type TaskHost, type Worktree } from "./tasks/coordinator.js";
+export { generateNodeConfig, diagnoseNode, type Diagnostic } from "./config/node.js";

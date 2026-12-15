@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { join } from "node:path";
+import { writeFile } from "node:fs/promises";
+import { serverHost, entry } from "./host.mjs";
+import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
+
+test("host setup RPCs use the saved endpoints, binary versions and actual static config", async t => {
+  const node = await startNode(t, "tcp");
+  const nodeConfigPath = join(node.dataDir, "agentmesh-node.yaml");
+  const settings = {
+    nodeTransport: "tcp", nodePort: node.server.address().port, nodeConfigPath,
+    mcpServiceName: "build", a2aServiceName: "build-chat",
+  };
+  const host = await serverHost(t, node.dataDir, {
+    settings, async execCommand(command, args) {
+      assert.deepEqual(args, ["--version"]);
+      return { stdout: command === "paseo" ? "0.21.3" : "agentmesh-node version v1.2.3" };
+    },
+  });
+  await t.waitFor(async () => assert.equal((await host.rpc("mesh.status")).ready, true));
+  const { yaml } = await host.rpc("mesh.generate-node-config");
+  assert.ok(yaml.includes(host.tokenFile));
+  assert.ok(yaml.includes(":" + host.bridgePort + "/mcp"));
+  await writeFile(nodeConfigPath, yaml);
+  const { checks } = await host.rpc("mesh.doctor");
+  assert.ok(checks.length >= 5 && checks.every(check => check.ok));
+  assert.match(JSON.stringify(checks), /1\.2\.3/);
+  assert.equal(host.definition.schema.safeParse({ mcpServiceName: "one", a2aServiceName: "one" }).success, false);
+});
+
+import { act, createElement as h } from "react";
+import { create } from "react-test-renderer";
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+test("compact and wide settings keep drafts on conflicts, reset invalid values, and copy saved config", async t => {
+  const host = await serverHost(t);
+  const actions = [];
+  const ui = Object.fromEntries(["SettingsCard", "SettingsSection", "SettingsInput", "SettingsSelect",
+    "SettingsAction", "SettingsRow", "SettingsSwitch", "ScrollView"].map(name => [name, name]));
+  let state = { status: "loading" };
+  let screen, tree;
+  const add = () => () => {};
+  const dispose = entry("index.client.tsx", {
+    "react-native": { Text: "Text", View: "View" },
+    "@getpaseo/plugin/client/ui": {
+      ...ui, copyText: async value => actions.push(value), useToast: () => ({ show: msg => actions.push(msg), error: assert.fail }),
+    },
+    "@getpaseo/plugin/client": {
+      useSettings: () => state,
+      useRpc: () => async () => ({ yaml: "services: []" }),
+    },
+  })({ addSettingsScreen(item) { screen = item; return () => {}; }, addScreen: add, addComposerItem: add, addSidebarHeaderItem: add });
+  t.after(async () => { await act(() => tree?.unmount()); dispose(); });
+  const render = async compact => act(async () => {
+    const view = h(screen.Component, { host: { id: "a" }, layout: { compact }, theme: { colors: {} } });
+    if (tree) tree.update(view);
+    else tree = create(view);
+  });
+  const action = label => tree.root.findAllByType("SettingsAction").find(item => item.props.actionLabel === label);
+  assert.equal(screen.id, "mesh-settings");
+  await render(true);
+  assert.match(JSON.stringify(tree.toJSON()), /Loading/);
+  state = { status: "invalid", reset: () => actions.push("reset") };
+  await render(true);
+  await act(() => { action("Reset").props.onPress(); });
+  const save = async (values, revision) => { actions.push([values.bridgePort, revision]); return false; };
+  state = { status: "ready", revision: "1", values: host.definition.schema.parse({}), save };
+  await render(true);
+  const input = () => tree.root.findAllByType("SettingsInput").find(item => item.props.label === "Bridge port");
+  await act(() => { input().props.onChangeText("7890"); });
+  await act(async () => action("Save").props.onPress());
+  state = { ...state, revision: "2" };
+  await render(false);
+  assert.equal(input().props.initialValue, "7890");
+  assert.match(JSON.stringify(tree.toJSON()), /changed/);
+  await act(async () => action("Copy YAML").props.onPress());
+  assert.deepEqual(actions.slice(0, 3), ["reset", [7890, "1"], "services: []"]);
+});

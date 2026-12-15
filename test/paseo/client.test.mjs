@@ -24,7 +24,7 @@ function clientHost(t, invoke) {
     map.set(item.id, item);
     return () => map.delete(item.id);
   };
-  const dispose = contribute({ addScreen: add(screens), addSidebarHeaderItem: add(items) });
+  const dispose = contribute({ addSettingsScreen: () => () => {}, addScreen: add(screens), addSidebarHeaderItem: add(items) });
   const client = new query.QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   let root;
   t.after(async () => {

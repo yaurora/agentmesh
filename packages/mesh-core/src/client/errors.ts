@@ -18,7 +18,7 @@ export class MeshError extends Error {
 export function httpError(route: string, status: number): MeshError {
   if (status === 401) return new MeshError("UNAUTHORIZED", `Check agentmesh-node credentials for ${route}.`, status);
   if (status === 403) return new MeshError("FORBIDDEN", `Check mesh policy and transport access for ${route}.`, status);
-  if (route === "/readyz") return new MeshError("UNREADY", "Check agentmesh-node enrollment and router connectivity.", status);
+  if (route === "/readyz") return new MeshError("UNREADY", "/readyz failed. Check agentmesh-node enrollment and router connectivity.", status);
   return new MeshError("HTTP_ERROR", `Check agentmesh-node status for ${route}.`, status);
 }
 
