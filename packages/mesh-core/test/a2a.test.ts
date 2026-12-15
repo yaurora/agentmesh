@@ -1,23 +1,25 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, type RequestListener } from "node:http";
-import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { startInspectionBridge } from "../src/index.js";
+import { MeshTaskStore, TaskCoordinator, startInspectionBridge } from "../src/index.js";
 import { MemoryHost, startNode } from "./seam.js";
 
-async function backend(t: TestContext) {
+async function backend(t: TestContext, host = new MemoryHost()) {
   const node = await startNode(t, "tcp");
   const { dataDir, client } = node;
   await client.refresh();
-  const host = new MemoryHost();
-  const bridge = await startInspectionBridge({ client, host, dataDir, port: 0, allowedProjectIds: ["alpha"] });
+  const tasks = new TaskCoordinator({ client, host, serviceName: "coding", allowedProjectIds: ["alpha"], store: await MeshTaskStore.open(dataDir) });
+  t.after(() => tasks.stop());
+  const bridge = await startInspectionBridge({ client, host, tasks, dataDir, port: 0, allowedProjectIds: ["alpha"] });
   t.after(() => bridge.close());
   const token = await readFile(join(dataDir, "bridge.token"), "utf8");
   const root = "http://127.0.0.1:" + bridge.address.port + "/a2a";
   const headers = { authorization: "Bearer " + token, "content-type": "application/json", "a2a-version": "1.0" };
-  return { node, root, headers, token, port: bridge.address.port };
+  return { node, root, host, tasks, headers, token, port: bridge.address.port };
 }
 
 test("the bearer-protected 1.0 Agent Card advertises only allowed project IDs and rewritable interfaces", async t => {
@@ -110,4 +112,76 @@ test("an external stream that ends mid-task switches to GetTask without resubmis
   for await (const row of node.client.delegateA2A(input, new AbortController().signal)) states.push(row.state);
   assert.deepEqual(states, ["submitted", "working", "failed"]);
   assert.deepEqual(methods, ["SendStreamingMessage", "GetTask"]);
+});
+
+function rpc(endpoint: Awaited<ReturnType<typeof backend>>, method: string, params: object, peerId = "sender") {
+  return fetch(endpoint.root, { method: "POST", headers: {
+    ...endpoint.headers, ...(peerId ? { "x-peer-id": peerId } : {}),
+  }, body: JSON.stringify({ jsonrpc: "2.0", id: 3, method, params }) });
+}
+
+function send(projectId = "alpha") {
+  return {
+    configuration: { returnImmediately: true },
+    message: { messageId: "req-1", role: "ROLE_USER", parts: [{ text: "Review." }], metadata: { projectId } },
+  };
+}
+
+test("submit, poll and complete only through a valid peer and allowed project", async t => {
+  const peer = await backend(t);
+  assert.equal((await rpc(peer, "SendMessage", send("private"))).status, 403);
+  assert.equal((await rpc(peer, "SendMessage", send(), "")).status, 403);
+  const response = await rpc(peer, "SendMessage", send());
+  const { result: { task } } = JSON.parse(await response.text());
+  assert.equal(task.status.state, "TASK_STATE_WORKING");
+  assert.deepEqual(peer.host.created, ["alpha"]);
+  assert.equal((await rpc(peer, "GetTask", { id: task.id }, "stranger")).status, 403);
+  await peer.tasks.settle("agent-1", "completed", "Reviewed");
+  const result = JSON.parse(await (await rpc(peer, "GetTask", { id: task.id })).text()).result;
+  assert.equal(result.status.state, "TASK_STATE_COMPLETED");
+  assert.equal(result.artifacts[0].parts[0].text, "Reviewed");
+});
+
+test("two mesh nodes stream submission, work and completion without polling", async t => {
+  const peer = await backend(t);
+  const caller = await startNode(t, "tcp", "sender");
+  await caller.client.refresh();
+  caller.a2a.set("/mesh/builder/a2a/coding", peer);
+  const updates = caller.client.delegateA2A({ ...input, projectId: "alpha" }, new AbortController().signal);
+  const first = await updates.next();
+  assert.equal(first.value?.state, "submitted");
+  assert.equal((await updates.next()).value?.state, "working");
+  await peer.tasks.settle("agent-1", "completed", "Finished");
+  const last = await updates.next();
+  assert.equal(last.value?.state, "completed");
+  assert.equal(last.value?.lastSummary, "Finished");
+  assert.ok((await updates.next()).done);
+  assert.equal(caller.requests.filter(path => path === "/mesh/builder/a2a/coding").length, 1);
+});
+
+test("completed tasks include bounded worktree diff stats and patch without credential paths or secrets", async t => {
+  const { dataDir: cwd } = await startNode(t, "tcp");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main");
+  await writeFile(join(cwd, "main.ts"), "const answer = 0;\n");
+  await writeFile(join(cwd, ".env"), "old");
+  git("add", "main.ts", ".env");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "base");
+  const host = new class extends MemoryHost {
+    override async listProjects() { return [{ projectId: "alpha", name: "alpha", rootPath: cwd, remoteOrigin: "secret" }]; }
+    override async listWorkspaces() { return [{ projectId: "alpha", workspaceId: "worktree-1", name: "work", cwd, branch: "main" }]; }
+  }();
+  const peer = await backend(t, host);
+  const { result: { task } } = JSON.parse(await (await rpc(peer, "SendMessage", send())).text());
+  await writeFile(join(cwd, "main.ts"), "const answer = 42;\nconst password = 'private';\n");
+  await writeFile(join(cwd, ".env"), "never-include");
+  await peer.tasks.settle("agent-1", "completed", "Done. Bearer very-secret-token");
+  const { result } = JSON.parse(await (await rpc(peer, "GetTask", { id: task.id })).text());
+  const diff = result.artifacts[1].parts[0].data;
+  assert.equal(diff.headSha, git("rev-parse", "HEAD"));
+  assert.equal(diff.branch, "main");
+  assert.deepEqual(diff.stats, { files: 1, additions: 2, deletions: 1 });
+  assert.match(diff.patch, /answer = 42/);
+  assert.ok(Buffer.byteLength(diff.patch) <= 32768);
+  assert.doesNotMatch(JSON.stringify(result), /never-include|private|very-secret-token|\.env/);
 });
