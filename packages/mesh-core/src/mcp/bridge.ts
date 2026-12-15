@@ -1,3 +1,4 @@
+import { audit } from "../tasks/audit.js";
 import { timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -93,6 +94,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, config: Inspect
       if (!direct && !approved) return deny();
       const offer = await policy.issue();
       if (direct && (offer.transport !== "tailscale" || offer.connection !== policy.tailscaleUrl)) return deny();
+      audit({ callerPeerId: caller.peerId }, "pairing.granted");
       return reply({ result: { content: [{ type: "text", text: "Native pairing authorized." }], structuredContent: offer } });
     } catch { return deny(); }
   }

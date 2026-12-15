@@ -86,6 +86,7 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp", peerI
   const faults = new Map<string, { status: number; body?: unknown }>();
   const a2a = new Map<string, { port: number; token: string }>();
   const targets = new Map<string, { port: number; token: string }>();
+  const scoped: string[] = [];
   const grants = new Map<string, { service: string; tool?: string }>();
   const requests: string[] = [];
   const handle: RequestListener = (req, res) => {
@@ -99,6 +100,7 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp", peerI
     if (req.headers.authorization) return send(400, {});
     const grant = typeof auth === "string" && grants.get(auth);
     if (grant) {
+      scoped.push(grant.tool ?? grant.service);
       const [, protocol, service] = /^\/mesh\/[^/]+\/(mcp|a2a)\/([^/]+)/.exec(pathname) ?? [];
       if (grant.service !== protocol + "://" + service) return send(403, {});
     } else if (transport === "tcp" ? auth !== `Bearer ${secret}` : auth !== undefined) return send(401, auth);
@@ -213,5 +215,5 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp", peerI
   const address = server.address()!;
   if (typeof address === "string") await chmod(socket, 0o600);
   const client = new AgentMeshClient(typeof address === "string" ? { dataDir } : { dataDir, transport: "tcp", port: address.port });
-  return { client, grants, a2a, targets, requests, faults, catalog, socket, token, server, dataDir };
+  return { client, scoped, grants, a2a, targets, requests, faults, catalog, socket, token, server, dataDir };
 }

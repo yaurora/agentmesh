@@ -6,6 +6,7 @@ import { startInspectionBridge, type PairingPolicy } from "../src/index.js";
 import { MemoryHost, startNode } from "./seam.js";
 
 test("pairing grants require explicit peer approval or a verified role for direct links only", async t => {
+  const log = t.mock.method(console, "info", () => {});
   const node = await startNode(t, "tcp");
   const { client, dataDir, faults, targets } = node;
   await client.refresh();
@@ -33,4 +34,9 @@ test("pairing grants require explicit peer approval or a verified role for direc
   pairing.issue = async () => ({ serverId: "srv", transport: "tailscale", connection: pairing.tailscaleUrl! });
   assert.equal((await request()).transport, "tailscale");
   assert.equal(issued, 1);
+  assert.equal(log.mock.callCount(), 2);
+  for (const { arguments: [entry] } of log.mock.calls) {
+    assert.deepEqual(entry, { timestamp: entry.timestamp, callerPeerId: "local", projectId: null,
+      meshTaskId: null, outcome: "pairing.granted" });
+  }
 });

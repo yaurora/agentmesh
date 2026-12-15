@@ -1,3 +1,4 @@
+import { audit } from "./audit.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { HostRuntimeAdapter, HostWorkspace } from "../adapter/host-runtime.js";
 import type { AgentMeshClient } from "../client/discovery.js";
@@ -260,7 +261,10 @@ export class TaskCoordinator {
     if (!task) return;
     await this.#exclusive(task.meshTaskId, async () => {
       const row = this.store.get(task.meshTaskId)!;
-      if (row.pendingPermission?.permissionId === permissionId) await this.#transition(row, "working", "Permission resolved.");
+      if (row.pendingPermission?.permissionId === permissionId) {
+        audit(row, "permission.resolved");
+        await this.#transition(row, "working", "Permission resolved.");
+      }
     });
   }
 
@@ -353,8 +357,14 @@ export class TaskCoordinator {
         if (name === "mesh_respond_permission") {
           if (row.state !== "input_required" || !row.pendingPermission || row.pendingPermission.permissionId !== args.permissionId ||
               (args.decision !== "allow" && args.decision !== "deny")) denied();
-          await host.respondPermission(row.localAgentId, row.pendingPermission.permissionId, args.decision,
-            args.reason === undefined ? undefined : text(args.reason, 4000));
+          try {
+            await host.respondPermission(row.localAgentId, row.pendingPermission.permissionId, args.decision,
+              args.reason === undefined ? undefined : text(args.reason, 4000));
+          } catch (error) {
+            audit(row, "permission.failed");
+            throw error;
+          }
+          audit(row, args.decision === "allow" ? "permission.allow" : "permission.deny");
           return this.#transition(row, "working", "Permission resolved.");
         }
         if (name === "mesh_send_prompt") {
@@ -391,7 +401,11 @@ export class TaskCoordinator {
       const agent = await host.spawnAgent({
         workspaceId: task.localWorkspaceId, prompt: text(args.prompt, 48_000), title: text(args.title),
         idempotencyKey: meshTaskId,
+      }).catch(error => {
+        audit(task, "spawn.failed");
+        throw error;
       });
+      audit(task, "spawn.created");
       if (agent.workspaceId !== task.localWorkspaceId) denied();
       task.localAgentId = identifier(agent.agentId);
       task.state = "working";
