@@ -1,0 +1,166 @@
+# Product Requirements Document — Agent Mesh Bridge (`agentmesh`)
+
+- **Status:** M1 implementation underway. Cross-platform discovery is governed by [ADR-0004](../adr/0004-cross-platform-discovery.md).
+- **Target v1 Platform:** Paseo (`>=0.21.3`, desktop/standalone/Docker daemon + Desktop/Web/Mobile clients)
+- **Underlying Mesh Transport:** [google/agentmesh](https://github.com/google/agentmesh) (`agentmesh-node`, `agentmesh-one` / control plane + router)
+- **Future Platforms (v2+):** Orca (`trusted-worker` plugin), standalone headless CLI adapter
+- **Last Updated:** 2026-12-15
+
+---
+
+## 1. Executive Summary & Problem Statement
+
+Modern coding-agent IDEs such as **Paseo** and **Orca** excel at managing parallel coding agents (Claude Code, Codex CLI, Gemini CLI, Antigravity, OpenCode, Pi) inside isolated Git worktrees on a single machine, and both have added manual remote-host pairing (`paseo host add` / Remote Orca Servers). However, running agents across multiple machines as a **true mesh** still breaks down in four places:
+
+1. **Manual, static peer topology:** Every daemon must manually register every peer's address, SSH target, or pairing URL; there is no automatic discovery by capability or node labels (e.g., `gpu=rtx4090`, `os=linux`, `env=staging`, `repo=payments`).
+2. **Coarse trust & credential boundaries:** Native daemon pairing grants broad host access rather than deny-by-default, identity-bound, short-lived, task-scoped authorization across machines and NAT boundaries.
+3. **Walled-garden ecosystems:** Paseo agents cannot cleanly discover or delegate to non-Paseo agents (e.g., an `a2a-serve` ops expert, a standalone Claude Code/Codex box, or a future Orca host), and external A2A/MCP agents cannot delegate tasks back into a Paseo daemon with structured async lifecycle tracking.
+4. **No unified bridge between zero-trust mesh and native IDE ergonomics:** Networking layers like `google/agentmesh` provide cryptographic identity (OIDC + Biscuits), Noise-encrypted libp2p NAT traversal, Datalog policy, and MCP/A2A routing, **but** have no git worktree management, multi-agent IDE UI, or Paseo lifecycle integration.
+
+**Product goal:** Build a reusable, host-agnostic mesh core (`@agentmesh/core`) and a first-class **Paseo plugin (`@agentmesh/paseo`)** that combine `google/agentmesh`'s zero-trust P2P/relay discovery and bidirectional **A2A 1.0 + MCP** orchestration with **optional hybrid native Paseo host pairing** over Tailscale or Paseo's E2EE relay.
+
+---
+
+## 2. Current Implementation Status vs. Target Scope
+
+| Area | Current Status | Target Milestone |
+| :--- | :--- | :--- |
+| PRD, Architecture Design, ADRs | Authored (`docs/`) | Complete (current) |
+| Zero-code Paseo `/mcp` + `agentmesh-node` smoke test | Not yet run | M0 |
+| `@agentmesh/core` discovery (#2) | Unix socket and loopback mTLS implemented and tested with Seam 1 on macOS. Live Windows node and ACL checks pending. | M1 |
+| `@agentmesh/core` A2A 1.0 + MCP bridge and task store | Not yet implemented | M1 |
+| `@agentmesh/paseo` (daemon hooks, agent tools, async wakeups) | Workspace placeholder only | M1 |
+| Paseo Mesh UI (Desktop, Web, Mobile) + `wrap` mode + Hybrid Host Pairing | Not yet implemented | M2 |
+| Task-scoped Biscuit attenuation, A2A SSE streaming, artifacts | Not yet implemented | M3 |
+| `@agentmesh/orca` (`trusted-worker` adapter) | Deferred to v2 | M4 |
+
+---
+
+## 3. Target Personas & Core User Journeys
+
+### Personas
+
+1. **Multi-Machine Solo Engineer:** Works on a MacBook, a Linux GPU/build workstation, and a cloud dev VM. Wants an agent on the laptop to discover which machine has the right repo/GPU/OS, delegate heavy builds or isolated feature work there, get woken up on completion, and optionally open the remote workspace natively in Paseo to inspect diffs.
+2. **Platform / DevOps Team:** Splits developer laptops (no production credentials) from ops/staging boxes (read-only telemetry, staging deploy access, or isolated repos). Needs deny-by-default Datalog policies, OIDC identity, and bidirectional A2A 1.0 interop with external `a2a-serve` expert agents.
+3. **Cross-IDE Builder (v2+):** Runs Paseo on some machines and Orca (or headless CLIs) on others, expecting them to participate in the same A2A 1.0 + MCP mesh.
+
+### Core User Journeys
+
+- **J1 — Zero-config peer discovery:** User installs the plugin on two Paseo daemons enrolled in the same `google/agentmesh` network. Without exchanging IPs or SSH keys, each Paseo daemon discovers the other peer, its labels (`os`, `arch`, `gpu`, `team`, `repos`), and its exposed `a2a://` and `mcp://` services.
+  - **Acceptance on macOS, Linux and Windows:** A ready discovery result includes the local peer ID, discovered services and verified peer labels. The same label filters must work on every platform. When identity or label evidence cannot be verified, report an actionable setup or access error. A verified peer with no labels is a valid result.
+- **J2 — Async cross-machine coding delegation with wakeup:** User tells a Claude Code or Codex agent on MacBook: *"Find a Linux peer with the `billing` repo, spin up a worktree off `origin/main`, run the integration suite, and fix any failures."* The local agent calls `mesh_discover_peers` → `mesh_spawn_task` → ends its turn. When the remote agent finishes (or hits a permission prompt), the remote plugin pushes an event back over the mesh and wakes the MacBook agent via Paseo's non-interrupting `queue` delivery.
+- **J3 — External A2A 1.0 interoperability (bidirectional):**
+  - *Outbound:* A Paseo agent discovers and delegates an incident query to a non-Paseo A2A 1.0 peer (such as an `a2a-serve` observability agent) using the exact same mesh tools.
+  - *Inbound:* An external A2A client (`a2a` CLI, another Paseo node, or a future Orca node) fetches this Paseo node's rewritten A2A 1.0 Agent Card (`/mesh/<peer-id>/a2a/<name>/.well-known/agent-card.json`), submits a task, streams status/artifacts (Git branch, commit SHA, diff summary), and resolves `input-required` escalations.
+- **J4 — Hybrid upgrade to native Paseo Connected Host:** While viewing a discovered Paseo peer in the Paseo Mesh UI, the user clicks **Pair Native Host**. The local plugin invokes a policy-gated pairing handshake over the mesh (requesting the remote peer's Tailscale endpoint or an ephemeral Paseo E2EE relay offer), registers it with `context.paseo.hosts.add(...)`, and immediately unlocks Paseo's native diff viewer, `<AgentChat>`, and terminal panes for that machine.
+- **J5 — Trust-zone & LLM gateway wrapping:** User toggles `agentmesh` trust-zone mode (`public`, `mesh`, `both`, `offline`) from the Paseo Mesh UI or `agentmesh-tray`. Newly opened Paseo agents optionally launch behind `agentmesh-node wrap --` via `agent.open.before`, routing inference through local/mesh models with ephemeral `amw_llm_*` tokens and zero hardcoded keys.
+
+---
+
+## 4. Functional Requirements
+
+### FR-1: Reusable Mesh Core (`@agentmesh/core`) & `HostRuntimeAdapter`
+- **FR-1.1:** All `google/agentmesh` transport, discovery, A2A 1.0 protocol handling, MCP bridge logic, durable task correlation, and callback delivery MUST live in a host-agnostic TypeScript package (`packages/mesh-core`) with zero imports from `@getpaseo/plugin` or Orca APIs.
+- **FR-1.2:** Host runtimes integrate exclusively through a minimal, strictly typed `HostRuntimeAdapter` contract covering: node metadata/projects, workspace/worktree creation, agent lifecycle (`spawn`, `send`, `status`, `activity`, `cancel`), event observation (turn settled, permission requested/resolved, agent closed), and optional native-host pairing capability.
+- **FR-1.3:** Discovery follows [ADR-0004](../adr/0004-cross-platform-discovery.md) on every daemon platform. A query combines exact matches for all requested labels with an optional service type. A successful empty result, an initial refresh in progress and a failed refresh must be distinguishable. A failed refresh clears all previously published peers.
+- **Acceptance criteria:** `@agentmesh/core` passes unit and integration tests using an in-memory mock `HostRuntimeAdapter` with no Paseo daemon installed.
+
+### FR-2: Bidirectional MCP Mesh Bridge (`mcp://<service>`)
+- **FR-2.1 (Inbound):** Expose a loopback Streamable HTTP MCP server (declared statically in `agentmesh-node.yaml` with `target_auth_path`) offering mesh-safe tools for peer orchestration:
+  - `mesh_node_info` (labels, supported providers/profiles, repo slugs, capabilities)
+  - `mesh_list_projects`, `mesh_list_workspaces`, `mesh_create_workspace`
+  - `mesh_spawn_agent`, `mesh_send_prompt`, `mesh_cancel_agent`
+  - `mesh_get_task_status`, `mesh_get_task_activity`
+  - `mesh_deliver_callback` (receives async completion/permission events from peers)
+  - `mesh_request_host_pairing` (opt-in, policy-gated native host descriptor exchange)
+- **FR-2.2 (Outbound):** Local agents can invoke both high-level orchestration tools (targeting other Paseo/Orca peers) and arbitrary third-party remote MCP servers published on `google/agentmesh` (via injected `agentmesh-node mcp-stdio` or `/mcp`).
+- **Acceptance criteria:** Two enrolled nodes behind NATs can list each other's projects, create a remote git worktree, spawn an agent, and fetch its activity purely through `agentmesh-node`'s `/mesh/{peer-id}/mcp/{name}` proxy.
+
+### FR-3: Bidirectional A2A 1.0 Interoperability (`a2a://<service>`)
+- **FR-3.1 (Inbound):** Expose a spec-compliant **A2A 1.0** loopback HTTP server (declared as `type: a2a` in `agentmesh-node.yaml`) serving `/.well-known/agent-card.json` (with A2A 1.0 skills/modes compatible with `agentmesh-node`'s card rewriter), task submission, status polling, SSE streaming, cancellation, and structured artifacts (summary text, Git repo/branch/commit refs, diff stats).
+- **FR-3.2 (State mapping):** Map coding-agent lifecycle states cleanly onto A2A 1.0 task states (`submitted`, `working`, `input-required` for pending tool permissions or agent questions, `completed`, `failed`, `canceled`).
+- **FR-3.3 (Outbound):** Provide an A2A 1.0 client in `@agentmesh/core` so local Paseo agents can discover any peer advertising `type: a2a`, inspect its Agent Card, send tasks, stream or poll progress, and receive completion wakeups — whether the peer is another Paseo node, an `a2a-serve` expert, or a third-party A2A 1.0 agent.
+- **Acceptance criteria:** `agentmesh-node` probes and advertises the Paseo node's A2A 1.0 Agent Card without validation errors; an external A2A 1.0 client can submit a task and receive a completed result + artifact; a Paseo agent can call an external A2A 1.0 peer end-to-end.
+
+### FR-4: Async Delegation, Durable Task Correlation & Caller Wakeups
+- **FR-4.1:** Delegating a task across the mesh MUST return immediately with a correlation handle (`{ meshTaskId, peerId, protocol: "mcp" | "a2a", remoteTaskId, remoteAgentId? }`), never blocking an MCP tool call for the duration of a multi-minute coding run.
+- **FR-4.2:** Both caller and callee persist task correlations in a durable local store (surviving plugin reload or daemon restart).
+- **FR-4.3:** When a remote agent finishes, errors, closes unexpectedly, or blocks on a permission request, the callee sends a signed/authenticated callback to the caller's mesh endpoint (with exponential retry and fallback polling if the caller was temporarily offline).
+- **FR-4.4:** Upon receiving a terminal or `input-required` update, the caller plugin wakes the originating Paseo agent via `paseo.agents.ref(callerAgentId).send(summary, { activeTurnBehavior: "queue" })` and optionally fires a Paseo user notification (`server.notifications.send(...)`, handling `sent`, `suppressed`, `deduplicated`, and `rate_limited` outcomes while staying within 1,024-byte `open`/`data` limits).
+- **Acceptance criteria:** A delegated task that runs for 3+ minutes completes cleanly after the caller finishes its turn, wakes the caller without interrupting an active turn, and reconciles accurately if either daemon restarts mid-run.
+
+### FR-5: Paseo Plugin Integration & Cross-Platform UI
+- **FR-5.1 (`agent.open.before` injection):** Automatically attach mesh agent tools (`defineAgentTool`) when `request.capabilities.tools` is true (respecting `disabledTools` and avoiding tool-name collisions), optionally inject `agentmesh-node mcp-stdio` only when `request.capabilities.mcpServers` is true, and append concise `appendSystemPrompt` guidance when `request.capabilities.appendSystemPrompt` is true. Never await writes to the opening agent inside the hook, and skip tool/MCP/prompt injection on `purpose: "history"` opens.
+- **FR-5.2 (Optional LLM gateway `wrap`):** Support an opt-in setting (global or per-agent composer metadata toggle) to return a launch wrap using the resolved **absolute executable path** to `agentmesh-node` (`["/abs/path/to/agentmesh-node", "wrap", "--"]`) from `agent.open.before` only for providers advertising `launchWrap: true` in `paseo.providers.snapshot()`, so Claude Code, Codex, Gemini CLI, and Antigravity sessions inherit ephemeral `amw_llm_*` tokens and live trust-zone routing. Document `paseo plugin require <id>` when operators want fail-closed wrap enforcement across crashes/restarts.
+- **FR-5.3 (Cross-platform UI & Paseo UI kit):** Provide React Native UI compatible with Paseo Desktop, Web, iOS, and Android (no raw DOM outside `client/web.ts`, importing only host-provided client runtime modules, using `theme.colors.*` and `theme.fontSize` with numeric fallbacks, and using `@getpaseo/plugin/client/ui` primitives such as `SidebarRow`, `ComposerPill`, `Toggle`, `Settings*`, `Modal`, `ScrollView`, `FlatList`, `TextInput`, `copyText`, `useToast`, and feature-checked `AgentChat`):
+  - **Sidebar item + Mesh Screen:** Live peer list (online/offline, peer ID, labels, advertised `mcp://` / `a2a://` / `acp://` / `inference://` services), active cross-machine tasks (inbound & outbound), trust-zone mode status, and one-click **Pair Native Host** action.
+  - **Workspace Panel / Composer Pill:** Shows active remote mesh tasks linked to the current workspace/agent and surfaces pending remote permission approvals across all Paseo permission kinds (`tool`, `plan`, `question`, `mode`, `other`).
+  - **Settings Screen (`defineSettings` host scope):** Configure non-secret settings (`agentmesh.sock` / TCP endpoint, resolved `agentmesh-node` absolute path override, published service names, allowed repos/workspaces for inbound tasks, default provider/profile for inbound A2A tasks, LLM `wrap` opt-in, and hybrid pairing policy: `off` | `manual-approval` | `tailscale-trusted-roles`). Keep secrets such as `bridge.token` strictly in `0600` daemon-local files outside `defineSettings`.
+- **FR-5.4 (Headless daemon readiness & agent cancellation):** Support unattended headless Paseo daemons where no UI or lifecycle hook has fired yet by lazily connecting to the local Paseo daemon via `@getpaseo/client` until a host-injected `PaseoApi` is captured. Implement remote task cancellation cleanly via `paseo agent stop <agentId>` (with explicit optional archival via `agent.archive()`), since `PaseoAgentHandle` in `@getpaseo/client@0.21.3` does not expose `cancel()`.
+- **FR-5.5 (Packaging & registry readiness):** Conform strictly to Paseo plugin layout (`paseo-plugin.json` with `requirements.paseo >=0.21.3`, `index.server.ts`, `index.client.tsx`, `client/`, `server/`, `shared/`, no root code modules, `OVERVIEW.md` free of install commands/marketing, English `media` screenshots) and ensure `@agentmesh/core` is packaged as a locked dependency (`npm-shrinkwrap.json` / `package-lock.json` + manifest `build`) or release-bundled into `server/` for standalone Git/npm/registry installation.
+- **Acceptance criteria:** UI renders cleanly on desktop wide layout and compact mobile layout with zero React Native / DOM audit violations; `tsc --noEmit` (without DOM lib) passes; `paseo plugin install` reaches `running` on Paseo `>=0.21.3`.
+
+### FR-6: Hybrid Native Paseo Host Pairing (Tailscale & Paseo Relay)
+- **FR-6.1:** Native pairing MUST be opt-in and disabled by default (`pairing.mode: "off"`).
+- **FR-6.2:** Unauthenticated Paseo relay offer URLs, daemon passwords, or tokens MUST NEVER be placed in `google/agentmesh` node labels or public service discovery descriptions.
+- **FR-6.3:** When an operator triggers native pairing for a discovered Paseo peer (or policy allows it for specific verified mesh roles/claims), the local plugin calls the peer's policy-gated `mesh_request_host_pairing` endpoint. The remote plugin verifies caller identity/attenuation, obtains either:
+  - its configured **Tailscale** direct address (e.g., `ws://100.x.y.z:6767` or SSH URI) when both peers share a tailnet, or
+  - a fresh **Paseo E2EE relay pairing offer** (`paseo daemon pair --relay --json`) when Tailscale is unavailable and relay pairing is explicitly enabled.
+- **FR-6.4:** The local plugin registers the host via `context.paseo.hosts.add({ connection, label, metadata: { "agentmesh.peerId": peerId }, sourceKey: "agentmesh:" + peerId })` and preserves identity pinning (`replaceIdentity` is never set automatically without explicit operator confirmation).
+- **FR-6.5:** Once paired, agents and UI can inspect the remote peer natively (diffs, `<AgentChat>`, terminals, `paseo.hosts.client(serverId)`) while still using `google/agentmesh` for zero-trust discovery, non-Paseo A2A/MCP peers, and policy-scoped delegation.
+- **Acceptance criteria:** Operator can promote a mesh-discovered Paseo peer to a native Connected Host in one click, verify pinned server identity, and revoke/disable native pairing independently of mesh membership.
+
+### FR-7: Security, Policy & Trust Boundaries
+- **FR-7.1 (Fail closed):** If `agentmesh-node` is unreachable, unready (`/readyz != 200`), or returns `401`/`403`, mesh tools MUST return structured errors and stop — never silently fall back to local execution or unauthenticated TCP.
+- **FR-7.2 (Inbound scope containment):** Inbound mesh requests may only access explicitly allowlisted Paseo projects/directories and permitted providers/modes configured in plugin settings. Arbitrary filesystem `cwd` paths outside allowlisted projects MUST be rejected.
+- **FR-7.3 (Permission governance):** Inbound tasks default to explicit human approval or configured Paseo `toolPolicy` allowlists — never auto-escalating to unrestricted execution unless explicitly configured for a specific mesh role/task policy.
+- **FR-7.4 (Task-scoped Biscuits, M3):** Support minting and validating short-lived task-attenuated Biscuits (`POST /oauth/token`, `require_task_scope`, `max_task_ttl`) so a delegated task cannot outlive its TTL or invoke unrelated mesh services.
+- **FR-7.5 (Static service config alignment):** Respect `google/agentmesh`'s security invariant that services are declared statically in `agentmesh-node.yaml`; provide a CLI/UI config generator + diff check rather than attempting unsupported dynamic service registration.
+
+### FR-8: Setup, Config Generation & Diagnostics
+- **FR-8.1:** Provide a guided setup/doctor command and Paseo Settings diagnostics panel that checks:
+  - `agentmesh-node` binary presence and version
+  - Local socket ownership or loopback mutual TLS and API token setup, including file permissions and certificate validity
+  - `/healthz`, `/readyz`, `/mesh/identity` and evidence for discovered peers. An empty catalog is valid.
+  - `agentmesh-node.yaml` validation (verifying `mcp://` and `a2a://` stanzas match the plugin's loopback listener and `target_auth_path`)
+  - Paseo plugin version & `requirements.paseo` compatibility
+  - Optional Tailscale / Paseo relay readiness for hybrid pairing.
+- **FR-8.2:** Guide operators through installing and rotating node and client credentials. Keep keys and tokens outside Paseo settings, generated snippets, RPC responses and logs. Report the failed setup step and how to correct it.
+
+---
+
+## 5. Non-Functional Requirements
+
+- **Disconnect & restart resilience:** Long-running coding agents on remote nodes must continue executing even if the caller laptop sleeps or drops off the mesh; task status and outputs reconcile on reconnect.
+- **Latency budgets:** `agent.open.before` hooks MUST complete well under Paseo's 30 s waiting-hook timeout (target `< 250 ms` p95 by caching node readiness/peer snapshots in memory rather than blocking launch on network discovery).
+- **Observability:** Structured logs (redacting all bearer tokens, Biscuits, and Paseo pairing offers) plus clear per-task audit trail recording caller `peerId`, OIDC/role identity claims, target workspace, and outcome.
+- **Portability:** Daemon server code provides the same discovery capabilities on macOS, Linux and Windows. The core owns platform-specific transport and authentication. Client UI runs on Paseo Desktop, Web, iOS, and Android.
+
+---
+
+## 6. Explicit Non-Goals (v1)
+
+- **Not replacing `google/agentmesh`:** We do not implement a custom WireGuard/libp2p transport, router, or control plane.
+- **Not real-time filesystem synchronization:** Uncommitted local working trees are not live-synced across machines; cross-machine code exchange uses Git branches/PRs or diff/patch artifacts.
+- **Not patching Paseo or Orca core:** v1 ships strictly as an installable plugin using documented public SDKs and hooks; native UI streaming over `agentmesh` (without Tailscale/relay) is out of scope unless Paseo/Orca expose pluggable host transports upstream.
+- **Not shipping Orca plugin in v1:** `@agentmesh/core` designs for Orca's `HostRuntimeAdapter` seam upfront, but `@agentmesh/orca` implementation is deferred to M4.
+
+---
+
+## 7. Phased Delivery Milestones
+
+| Milestone | Scope | Exit Criteria |
+| :--- | :--- | :--- |
+| **M0 — Zero-Code Validation** | Install `agentmesh-node` + `agentmesh-one` across 2 machines; expose Paseo's built-in `/mcp` in `agentmesh-node.yaml`; connect `agentmesh-node mcp-stdio`. | Agent on Machine A lists workspaces and runs a prompt on Machine B over `google/agentmesh`; exact latency/auth constraints recorded. |
+| **M1 — Mesh Core + Paseo Async Bridge** | Build `packages/mesh-core` (`AgentMeshClient`, `HostRuntimeAdapter`, loopback MCP + A2A 1.0 server, durable task store, callback engine) and `packages/paseo-plugin` server hooks (`agent.open.before`, lifecycle hooks, `defineAgentTool`). | Two Paseo nodes discover each other, spawn remote worktree agents asynchronously, wake caller on completion, and pass external A2A 1.0 smoke test. |
+| **M2 — Paseo Mesh UI, Gateway Wrap & Hybrid Pairing** | Build React Native Mesh screen, sidebar row, workspace panel, settings/doctor screen; add optional `wrap` support; implement policy-gated `mesh_request_host_pairing` + `paseo.hosts.add`. | Full Desktop + compact/mobile UI passes audit; 1-click native host promotion works over Tailscale and Paseo E2EE relay; opt-in `wrap` routes through `agentmesh-node` gateway. |
+| **M3 — Security Hardening & Streaming** | Task-attenuated Biscuit minting/revocation (`POST /oauth/token`, `POST /oauth/revoke`), A2A 1.0 SSE streaming + Git diff artifacts, permission-prompt round-trip forwarding, crash/reconnect chaos tests. | Penetration/failure checklist passes; remote permission approvals round-trip cleanly; reconnect reconciles orphaned tasks. |
+| **M4 — Orca Adapter (v2)** | Implement `packages/orca-plugin` (`trusted-worker` + TSX panel) on top of `@agentmesh/core`, documenting any CLI fallback for Orca orchestration features absent from Host API v1.10. | Paseo node and Orca node delegate A2A 1.0 / MCP tasks bidirectionally over the same `google/agentmesh`. |
+
+---
+
+## 8. Open Questions & Key Risks
+
+1. **A2A 1.0 callback vs. SSE + polling trade-off:** `agentmesh-node`'s `/mesh/{peer-id}/a2a/{name}/` proxies HTTP requests cleanly, but caller laptops behind sleep/NAT can miss push callbacks. *Planned mitigation:* Dual strategy — best-effort push callback for instant wakeup + bounded backoff reconciliation polling on reconnect.
+2. **Paseo MCP Server vs. Plugin Loopback Server:** Paseo already exposes `http://127.0.0.1:6767/mcp`, which lacks custom callback tools (`mesh_deliver_callback`) and A2A 1.0 endpoints. *Decision recorded in ADR-0002:* Run a dedicated plugin-owned loopback server for both `mcp://` and `a2a://` backed by `context.paseo`, while documenting the zero-code Paseo `/mcp` path for M0.
+3. **Caller identity forwarding in `agentmesh-node`:** Confirm during M0 which identity headers `agentmesh-node` forwards to local `target_url` backends (peer ID, OIDC subject, roles, labels) so inbound policy checks and audit logs can bind every task to the authenticated peer.
