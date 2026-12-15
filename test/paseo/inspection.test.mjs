@@ -12,6 +12,7 @@ test("mesh host settings default to no projects and accept only non-secret local
   assert.deepEqual(definition.schema.parse({}), {
     nodeTransport: "auto", nodePort: 8080, nodeDataDir: null,
     bridgePort: 6780, paseoPort: null, allowedProjectIds: [],
+    enableGatewayWrap: false, exposeRawMeshMcp: false,
     nodePath: null, paseoPath: null, nodeConfigPath: null,
     mcpServiceName: "paseo", a2aServiceName: "paseo-a2a", defaultProvider: "codex", defaultModel: null,
     toolPolicy: { preapproved: [], unmatched: "ask" },

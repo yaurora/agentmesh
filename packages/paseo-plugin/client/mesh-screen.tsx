@@ -3,7 +3,7 @@ import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Text, View } from "react-native";
 import { Tasks } from "./tasks";
-import { peersRpc } from "../shared/discovery";
+import { peersRpc, statusRpc } from "../shared/discovery";
 
 export function MeshScreen(props: PluginScreenProps) {
   const { host, layout, theme } = props;
@@ -17,6 +17,11 @@ export function MeshScreen(props: PluginScreenProps) {
       const result = query.state.data;
       return result && !result.ready && result.error.code === "STARTING" ? 1000 : 10_000;
     },
+  });
+  const readStatus = useRpc(statusRpc);
+  const { data: status } = useQuery({
+    queryKey: ["agentmesh", host.id, statusRpc.name], queryFn: () => readStatus({}),
+    enabled: data?.ready === true, retry: false, gcTime: 0, refetchInterval: 10_000,
   });
   const { colors, fontSize } = theme;
   const padding = layout.compact ? 16 : 24;
@@ -42,6 +47,8 @@ export function MeshScreen(props: PluginScreenProps) {
   }
   return (
     <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }} contentContainerStyle={{ padding, gap: 12 }}>
+      {status?.ready && status.zone && <Text style={detail}>Trust zone · {status.zone}</Text>}
+      {status?.ready && status.zoneError && <Text style={detail}>Gateway · {status.zoneError.message}</Text>}
       <Text style={detail} selectable>Local peer · {data.localPeerId}</Text>
       <Text accessibilityRole="header" style={{ ...title, fontSize: fontSize?.xl ?? 20 }}>
         Peers ({data.peers.length})

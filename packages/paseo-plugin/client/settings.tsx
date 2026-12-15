@@ -82,6 +82,14 @@ function Editor({ layout, theme }: PluginSurfaceProps) {
         <SettingsRow label="Credentials" hint="Keep bridge.token private. For TCP, install mesh-ca.pem, mesh-client.pem, mesh-client-key.pem and api-token in the node data directory. Replace files to rotate credentials. Restrict secrets to the owner." />
       </SettingsCard>
     </SettingsSection>
+    <SettingsSection title="Agent launch">
+      <SettingsCard>
+        <SettingsSwitch label="Wrap through the mesh gateway" hint="Requires a provider with launchWrap support."
+          value={values.enableGatewayWrap} onValueChange={enableGatewayWrap => change({ enableGatewayWrap })} />
+        <SettingsSwitch label="Expose raw mesh MCP" hint="Add agentmesh-node mcp-stdio for interactive agents."
+          value={values.exposeRawMeshMcp} onValueChange={exposeRawMeshMcp => change({ exposeRawMeshMcp })} />
+      </SettingsCard>
+    </SettingsSection>
     <SettingsSection title="Inbound access" key={"access-" + revision}>
       <SettingsCard>
         {input("MCP service", "mcpServiceName")}

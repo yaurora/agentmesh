@@ -10,7 +10,12 @@ const ready = z.object({ ready: z.literal(true), localPeerId: z.string() });
 export const statusRpc = defineRpc({
   name: "mesh.status",
   input: z.strictObject({}),
-  output: z.discriminatedUnion("ready", [ready, unavailable]),
+  output: z.discriminatedUnion("ready", [
+    ready.extend({
+      zone: z.enum(["public", "mesh", "both", "offline"]).optional(),
+      zoneError: unavailable.shape.error.optional(),
+    }), unavailable,
+  ]),
 });
 
 const type = z.enum(["mcp", "a2a", "acp", "inference"]);

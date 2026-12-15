@@ -124,6 +124,14 @@ export class AgentMeshClient {
     return exchange(this.#config, args, signal, () => this.#snapshot.ready);
   }
 
+  async gatewayZone() {
+    const response = record(await request(await connect(this.#config), "/gateway/session-status", AbortSignal.timeout(3000)));
+    if (typeof response.mode !== "string") invalidResponse();
+    const zone = response.mode.replace(/^GATEWAY_MODE_/, "").toLowerCase();
+    if (zone !== "public" && zone !== "mesh" && zone !== "both" && zone !== "offline") invalidResponse();
+    return zone;
+  }
+
   refresh(): Promise<void> {
     if (this.#pending) return this.#pending;
     const controller = new AbortController();
