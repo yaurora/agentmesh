@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer, type RequestListener } from "node:http";
+import { createServer, request, type RequestListener } from "node:http";
 import { createServer as createSecureServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,10 +14,23 @@ export class MemoryHost implements HostRuntimeAdapter {
   readonly runtimeName = "memory";
   providers = ["model"];
 
+  async listProjects() {
+    return ["alpha", "beta", "private"].map(projectId => ({
+      projectId, name: projectId, rootPath: "/private/" + projectId, remoteOrigin: "secret",
+    }));
+  }
+
+  async listWorkspaces() {
+    // Return mixed results so the bridge must independently enforce scope.
+    return (await this.listProjects()).map(({ projectId }) => ({
+      workspaceId: projectId + "-1", projectId, name: "work", branch: "main", cwd: "/private",
+    }));
+  }
+
   async getNodeCapabilities() {
     return {
       runtime: this.runtimeName, version: "1", providers: this.providers,
-      profiles: [], allowlistedProjects: [], supportsNativePairing: false,
+      profiles: [], allowlistedProjects: await this.listProjects(), supportsNativePairing: false,
     };
   }
 }
@@ -38,6 +51,7 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp") {
     inference: capabilities.providers.map(srv_name => ({ peer_id: "builder", srv_name })),
   };
   const faults = new Map<string, { status: number; body?: unknown }>();
+  const targets = new Map<string, { port: number; token: string }>();
   const requests: string[] = [];
   const handle: RequestListener = (req, res) => {
     const { pathname, searchParams } = new URL(req.url!, "http://localhost");
@@ -47,10 +61,27 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp") {
       res.end(JSON.stringify(body));
     };
     const auth = req.headers["x-mesh-authentication"];
-    if (req.method !== "GET" || req.headers.authorization) return send(400, {});
+    if (req.headers.authorization) return send(400, {});
     if (transport === "tcp" ? auth !== `Bearer ${secret}` : auth !== undefined) return send(401, auth);
     const fault = faults.get(pathname);
     if (fault) return send(fault.status, fault.body ?? auth);
+    const target = targets.get(pathname);
+    if (target && req.method === "POST") {
+      const proxy = request({
+        host: "127.0.0.1", port: target.port, method: "POST", path: "/mcp",
+        headers: {
+          authorization: "Bearer " + target.token, "content-type": "application/json",
+          accept: "application/json, text/event-stream", "x-peer-id": "sender",
+        },
+      }, upstream => {
+        res.writeHead(upstream.statusCode!, upstream.headers);
+        upstream.pipe(res);
+      });
+      proxy.on("error", () => send(502, {}));
+      req.pipe(proxy);
+      return;
+    }
+    if (req.method !== "GET") return send(400, {});
     if (pathname === "/healthz" || pathname === "/readyz") return res.end("ok");
     if (pathname === discoverRoute) {
       const type = searchParams.get("type");
@@ -94,5 +125,5 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp") {
   const address = server.address()!;
   if (typeof address === "string") await chmod(socket, 0o600);
   const client = new AgentMeshClient(typeof address === "string" ? { dataDir } : { dataDir, transport: "tcp", port: address.port });
-  return { client, requests, faults, catalog, socket, token, server, dataDir };
+  return { client, targets, requests, faults, catalog, socket, token, server, dataDir };
 }

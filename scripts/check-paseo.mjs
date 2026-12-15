@@ -12,7 +12,7 @@ const allowed = {
   shared,
   client: [...shared, "@getpaseo/plugin/client", "@getpaseo/plugin/client/ui", "react",
     "react/jsx-runtime", "react-native", "@tanstack/react-query"],
-  server: [...shared, "@getpaseo/plugin/server", "@agentmesh/core"],
+  server: [...shared, "@getpaseo/plugin/server", "@agentmesh/core", "@getpaseo/client"],
 };
 const local = file => relative(root, file).split(sep).join("/");
 const dom = /document\.|window\.|localStorage|navigator\.|<(div|span|p|a|button|input|textarea|select|option|form|label|img|svg|path|canvas|video|audio|ul|ol|li|h[1-6]|table|thead|tbody|tr|td|th|section|article|header|footer|main|nav|aside|pre|code|strong|em|br|hr)[ />]|<\/[a-z]+>|className=|onClick=/;

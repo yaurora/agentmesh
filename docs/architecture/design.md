@@ -172,6 +172,20 @@ services:
 
 > **M0 Verification Item:** Confirm during M0 whether `agentmesh-node` forwards caller identity headers (peer ID, OIDC subject, roles, labels) to `target_url` backends, and whether `target_auth_path` applies to `type: a2a` identically to `type: mcp` / `inference`. If `a2a` does not inject `target_auth_path`, protect `/a2a` via loopback-only binding + optional shared mesh policy / local socket proxy and update this section before M1 implementation.
 
+### 3.3 Read-only MCP inspection (#5)
+
+The plugin serves [stateless Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) at `POST /mcp` on IPv4 loopback. The bridge creates a persistent 32-byte random secret encoded as hex at `$PASEO_HOME/plugins/agentmesh/bridge.token` (default home `~/.paseo`). The [node reads the raw file](https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/internal/node/backend_target.go) and supplies `Authorization: Bearer <token>`. The bridge checks the token before dispatch, including probes. Missing or incorrect credentials return 401. Unsafe files prevent binding. Windows requires an owner-only ACL. Logs use fixed diagnostics and omit SDK payloads and credentials.
+
+Host settings `mesh` v1 default to `nodeTransport: "auto"` (platform default), `nodeDataDir: null` (use the node directory from §3.1), `nodePort: 8080` (TCP), `bridgePort: 6780`, `paseoPort: null` (resolve the local listener using the CLI) and `allowedProjectIds: []`. Supply an absolute path to override the node directory. Settings changes retire the previous listener and refresh discovery. Invalid settings close the listener and surface `INVALID_SETTINGS`. Changing the bridge port also requires updating the node's static target.
+
+The server supports initialization, notifications, ping and tool listing without opening a Paseo client. Inspection requires a ready discovery snapshot. Host or node unavailability returns 503. The plugin always connects its owned client to `127.0.0.1`, even when the CLI reports a wildcard listener. The first callback supplies the shared host API for subsequent calls. Cleanup closes only the owned client.
+
+- `mesh_node_info({})` returns the peer ID, adapter runtime and version, available provider and profile IDs, pairing support and allowed projects. Discover verified labels through peer evidence.
+- `mesh_list_projects({})` returns allowed project IDs and names.
+- `mesh_list_workspaces({ projectId })` requires one allowed ID. Results include workspace ID, project ID, name and optional branch. The bridge filters host results independently and omits paths, remotes and raw config.
+
+Path arguments and out-of-scope projects return 403. The parser treats `X-Peer-Id` as an optional, untrusted hint pending #3. Malformed hints are rejected. No header or argument grants project access. Execution and callbacks remain outside #5.
+
 ---
 
 ## 4. Core Interface Contracts (`@agentmesh/core`)

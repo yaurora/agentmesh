@@ -1,11 +1,10 @@
-import { execFile } from "node:child_process";
 import { X509Certificate } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { get as httpGet, type IncomingMessage } from "node:http";
 import { get as httpsGet, type RequestOptions } from "node:https";
 import { join } from "node:path";
-import { promisify } from "node:util";
+import { checkOwnerOnly } from "../windows-acl.js";
 import { httpError, invalidResponse, MeshError } from "./errors.js";
 
 export type MeshConnection = { dataDir: string } & (
@@ -16,19 +15,6 @@ export type MeshConnection = { dataDir: string } & (
 const credentials = {
   token: "api-token", key: "mesh-client-key.pem", cert: "mesh-client.pem", ca: "mesh-ca.pem",
 } as const;
-
-// Windows stat mode bits don't represent access by other SIDs.
-const checkAcl = `
-$ErrorActionPreference = 'Stop'
-$sid = [System.Security.Principal.SecurityIdentifier]
-$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-foreach ($name in @('${Object.values(credentials).join("', '")}')) {
-  $acl = Get-Acl -LiteralPath (Join-Path $env:MESH_DATA_DIR $name)
-  if ($acl.GetOwner($sid) -ne $user) { exit 1 }
-  $allowed = $acl.GetAccessRules($true, $true, $sid) | Where-Object { $_.AccessControlType -eq 'Allow' }
-  if (!$allowed -or ($allowed | Where-Object { $_.IdentityReference -ne $user })) { exit 1 }
-}
-`;
 
 async function credential(dir: string, kind: keyof typeof credentials): Promise<string> {
   const name = credentials[kind];
@@ -71,9 +57,7 @@ export async function connect(config: MeshConnection): Promise<RequestOptions> {
 
   if (process.platform === "win32") {
     try {
-      await promisify(execFile)("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", checkAcl], {
-        env: { ...process.env, MESH_DATA_DIR: config.dataDir }, timeout: 5000, windowsHide: true,
-      });
+      await checkOwnerOnly(Object.values(credentials).map(name => join(config.dataDir, name)), "verify");
     } catch {
       throw new MeshError("PERMISSIONS", "Check PowerShell and owner-only ACLs on api-token and the mesh certificate and key files.");
     }

@@ -2,7 +2,10 @@
   "name": "@agentmesh/paseo",
   "version": "0.0.0",
   "private": true,
-  "dependencies": { "@agentmesh/core": "0.0.0" },
+  "dependencies": {
+    "@agentmesh/core": "0.0.0",
+    "@getpaseo/client": "0.21.3"
+  },
   "devDependencies": {
     "@getpaseo/plugin": "0.21.3",
     "@tanstack/react-query": "5.108.7",
