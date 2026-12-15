@@ -3,7 +3,6 @@ import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { meshSettings, type MeshSettings } from "../shared/settings";
-import { pairingPolicy } from "./pairing";
 import { Gateway } from "./gateway";
 import { nodeDirectory } from "./discovery";
 import { PaseoRuntimeAdapter } from "./runtime";
@@ -68,7 +67,7 @@ export function registerBridge(server: PluginServerContext) {
       if (current !== generation) return;
       const coordinator = new TaskCoordinator({ client, host, store, allowedProjectIds, serviceName: state.values.mcpServiceName });
       const next = await startInspectionBridge({
-        client, host, tasks: coordinator, dataDir, port: bridgePort, allowedProjectIds, pairing: pairingPolicy(state.values),
+        client, host, tasks: coordinator, dataDir, port: bridgePort, allowedProjectIds, pairing: state.values.pairing,
       });
       if (current !== generation) return next.close();
       bridge = next;

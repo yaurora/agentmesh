@@ -16,7 +16,6 @@ export interface PairingPolicy {
   approvedPeerIds: string[];
   trustedRoles: string[];
   tailscaleUrl: string | null;
-  issue(): Promise<{ transport: "tailscale" | "paseo-relay"; connection: string; serverId: string }>;
 }
 
 export interface InspectionConfig {
@@ -77,14 +76,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, config: Inspect
   if (method === "ping") return reply({ result: {} });
   if (method === "tools/list") {
     const extra = config.tasks ? taskTools.map(name => ({ name, inputSchema: { type: "object" } })) : [];
-    const pairing = config.pairing ? [{ name: "mesh_request_host_pairing",
+    const pairing = config.pairing && config.host.createNativePairingOffer ? [{ name: "mesh_request_host_pairing",
       inputSchema: { type: "object", properties: {}, additionalProperties: false } }] : [];
     return reply({ result: { tools: [...tools, ...extra, ...pairing] } });
   }
   if (method === "tools/call" && object(params) && params.name === "mesh_request_host_pairing") {
     const deny = () => reply({ error: { code: -32003, message: "Pairing is not authorized." } }, 403);
     const policy = config.pairing;
-    if (!caller.peerId || !policy || policy.mode === "off" || !config.client.status().ready ||
+    if (!caller.peerId || !config.host.createNativePairingOffer || !policy || policy.mode === "off" || !config.client.status().ready ||
         (params.arguments !== undefined && (!object(params.arguments) || Object.keys(params.arguments).length))) return deny();
     try {
       const roles = await config.client.verifiedRoles(caller.peerId);
@@ -92,7 +91,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, config: Inspect
         roles.some(role => policy.trustedRoles.includes(role));
       const approved = policy.mode === "manual-approval" && policy.approvedPeerIds.includes(caller.peerId);
       if (!direct && !approved) return deny();
-      const offer = await policy.issue();
+      const offer = await config.host.createNativePairingOffer({ peerId: caller.peerId, roles });
       if (direct && (offer.transport !== "tailscale" || offer.connection !== policy.tailscaleUrl)) return deny();
       audit({ callerPeerId: caller.peerId }, "pairing.granted");
       return reply({ result: { content: [{ type: "text", text: "Native pairing authorized." }], structuredContent: offer } });

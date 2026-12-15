@@ -20,8 +20,14 @@ export const offer = z.discriminatedUnion("transport", [
 ]);
 export const pairRpc = defineRpc({
   name: "mesh.pair",
-  input: z.strictObject({ peerId: id, service: z.string().regex(/^[\w-][\w.-]*$/), confirmServerId: id.optional() }),
-  output: z.object({ status: z.enum(["paired", "server_id_mismatch"]), serverId: id }),
+  input: z.strictObject({
+    peerId: id, service: z.string().regex(/^[\w-][\w.-]*$/),
+    confirmServerId: id.optional(), confirmationId: id.optional(),
+  }),
+  output: z.discriminatedUnion("status", [
+    z.object({ status: z.literal("paired"), serverId: id }),
+    z.object({ status: z.literal("server_id_mismatch"), serverId: id, confirmationId: id }),
+  ]),
 });
 export const pairedRpc = defineRpc({
   name: "mesh.paired", input: z.strictObject({}), output: z.object({ peerIds: z.array(id) }),

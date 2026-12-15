@@ -194,7 +194,7 @@ Path arguments and out-of-scope projects return 403. Read-only inspection can om
 
 ### 4.1 `HostRuntimeAdapter`
 
-The following interface is the target capability model. The current implementation separates discovery and inspection in [`HostRuntimeAdapter`](../../packages/mesh-core/src/adapter/host-runtime.ts) from execution in [`TaskHost`](../../packages/mesh-core/src/tasks/coordinator.ts). Native pairing uses the Paseo adapter.
+The following interface is the target capability model. The current implementation separates discovery and inspection in [`HostRuntimeAdapter`](../../packages/mesh-core/src/adapter/host-runtime.ts) from execution in [`TaskHost`](../../packages/mesh-core/src/tasks/coordinator.ts). The bridge authorizes the caller using fresh peer evidence and calls the optional `HostRuntimeAdapter.createNativePairingOffer({ peerId, roles })`. Hosts without this method cannot grant native pairing.
 
 ```ts
 export interface HostProject {
@@ -424,7 +424,7 @@ Pairing defaults to `off`. The callee requires a trusted caller ID and refreshes
 
 `mesh.unpair` removes the local host registration. Remove a manual grant separately on the callee to prevent re-pairing.
 
-**Identity pinning invariant:** Subsequent pairing refreshes MUST NOT pass `replaceIdentity: true` automatically; if Peer B's Paseo `serverId` changed unexpectedly, surface a security warning requiring explicit operator confirmation.
+**Identity pinning invariant:** Subsequent pairing refreshes MUST NOT pass `replaceIdentity: true` automatically. A changed server ID prompts operator verification. The daemon retains the exact offer in memory for 60 seconds. Confirmation requires the server ID and a single-use confirmation ID bound to that peer, service, registration and prior pin. Never fetch another offer during confirmation. If Paseo reports a different server ID after registration, request immediate disablement and fail the operation. The SDK cannot atomically assert the expected server ID during registration.
 
 ---
 

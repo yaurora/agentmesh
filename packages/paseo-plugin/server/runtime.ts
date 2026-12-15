@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
 import { executable } from "./executable";
 import { meshSettings } from "../shared/settings";
+import { offer } from "../shared/pairing";
 import type { TaskHost, HostWorkspace, Worktree, GitStatus } from "@agentmesh/core";
 import { createPaseoClient, type PaseoApi, type PaseoClient } from "@getpaseo/client";
 import { execCommand } from "@getpaseo/plugin/server";
@@ -68,6 +69,19 @@ export class PaseoRuntimeAdapter implements TaskHost {
   }
 
   policy = meshSettings.schema.parse({});
+
+  async createNativePairingOffer() {
+    const { pairing, paseoPath } = this.policy;
+    const command = paseoPath ?? "paseo";
+    const state = await execCommand(command, ["daemon", "status", "--json"], { timeout: 5000 });
+    const { serverId } = JSON.parse(state.stdout);
+    if (pairing.tailscaleUrl) return offer.parse({ serverId, transport: "tailscale", connection: pairing.tailscaleUrl });
+    if (!pairing.relay || pairing.mode !== "manual-approval") throw new Error("No authorized transport.");
+    const { stdout } = await execCommand(command, ["daemon", "pair", "--relay", "--json"], { timeout: 10000 });
+    const relay = JSON.parse(stdout);
+    if (relay.relayEnabled !== true) throw new Error("Relay unavailable.");
+    return offer.parse({ serverId, transport: "paseo-relay", connection: relay.url });
+  }
 
   async createWorkspace(request: Worktree & { projectId: string }) {
     const api = await this.#api();

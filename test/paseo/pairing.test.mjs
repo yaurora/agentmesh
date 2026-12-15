@@ -18,10 +18,12 @@ test("two Paseo peers register only fresh approved offers and confirm identity c
         tailscale: { ip: "100.75.1.2" }, relay: { enabled: true } }) };
       assert.deepEqual(args, ["daemon", "pair", "--relay", "--json"]);
       calls.push("offer");
-      return { stdout: JSON.stringify({ relayEnabled: true, url: "https://app.paseo.sh/#offer=private" }) };
+      const url = "https://app.paseo.sh/#offer=private" + calls.filter(c => c === "offer").length;
+      return { stdout: JSON.stringify({ relayEnabled: true, url }) };
     },
   });
   let saved;
+  let reportedServerId;
   const hosts = {
     async list() { return { hosts: saved ? [saved] : [] }; },
     async add(input) {
@@ -31,8 +33,9 @@ test("two Paseo peers register only fresh approved offers and confirm identity c
     },
     async update(id, patch) {
       calls.push(patch);
+      if (patch.enabled === false) return { ...saved, enabled: false };
       if (!patch.replaceIdentity) return { ...saved, error: { code: "server_id_mismatch" } };
-      return saved;
+      return reportedServerId ? { ...saved, serverId: reportedServerId } : saved;
     },
     async remove(id) { assert.equal(id, "r1"); saved = undefined; },
   };
@@ -46,11 +49,15 @@ test("two Paseo peers register only fresh approved offers and confirm identity c
   assert.equal(result.status, "paired");
   assert.doesNotMatch(JSON.stringify(result), /private/);
   assert.deepEqual(calls[1], { sourceKey: "agentmesh:builder", label: "builder",
-    connection: "https://app.paseo.sh/#offer=private", metadata: { "agentmesh.peerId": "builder" } });
-  assert.equal((await local.rpc("mesh.pair", input)).status, "server_id_mismatch");
+    connection: "https://app.paseo.sh/#offer=private1", metadata: { "agentmesh.peerId": "builder" } });
+  const warning = await local.rpc("mesh.pair", input);
+  assert.equal(warning.status, "server_id_mismatch");
+  assert.doesNotMatch(JSON.stringify(warning), /private/);
   assert.equal(calls.at(-1).replaceIdentity, undefined);
-  await local.rpc("mesh.pair", { ...input, confirmServerId: "srv_b" });
-  assert.equal(calls.at(-1).replaceIdentity, true);
+  const confirm = { ...input, confirmServerId: "srv_b", confirmationId: warning.confirmationId };
+  await local.rpc("mesh.pair", confirm);
+  assert.deepEqual(calls.at(-1), { connection: "https://app.paseo.sh/#offer=private2", replaceIdentity: true });
+  await assert.rejects(local.rpc("mesh.pair", confirm), /Refresh/);
   await local.rpc("mesh.unpair", { peerId: "builder" });
   assert.deepEqual(await local.rpc("mesh.paired"), { peerIds: [] });
   await remote.update({ ...network(b), pairing: { ...pairing, tailscaleUrl: "ws://100.75.1.2:6767", relay: false } });
@@ -58,5 +65,18 @@ test("two Paseo peers register only fresh approved offers and confirm identity c
   assert.equal((await local.rpc("mesh.pair", input)).status, "paired");
   assert.equal((await remote.rpc("mesh.doctor")).checks.find(row => row.check === "Tailscale").ok, true);
   assert.equal(calls.at(-1).connection, "ws://100.75.1.2:6767");
-  assert.equal(calls.filter(c => c === "offer").length, 3);
+  assert.equal(calls.filter(c => c === "offer").length, 2);
+
+  const stale = await local.rpc("mesh.pair", input);
+  const retry = { ...input, confirmServerId: stale.serverId, confirmationId: stale.confirmationId };
+  const count = calls.length;
+  saved.registrationId = "replacement";
+  await assert.rejects(local.rpc("mesh.pair", retry), /Refresh/);
+  assert.equal(calls.length, count);
+
+  const fresh = await local.rpc("mesh.pair", input);
+  reportedServerId = "unexpected";
+  await assert.rejects(local.rpc("mesh.pair", { ...input, confirmServerId: fresh.serverId,
+    confirmationId: fresh.confirmationId }), /identity/);
+  assert.deepEqual(calls.at(-1), { enabled: false });
 });

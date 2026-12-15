@@ -140,7 +140,8 @@ test("Mesh identity mismatch requires tapping the confirmation modal before repl
     if (name === "mesh.paired") return { peerIds: ["builder"] };
     if (name === "mesh.pair") {
       requests.push(input);
-      return { status: input.confirmServerId ? "paired" : "server_id_mismatch", serverId: "srv_changed" };
+      return input.confirmServerId ? { status: "paired", serverId: "srv_changed" }
+        : { status: "server_id_mismatch", serverId: "srv_changed", confirmationId: "change1" };
     }
     return { ready: true, localPeerId: "local-id", peers: [
       { peerId: "builder", labels: {}, services: [{ type: "mcp", name: "paseo" }] },
@@ -155,4 +156,5 @@ test("Mesh identity mismatch requires tapping the confirmation modal before repl
   assert.deepEqual(requests, [{ peerId: "builder", service: "paseo" }]);
   await press("Replace verified identity");
   assert.equal(requests[1].confirmServerId, "srv_changed");
+  assert.equal(requests[1].confirmationId, "change1");
 });
