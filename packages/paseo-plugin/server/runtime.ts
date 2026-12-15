@@ -2,8 +2,8 @@ import type { HostRuntimeAdapter, HostWorkspace } from "@agentmesh/core";
 import { createPaseoClient, type PaseoApi, type PaseoClient } from "@getpaseo/client";
 import { execCommand } from "@getpaseo/plugin/server";
 
-async function localPort() {
-  const { stdout } = await execCommand("paseo", ["daemon", "status", "--json"], { timeout: 5000 });
+async function localPort(path: string | null) {
+  const { stdout } = await execCommand(path ?? "paseo", ["daemon", "status", "--json"], { timeout: 5000 });
   const status: unknown = JSON.parse(stdout);
   const listen = status && typeof status === "object" && "listen" in status ? status.listen : null;
   const match = typeof listen === "string" && /^(?:127\.0\.0\.1|0\.0\.0\.0|localhost|\[::\]):([0-9]{1,5})$/.exec(listen);
@@ -14,9 +14,9 @@ async function localPort() {
 
 // SDK diagnostics may contain payloads or credentials. Never pass through raw fields.
 const quiet = () => {};
-async function connect(port: number | null) {
+async function connect(port: number | null, path: string | null) {
   const client = createPaseoClient({
-    url: `ws://127.0.0.1:${port ?? await localPort()}/ws`,
+    url: `ws://127.0.0.1:${port ?? await localPort(path)}/ws`,
     connectTimeoutMs: 5000, reconnect: { enabled: false },
     logger: { debug: quiet, info: quiet, warn: quiet, error: quiet },
   });
@@ -35,10 +35,13 @@ export class PaseoRuntimeAdapter implements HostRuntimeAdapter {
   #owned?: Promise<PaseoClient>;
   #port: number | null = null;
 
-  async configure(port: number | null) {
-    if (port === this.#port) return;
+  #path: string | null = null;
+
+  async configure(port: number | null, path: string | null) {
+    if (port === this.#port && path === this.#path) return;
     await this.dispose();
     this.#port = port;
+    this.#path = path;
   }
 
   async dispose() {
@@ -54,7 +57,7 @@ export class PaseoRuntimeAdapter implements HostRuntimeAdapter {
 
   async #api() {
     if (this.#shared) return this.#shared;
-    this.#owned ??= connect(this.#port).catch(error => {
+    this.#owned ??= connect(this.#port, this.#path).catch(error => {
       this.#owned = undefined;
       throw error;
     });

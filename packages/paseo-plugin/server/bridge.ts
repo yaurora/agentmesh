@@ -2,7 +2,7 @@ import { AgentMeshClient, startInspectionBridge } from "@agentmesh/core";
 import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/server";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { meshSettings } from "../shared/settings";
+import { meshSettings, type MeshSettings } from "../shared/settings";
 import { nodeDirectory } from "./discovery";
 import { PaseoRuntimeAdapter } from "./runtime";
 
@@ -11,6 +11,7 @@ export function registerBridge(server: PluginServerContext) {
   const dataDir = join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "plugins", "agentmesh");
   const defaultDir = nodeDirectory();
   const host = new PaseoRuntimeAdapter();
+  let values: MeshSettings | undefined;
   let client: AgentMeshClient | null | undefined;
   let bridge: Awaited<ReturnType<typeof startInspectionBridge>> | undefined;
   let generation = 0;
@@ -22,6 +23,7 @@ export function registerBridge(server: PluginServerContext) {
     const closing = bridge?.close();
     bridge = undefined;
     client = undefined;
+    values = undefined;
     pending = pending.then(async () => {
       await closing;
       if (current !== generation) return;
@@ -30,7 +32,7 @@ export function registerBridge(server: PluginServerContext) {
         return host.dispose();
       }
       const { nodeDataDir, nodeTransport, nodePort, bridgePort, allowedProjectIds } = state.values;
-      await host.configure(state.values.paseoPort);
+      await host.configure(state.values.paseoPort, state.values.paseoPath);
       if (current !== generation) return;
       const dir = nodeDataDir ?? defaultDir;
       if (!isAbsolute(dir)) {
@@ -41,6 +43,7 @@ export function registerBridge(server: PluginServerContext) {
       client = new AgentMeshClient(tcp
         ? { dataDir: dir, transport: "tcp", port: nodePort }
         : { dataDir: dir, transport: "unix" });
+      values = state.values;
       client.start();
       const next = await startInspectionBridge({ client, host, dataDir, port: bridgePort, allowedProjectIds });
       if (current === generation) bridge = next;
@@ -58,7 +61,8 @@ export function registerBridge(server: PluginServerContext) {
     if (!generation) client = null;
   });
   return {
-    host,
+    host, dataDir,
+    get values() { return values; },
     get client() { return client; },
     async dispose() {
       await unsubscribe();

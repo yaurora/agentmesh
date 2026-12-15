@@ -1,3 +1,4 @@
+import { registerSetup } from "./server/doctor";
 import { registerBridge } from "./server/bridge";
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
 import { discovery, discoveryStatus } from "./server/discovery";
@@ -5,6 +6,7 @@ import { peersRpc, statusRpc } from "./shared/discovery";
 
 export default function contribute(server: PluginServerContext) {
   const runtime = registerBridge(server);
+  registerSetup(server, runtime);
   server.handle(statusRpc, (_, { paseo }) => {
     runtime.host.capture(paseo);
     return discoveryStatus(runtime.client);
