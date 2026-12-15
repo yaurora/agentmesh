@@ -2,7 +2,7 @@
 
 Zero-trust, multi-machine agent orchestration for **Paseo** (with a reusable mesh core for future **Orca** and CLI adapters), built on [google/agentmesh](https://github.com/google/agentmesh).
 
-> **Development status** — The workspace includes discovery, MCP and A2A delegation, task tracking, permission forwarding, gateway wrapping, native pairing and standalone packaging. Local contract tests use simulated hosts. [Two Macs on one LAN](docs/architecture/design.md#two-mac-relay-validation) passed the #3 transport and Paseo prompt checks via a router relay. Separate-NAT validation, release verification (#17) and live Windows ACL checks remain open.
+> **Development status** — The workspace includes discovery, MCP and A2A delegation, task tracking, permission forwarding, gateway wrapping, native pairing and standalone packaging. Local contract tests use simulated hosts. [Two Macs on one LAN](docs/architecture/design.md#two-mac-relay-validation) passed the #3 transport and Paseo prompt checks via a router relay. [Release checks (#17)](docs/architecture/design.md#two-mac-release-checks-for-17) confirmed live delegation, remote permission denial, wakeups, A2A and native relay pairing. Gateway routing, direct Tailscale pairing, human visual sign-off, separate-NAT validation and live Windows ACL checks remain open.
 >
 > **Task delegation requires the [peer-binding patch](docs/architecture/design.md#peer-bound-task-credentials)** on the issuing and serving nodes. Stock discovery remains available. The pinned stock node rejects the new task token request, so delegated MCP and A2A calls stop before dispatch.
 >
@@ -28,7 +28,7 @@ The plugin reads the daemon's `AGENTMESH_DATA_DIR` or the platform's default `ag
 
 In Paseo's **Agent Mesh** settings, save the host settings and use Doctor to check binaries, connectivity and static service configuration. The generated YAML maps `mcp://paseo` and `a2a://paseo-a2a` to `http://127.0.0.1:6780/mcp` and `/a2a`. Merge the two entries into the node's existing services only after the trust checks above. Both use `target_auth_path` pointing to `$PASEO_HOME/plugins/agentmesh/bridge.token` (default home `~/.paseo`). Keep the token private. See [service publication](docs/architecture/design.md#32-static-service-publication-agentmesh-nodeyaml) for details.
 
-Gateway wrapping and raw MCP injection are opt-in. If a session must fail closed when the plugin is unavailable, require the plugin with `paseo plugin require agentmesh`.
+Gateway wrapping and raw MCP injection are opt-in. **Do not rely on wrap for network isolation.** In the offline gateway test, Codex answered while the gateway recorded zero requests. If a session must fail closed when the plugin is unavailable, require the plugin with `paseo plugin require agentmesh`.
 
 ## What this project builds
 

@@ -8,6 +8,10 @@ import type { registerBridge } from "./bridge";
 async function binary(check: string, path: string | null): Promise<Diagnostic> {
   try {
     const { stdout } = await execCommand(path ?? check, ["--version"], { timeout: 5000 });
+    if (check === "agentmesh-node") {
+      const build = /^agentmesh-node version (devel(?:-[a-f0-9]{12}(?:-dirty)?)?)$/.exec(stdout.trim());
+      if (build?.[1]) return { check, ok: true, detail: build[1] };
+    }
     const version = /\bv?(\d+)\.(\d+)\.(\d+)\b/.exec(stdout);
     if (!version) throw new Error();
     const [, major, minor, patch] = version;

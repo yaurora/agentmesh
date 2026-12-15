@@ -31,9 +31,9 @@ Modern coding-agent IDEs such as **Paseo** and **Orca** excel at managing parall
 | Authenticated MCP inspection (#5) | Read-only node, project and workspace tools, live host settings, and lazy local Paseo access covered by both seams. Caller forwarding confirmed on two Macs via relay. | M1 |
 | Paseo discovery and setup (#4, #6) | Discovery hook, tool, screen, host settings, Doctor and static service generator. Defaults are `mcp://paseo` and `a2a://paseo-a2a`. | M1 |
 | Delegation and wakeups (#7–#10) | Atomic JSON task storage, MCP orchestration, permission forwarding, callbacks and A2A 1.0. Inbound A2A uses JSON-RPC. Outbound supports JSON-RPC and HTTP+JSON. | M1–M3 |
-| Paseo integration (#11–#13) | Opt-in wrap, Mesh tasks and notifications, native host pairing with explicit peer approval or trusted Tailscale roles. Live visual and host checks pending. | M2 |
+| Paseo integration (#11–#13) | Opt-in wrap, Mesh tasks and notifications, native host pairing with explicit peer approval or trusted Tailscale roles. Web layouts checked at two widths. Relay pairing passed. Tailscale pairing and gateway routing remain open. | M2 |
 | Streaming, artifacts and security (#14–#15) | SSE and polling, bounded tracked-file patches, per-operation task credentials and structured audit events. Credential expiry limits access. Credential expiry does not stop an already running agent. | M3 |
-| Distribution (#16) and acceptance (#17) | Standalone package staging is local. Two-host release acceptance remains pending. | Release |
+| Distribution (#16) and acceptance (#17) | Standalone npm packaging, live delegation, permission denial, queued wakeups and external A2A passed. [Release checks](../architecture/design.md#two-mac-release-checks-for-17) remain incomplete. | Release |
 | `@agentmesh/orca` (`trusted-worker` adapter) | Deferred to v2 | M4 |
 
 ---

@@ -29,6 +29,23 @@ test("host setup RPCs use the saved endpoints, binary versions and actual static
   assert.equal(host.definition.schema.safeParse({ mcpServiceName: "one", a2aServiceName: "one" }).success, false);
 });
 
+test("Doctor recognizes upstream node development builds without accepting them as Paseo versions", async t => {
+  const node = await startNode(t, "unix");
+  let stdout;
+  const host = await serverHost(t, node.dataDir, { async execCommand() { return { stdout }; } });
+  await t.waitFor(async () => assert.equal((await host.rpc("mesh.status")).ready, true));
+  for (const expected of ["devel", "devel-2cd63a294023-dirty"]) {
+    stdout = `agentmesh-node version ${expected}\n`;
+    const { checks } = await host.rpc("mesh.doctor");
+    assert.deepEqual(checks.find(row => row.check === "agentmesh-node"),
+      { check: "agentmesh-node", ok: true, detail: expected });
+    assert.equal(checks.find(row => row.check === "paseo").ok, false);
+  }
+  stdout = "agentmesh-node version devel-unknown";
+  const { checks } = await host.rpc("mesh.doctor");
+  assert.equal(checks.find(row => row.check === "agentmesh-node").ok, false);
+});
+
 import { act, createElement as h } from "react";
 import { create } from "react-test-renderer";
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
