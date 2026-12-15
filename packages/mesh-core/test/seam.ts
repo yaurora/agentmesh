@@ -14,6 +14,22 @@ export class MemoryHost implements HostRuntimeAdapter {
   readonly runtimeName = "memory";
   providers = ["model"];
 
+  wakeups: string[][] = [];
+  async deliverWakeup(agentId: string, summary: string) { this.wakeups.push([agentId, summary]); }
+
+  spawns: string[] = [];
+  created: string[] = [];
+
+  async createWorkspace({ projectId }: { projectId: string }) {
+    this.created.push(projectId);
+    return { workspaceId: "worktree-" + this.created.length, name: "test", cwd: "/test", projectId };
+  }
+
+  async spawnAgent({ workspaceId }: { workspaceId: string }) {
+    this.spawns.push(workspaceId);
+    return { workspaceId, agentId: "agent-" + this.spawns.length };
+  }
+
   async listProjects() {
     return ["alpha", "beta", "private"].map(projectId => ({
       projectId, name: projectId, rootPath: "/private/" + projectId, remoteOrigin: "secret",
@@ -38,7 +54,7 @@ export class MemoryHost implements HostRuntimeAdapter {
 export const secret = "fake-api-secret";
 export const discoverRoute = "/mesh/service/discover";
 
-export async function startNode(t: TestContext, transport: "unix" | "tcp") {
+export async function startNode(t: TestContext, transport: "unix" | "tcp", peerId = "local") {
   const dataDir = await mkdtemp(join(tmpdir(), "mesh-"));
   const socket = join(dataDir, "agentmesh.sock");
   const token = join(dataDir, "api-token");
@@ -71,7 +87,7 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp") {
         host: "127.0.0.1", port: target.port, method: "POST", path: "/mcp",
         headers: {
           authorization: "Bearer " + target.token, "content-type": "application/json",
-          accept: "application/json, text/event-stream", "x-peer-id": "sender",
+          accept: "application/json, text/event-stream", "x-peer-id": peerId,
         },
       }, upstream => {
         res.writeHead(upstream.statusCode!, upstream.headers);
@@ -90,7 +106,7 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp") {
       const limit = Number(searchParams.get("limit") ?? 20);
       return send(200, catalog[type as ServiceType].slice(offset, offset + limit));
     }
-    if (pathname === "/mesh/identity") return send(200, { peer_id: "local", biscuit: "private" });
+    if (pathname === "/mesh/identity") return send(200, { peer_id: peerId, biscuit: "private" });
     const id = /^\/mesh\/peer\/([^/]+)\/evidence$/.exec(pathname)?.[1];
     if (id) return send(200, { peer_id: id, labels: { os: "linux", team: id === "builder" ? "dev" : "ops" } });
     return send(404, {});

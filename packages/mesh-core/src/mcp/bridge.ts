@@ -5,12 +5,15 @@ import type { AddressInfo } from "node:net";
 import type { HostRuntimeAdapter } from "../adapter/host-runtime.js";
 import type { AgentMeshClient } from "../client/discovery.js";
 import { inspect, object, tools } from "./inspection.js";
+import { taskTools, type TaskCoordinator } from "../tasks/coordinator.js";
+import { MeshError } from "../client/errors.js";
 import { bridgeToken } from "./token.js";
 
 export interface InspectionConfig {
   dataDir: string;
   port: number;
   host: HostRuntimeAdapter;
+  tasks?: TaskCoordinator;
   client: AgentMeshClient;
   allowedProjectIds: readonly string[];
 }
@@ -24,7 +27,8 @@ function parseCaller(headers: IncomingMessage["headers"]) {
 }
 
 async function handle(req: IncomingMessage, res: ServerResponse, config: InspectionConfig) {
-  if (req.headers.origin !== undefined || !parseCaller(req.headers)) return res.writeHead(403).end();
+  const caller = parseCaller(req.headers);
+  if (req.headers.origin !== undefined || !caller) return res.writeHead(403).end();
   if (req.url !== "/mcp") return res.writeHead(404).end();
   if (req.method !== "POST") return res.writeHead(405, { Allow: "POST" }).end();
   if (req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") return res.writeHead(415).end();
@@ -59,7 +63,22 @@ async function handle(req: IncomingMessage, res: ServerResponse, config: Inspect
     } });
   }
   if (method === "ping") return reply({ result: {} });
-  if (method === "tools/list") return reply({ result: { tools } });
+  if (method === "tools/list") {
+    const extra = config.tasks ? taskTools.map(name => ({ name, inputSchema: { type: "object" } })) : [];
+    return reply({ result: { tools: [...tools, ...extra] } });
+  }
+  if (method === "tools/call" && object(params) && typeof params.name === "string" && config.tasks && taskTools.includes(params.name)) {
+    if (!caller.peerId) return reply({ error: { code: -32003, message: "Missing authenticated caller." } }, 403);
+    try {
+      const data = await config.tasks.receive(caller.peerId, params.name, params.arguments);
+      return reply({ result: { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data } });
+    } catch (error) {
+      if (error instanceof MeshError && error.code === "FORBIDDEN") {
+        return reply({ error: { code: -32003, message: error.message } }, 403);
+      }
+      return reply({ error: { code: -32000, message: "Task operation failed. Check peer and host readiness." } }, 503);
+    }
+  }
   if (method === "tools/call" && object(params) && tools.some(tool => tool.name === params.name)) {
     try {
       const { status, ...payload } = await inspect(config, params);

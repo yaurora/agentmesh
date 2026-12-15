@@ -1,3 +1,4 @@
+import { callMcp } from "../mcp/client.js";
 import { invalidResponse, MeshError } from "./errors.js";
 import { connect, request, type MeshConnection } from "./transport.js";
 
@@ -87,6 +88,14 @@ export class AgentMeshClient {
 
   constructor(config: MeshConnection) {
     this.#config = { ...config };
+  }
+
+  async callMcp(peer: string, service: string, name: string, args: Record<string, unknown>) {
+    const status = this.status();
+    if (!status.ready) throw status.error ?? new MeshError("UNREADY", "Wait for mesh discovery.");
+    const options = await connect(this.#config);
+    await request(options, "/readyz", AbortSignal.timeout(5000));
+    return callMcp(options, peer, service, name, args);
   }
 
   /** Launch hooks only need readiness and identity, regardless of catalog size. */
