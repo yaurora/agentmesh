@@ -83,6 +83,7 @@ export async function serverHost(t, dataDir, options = {}) {
     definition, bridgePort, tokenFile: join(home, "plugins", "agentmesh", "bridge.token"),
     update(values) { return listener(state({ bridgePort, ...values })); },
     async dispose() { await cleanup(); cleanup = undefined; },
+    hook(name, event) { return hooks.get(name)(event, { paseo }); },
     async open(overrides = {}, capabilities = {}) {
       const request = {
         purpose: "interactive", reason: "create", agentId: "local-agent",

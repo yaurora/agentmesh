@@ -1,4 +1,5 @@
-import type { HostRuntimeAdapter, HostWorkspace } from "@agentmesh/core";
+import { meshSettings } from "../shared/settings";
+import type { TaskHost, HostWorkspace, Worktree } from "@agentmesh/core";
 import { createPaseoClient, type PaseoApi, type PaseoClient } from "@getpaseo/client";
 import { execCommand } from "@getpaseo/plugin/server";
 
@@ -29,7 +30,7 @@ async function connect(port: number | null, path: string | null) {
   }
 }
 
-export class PaseoRuntimeAdapter implements HostRuntimeAdapter {
+export class PaseoRuntimeAdapter implements TaskHost {
   readonly runtimeName = "paseo";
   #shared?: PaseoApi;
   #owned?: Promise<PaseoClient>;
@@ -62,6 +63,35 @@ export class PaseoRuntimeAdapter implements HostRuntimeAdapter {
       throw error;
     });
     return this.#owned;
+  }
+
+  policy = meshSettings.schema.parse({});
+
+  async createWorkspace(request: Worktree & { projectId: string }) {
+    const api = await this.#api();
+    const workspace = await api.workspaces.create({ source: { kind: "worktree", ...request } });
+    if (workspace.projectId !== request.projectId) throw new Error("Check new workspace project.");
+    return {
+      projectId: request.projectId, workspaceId: workspace.id, name: workspace.name ?? workspace.id,
+      cwd: workspace.directory ?? "",
+    };
+  }
+
+  async spawnAgent(request: { workspaceId: string; title: string; prompt: string; idempotencyKey: string }) {
+    const { workspaceId, ...options } = request;
+    const api = await this.#api();
+    const { defaultProvider, defaultModel, toolPolicy } = this.policy;
+    const model = defaultModel ?? (await api.providers.listModels(defaultProvider)).models?.find(row => row.isDefault && row.isSelectable !== false)?.id;
+    if (!model) throw new Error("Configure an inbound model.");
+    const agent = await api.workspaces.ref(workspaceId).agents.create({
+      ...options, config: { provider: defaultProvider + "/" + model, toolPolicy },
+    });
+    return { agentId: agent.id, workspaceId };
+  }
+
+  async deliverWakeup(agentId: string, summary: string) {
+    const api = await this.#api();
+    await api.agents.ref(agentId).send(summary, { activeTurnBehavior: "queue" });
   }
 
   async listProjects() {
