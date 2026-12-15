@@ -14,6 +14,18 @@ export class MemoryHost implements HostRuntimeAdapter {
   readonly runtimeName = "memory";
   providers = ["model"];
 
+  prompts: string[][] = [];
+  stopped: [string, boolean][] = [];
+  stopFails = false;
+  dead = false;
+  async sendPrompt(id: string, prompt: string, behavior: string) { this.prompts.push([id, prompt, behavior]); }
+  async getAgentStatus() { return { state: this.dead ? "closed" as const : "running" as const, git: { branch: "main" } }; }
+  async getAgentActivity() { return { entries: ["activity"] }; }
+  async cancelAgent(id: string, { archive }: { archive: boolean }) {
+    if (this.stopFails) throw new Error("Cannot stop agent.");
+    this.stopped.push([id, archive]);
+  }
+
   wakeups: string[][] = [];
   async deliverWakeup(agentId: string, summary: string) { this.wakeups.push([agentId, summary]); }
 

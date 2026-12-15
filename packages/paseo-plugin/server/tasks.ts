@@ -36,11 +36,32 @@ export function registerTasks(server: PluginServerContext, runtime: ReturnType<t
     });
   }
 
+  const task = z.strictObject({ meshTaskId: id });
+  function owned(tasks: TaskCoordinator, id: string, agentId: string) {
+    if (tasks.store.get(id)?.callerAgentId !== agentId) throw new MeshError("FORBIDDEN", "Task belongs to a different agent.", 403);
+    return tasks;
+  }
   const tools = [
     tool("mesh_spawn_task", "Delegate to a remote workspace or create an isolated worktree.", spawnInput,
       (tasks, args, agentId, workspace) => tasks.spawn(agentId, args, workspace)),
+    tool("mesh_send_task", "Send a follow-up to your delegated task.",
+      task.extend({ prompt: z.string().min(1).max(48000), behavior: z.enum(["queue", "steer", "interrupt"]).default("queue") }),
+      (tasks, args, agent) => owned(tasks, args.meshTaskId, agent).send(args.meshTaskId, args.prompt, args.behavior)),
+    tool("mesh_task_status", "Read task state, recent activity and Git status.", task,
+      (tasks, args, agent) => owned(tasks, args.meshTaskId, agent).status(args.meshTaskId)),
+    tool("mesh_cancel_task", "Stop the remote agent. Keep history unless archive is explicitly set.",
+      task.extend({ archive: z.boolean().default(false) }),
+      (tasks, args, agent) => owned(tasks, args.meshTaskId, agent).cancel(args.meshTaskId, args.archive)),
   ];
   const removers = [
+    server.addHook("agent.close.after", async ({ agent }, { paseo }) => {
+      runtime.host.capture(paseo);
+      await runtime.tasks?.settle(agent.id, "failed", "Remote agent closed unexpectedly.");
+    }),
+    server.addHook("agent.archive.after", async ({ agent }, { paseo }) => {
+      runtime.host.capture(paseo);
+      await runtime.tasks?.settle(agent.id, "canceled", "Remote agent archived.");
+    }),
     server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
       runtime.host.capture(paseo);
       const coordinator = runtime.tasks;
