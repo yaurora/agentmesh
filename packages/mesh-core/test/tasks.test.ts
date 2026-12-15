@@ -88,6 +88,7 @@ test("completion wakes only the caller once despite retries, duplicates and forg
   b.node.faults.clear();
   await t.waitFor(() => assert.deepEqual(a.host.wakeups, [["caller", "done"]]), { timeout: 3000 });
   await a.tasks.receive("b", "mesh_deliver_callback", update);
+  await a.tasks.receive("b", "mesh_deliver_callback", { ...update, seq: 0, state: "working" });
   assert.equal(a.host.wakeups.length, 1);
   assert.equal((await MeshTaskStore.open(a.node.dataDir)).get(meshTaskId)?.state, "completed");
 });
@@ -123,9 +124,19 @@ test("follow-up, activity, cancellation and restart reconciliation remain scoped
 
 test("caller wakes once by polling when completion was missed", async t => {
   const { a, b } = await taskPair(t);
-  await a.tasks.spawn("caller", spawn);
+  const { meshTaskId } = await a.tasks.spawn("caller", spawn);
   b.node.faults.set("/mesh/a/mcp/paseo", { status: 503 });
+  // Simulate sleep spanning several poll intervals, without waiting on wall time.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  t.mock.timers.tick(180_000);
   await b.tasks.settle("agent-1", "completed", "missed");
+  for (const status of [401, 403]) {
+    a.node.faults.set("/mesh/b/mcp/paseo", { status });
+    await a.tasks.reconcile();
+    assert.equal(a.host.wakeups.length, 0);
+    assert.equal(a.store.get(meshTaskId)?.state, "working");
+  }
+  a.node.faults.clear();
   await a.tasks.reconcile();
   await a.tasks.reconcile();
   assert.deepEqual(a.host.wakeups, [["caller", "missed"]]);

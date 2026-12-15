@@ -4,7 +4,7 @@ import { request as http, type IncomingMessage } from "node:http";
 import { request as https } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
 import { httpError, MeshError } from "../client/errors.js";
-import { connect, type MeshConnection } from "../client/transport.js";
+import { connect, request as probe, type MeshConnection } from "../client/transport.js";
 import { object } from "../mcp/inspection.js";
 
 export interface A2ARequest {
@@ -30,7 +30,9 @@ function invalid(): never {
 }
 
 async function requestNode(access: TaskAccess, config: MeshConnection, path: string, signal: AbortSignal, body?: object, stream = false) {
-  const options = await access.authorize(await connect(config), path);
+  const connection = await connect(config);
+  await probe(connection, "/readyz", AbortSignal.any([signal, AbortSignal.timeout(5000)]));
+  const options = await access.authorize(connection, path);
   const request = options.socketPath ? http : https;
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
     request({

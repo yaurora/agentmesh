@@ -230,3 +230,22 @@ test("an input-required stream wakes the caller for a decision, then resumes and
   await t.waitFor(() => assert.equal(store.get(meshTaskId)?.state, "completed"));
   assert.deepEqual(host.wakeups[1], ["local-agent", "Edit skipped"]);
 });
+
+test("a ready snapshot cannot mask a node readiness drop during A2A polling", async t => {
+  let calls = 0;
+  const node = await external(t, async (req, res) => {
+    calls++;
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { id } = JSON.parse(body);
+    const task = { id: "job", status: { state: "TASK_STATE_WORKING" } };
+    res.end(JSON.stringify({ jsonrpc: "2.0", id, result: { task } }));
+  });
+  const updates = node.client.delegateA2A(input, new AbortController().signal);
+  assert.equal((await updates.next()).value?.state, "working");
+  node.faults.set("/readyz", { status: 503 });
+  await assert.rejects(updates.next(), { code: "UNREADY" });
+  assert.equal(calls, 1);
+  assert.deepEqual([...new Set(node.scoped)], ["a2a://coding"]);
+  assert.equal(node.grants.size, 0);
+});
