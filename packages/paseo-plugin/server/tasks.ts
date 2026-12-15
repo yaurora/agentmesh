@@ -63,7 +63,10 @@ export function registerTasks(server: PluginServerContext, runtime: ReturnType<t
   server.handle(respondPermissionRpc, async (input, { paseo }) => {
     runtime.host.capture(paseo);
     try {
-      await tasks().respondPermission(input);
+      if (tasks().store.get(input.meshTaskId)?.protocol === "a2a") {
+        if (!runtime.a2a) throw new MeshError("UNREADY", "Check A2A bridge readiness.");
+        await runtime.a2a.respondPermission(input);
+      } else await tasks().respondPermission(input);
       return { ok: true as const };
     } catch (error) {
       if (error instanceof MeshError) return { ok: false as const, code: error.code, message: error.message };

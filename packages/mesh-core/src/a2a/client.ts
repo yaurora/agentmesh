@@ -15,12 +15,14 @@ export interface A2ARequest {
   taskId?: string;
   permissionId?: string;
   decision?: "allow" | "deny";
+  reason?: string;
 }
 
 export interface A2AUpdate {
   remoteTaskId: string;
   state: "submitted" | "working" | "input_required" | "completed" | "failed" | "canceled";
   lastSummary?: string;
+  pendingPermission?: unknown;
 }
 
 function invalid(): never {
@@ -90,15 +92,17 @@ function update(task: unknown): A2AUpdate {
     TASK_STATE_FAILED: "failed", TASK_STATE_REJECTED: "failed", TASK_STATE_COMPLETED: "completed", TASK_STATE_CANCELED: "canceled",
   } as const;
   if (typeof state !== "string" || !Object.hasOwn(states, state)) invalid();
+  const metadata = object(task.status.message) ? task.status.message.metadata : undefined;
   const text = parts(task.status.message) || (Array.isArray(task.artifacts) ? task.artifacts.map(parts).join("\n") : "");
   return {
     remoteTaskId: task.id, state: states[state as keyof typeof states],
+    ...(state === "TASK_STATE_INPUT_REQUIRED" && object(metadata) ? { pendingPermission: metadata.permission } : {}),
     ...(text ? { lastSummary: text.slice(0, 8192) } : {}),
   };
 }
 
 function message(args: A2ARequest) {
-  const metadata = { projectId: args.projectId, permissionId: args.permissionId, decision: args.decision };
+  const metadata = { projectId: args.projectId, permissionId: args.permissionId, decision: args.decision, reason: args.reason };
   return {
     message: { messageId: randomUUID(), role: "ROLE_USER", taskId: args.taskId,
       parts: [{ text: args.prompt ?? args.decision }], metadata },
