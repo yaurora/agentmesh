@@ -1,3 +1,4 @@
+import { respondPermissionRpc } from "../shared/tasks";
 import { MeshError, type TaskCoordinator } from "@agentmesh/core";
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
@@ -53,7 +54,28 @@ export function registerTasks(server: PluginServerContext, runtime: ReturnType<t
       task.extend({ archive: z.boolean().default(false) }),
       (tasks, args, agent) => owned(tasks, args.meshTaskId, agent).cancel(args.meshTaskId, args.archive)),
   ];
+  server.handle(respondPermissionRpc, async (input, { paseo }) => {
+    runtime.host.capture(paseo);
+    try {
+      await tasks().respondPermission(input);
+      return { ok: true as const };
+    } catch (error) {
+      if (error instanceof MeshError) return { ok: false as const, code: error.code, message: error.message };
+      return { ok: false as const, code: "UNAVAILABLE", message: "Check peer access and pending permission." };
+    }
+  });
+
   const removers = [
+    server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
+      runtime.host.capture(paseo);
+      await runtime.tasks?.permission(agent.id, {
+        permissionId: request.id, kind: request.kind, toolName: request.name, title: request.title, description: request.description,
+      });
+    }),
+    server.addHook("agent.permission.after", async ({ agent, requestId }, { paseo }) => {
+      runtime.host.capture(paseo);
+      await runtime.tasks?.resolved(agent.id, requestId);
+    }),
     server.addHook("agent.close.after", async ({ agent }, { paseo }) => {
       runtime.host.capture(paseo);
       await runtime.tasks?.settle(agent.id, "failed", "Remote agent closed unexpectedly.");
