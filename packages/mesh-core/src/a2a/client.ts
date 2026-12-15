@@ -118,18 +118,26 @@ export async function* exchange(config: MeshConnection, args: A2ARequest, signal
   try {
     const card = await json(await send(root + "/.well-known/agent-card.json"));
     if (!Array.isArray(card.supportedInterfaces)) invalid();
-    const iface = card.supportedInterfaces.find(item => object(item) && item.protocolBinding === "JSONRPC" && item.protocolVersion === "1.0");
+    const iface = card.supportedInterfaces.find(item => object(item) && (item.protocolBinding === "JSONRPC" || item.protocolBinding === "HTTP+JSON") && item.protocolVersion === "1.0");
     if (!object(iface) || typeof iface.url !== "string") invalid();
     // Never connect to a card's authority. The local node rewrites each interface under this service.
     const url = new URL(iface.url);
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
         (url.pathname !== root && !url.pathname.startsWith(root + "/")) || /%(?:2f|5c)/i.test(url.pathname)) invalid();
+    const rest = iface.protocolBinding === "HTTP+JSON";
     const path = url.pathname + url.search;
+    const endpoint = (suffix: string) => url.pathname.replace(/\/$/, "") + suffix + url.search;
     function unwrap(envelope: unknown, id: string) {
+      if (rest && object(envelope)) return envelope;
       if (!object(envelope) || envelope.jsonrpc !== "2.0" || envelope.id !== id || !object(envelope.result)) invalid();
       return envelope.result;
     }
-    async function rpc(method: string, params: object) {
+    async function rpc(method: string, params: Record<string, unknown>) {
+      if (rest && method === "SendMessage") return json(await send(endpoint("/message:send"), params));
+      if (rest && method === "GetTask" && typeof params.id === "string") {
+        if (params.id === "." || params.id === "..") invalid();
+        return json(await send(endpoint("/tasks/" + encodeURIComponent(params.id))));
+      }
       const id = randomUUID();
       return unwrap(await json(await send(path, { jsonrpc: "2.0", id, method, params })), id);
     }
@@ -137,7 +145,9 @@ export async function* exchange(config: MeshConnection, args: A2ARequest, signal
     const submit = args.prompt || args.decision;
     if (submit && object(card.capabilities) && card.capabilities.streaming === true) {
       const id = randomUUID();
-      const response = await send(path, { jsonrpc: "2.0", id, method: "SendStreamingMessage", params: message(args) }, true);
+      const response = rest
+        ? await send(endpoint("/message:stream"), message(args), true)
+        : await send(path, { jsonrpc: "2.0", id, method: "SendStreamingMessage", params: message(args) }, true);
       const artifacts: unknown[] = [];
       let received = false;
       try {

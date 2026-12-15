@@ -35,13 +35,13 @@ test("the bearer-protected 1.0 Agent Card advertises only allowed project IDs an
   assert.ok(!JSON.stringify(card).includes(token));
 });
 
-async function external(t: TestContext, invoke: RequestListener, streaming = false) {
+async function external(t: TestContext, invoke: RequestListener, streaming = false, protocolBinding = "JSONRPC") {
   const node = await startNode(t, "tcp");
   const server = createServer((req, res) => {
     if (req.url === "/a2a/.well-known/agent-card.json") {
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({
-        supportedInterfaces: [{ url: "http://127.0.0.1/a2a/rpc", protocolBinding: "JSONRPC", protocolVersion: "1.0" }],
+        supportedInterfaces: [{ url: "http://127.0.0.1/a2a/rpc", protocolBinding, protocolVersion: "1.0" }],
         capabilities: { streaming },
       }));
     } else invoke(req, res);
@@ -184,4 +184,26 @@ test("completed tasks include bounded worktree diff stats and patch without cred
   assert.match(diff.patch, /answer = 42/);
   assert.ok(Buffer.byteLength(diff.patch) <= 32768);
   assert.doesNotMatch(JSON.stringify(result), /never-include|private|very-secret-token|\.env/);
+});
+
+test("an HTTP+JSON peer returns a task through the rewritten REST path", async t => {
+  const routes: string[] = [];
+  const node = await external(t, (req, res) => {
+    routes.push(req.method + " " + req.url);
+    const task = { id: "run-3", contextId: "ctx", status: { state: "TASK_STATE_WORKING" } };
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify(req.method === "POST" ? { task } : { ...task, status: { state: "TASK_STATE_COMPLETED" } }));
+  }, false, "HTTP+JSON");
+  const states = [];
+  for await (const row of node.client.delegateA2A(input, new AbortController().signal)) states.push(row.state);
+  assert.deepEqual(states, ["working", "completed"]);
+  assert.deepEqual(routes, ["POST /a2a/rpc/message:send", "GET /a2a/rpc/tasks/run-3"]);
+});
+
+test("canceling a task stops only its owned agent and preserves workspace history", async t => {
+  const peer = await backend(t);
+  const { result: { task } } = JSON.parse(await (await rpc(peer, "SendMessage", send())).text());
+  const { result } = JSON.parse(await (await rpc(peer, "CancelTask", { id: task.id })).text());
+  assert.equal(result.status.state, "TASK_STATE_CANCELED");
+  assert.deepEqual(peer.host.stopped, [["agent-1", false]]);
 });
