@@ -10,6 +10,7 @@ import { configRpc, doctorRpc, meshSettings, type MeshSettings } from "../shared
 function draftOf(values: MeshSettings, revision: string) {
   return {
     revision, values,
+    grants: (values.recovery ?? []).map(g => [g.peerId, g.projectId, g.repositoryId, g.mode].join(":")).join(", "),
     approved: values.pairing.approvedPeerIds.join(", "),
     roles: values.pairing.trustedRoles.join(", "),
     projects: values.allowedProjectIds.join(", "),
@@ -46,7 +47,11 @@ function Editor({ layout, theme }: PluginSurfaceProps) {
   const stale = revision !== settings.revision;
   const save = async () => {
     const parsed = meshSettings.schema.safeParse({
-      ...values, allowedProjectIds: list(current.projects),
+      ...values, recovery: list(current.grants).map(entry => {
+        const [peerId, projectId, repositoryId, mode, ...extra] = entry.split(":");
+        return { peerId, projectId, repositoryId, mode: extra.length ? "" : mode };
+      }),
+      allowedProjectIds: list(current.projects),
       pairing: { ...values.pairing, approvedPeerIds: list(current.approved), trustedRoles: list(current.roles) },
       toolPolicy: { ...values.toolPolicy, preapproved: list(current.tools).map(name => {
         const index = name.indexOf(":");
@@ -83,6 +88,13 @@ function Editor({ layout, theme }: PluginSurfaceProps) {
         {input("Paseo executable", "paseoPath", "Search PATH")}
         {input("Node config path", "nodeConfigPath", "Absolute path to --config file")}
         <SettingsRow label="Credentials" hint="Keep bridge.token private. For TCP, install mesh-ca.pem, mesh-client.pem, mesh-client-key.pem and api-token in the node data directory. Replace files to rotate credentials. Restrict secrets to the owner." />
+      </SettingsCard>
+    </SettingsSection>
+    <SettingsSection title="Checkpoint recovery" key={"recovery-" + revision}>
+      <SettingsCard>
+        <SettingsInput label="Approved recovery mappings" initialValue={current.grants}
+          hint="Off when empty. Comma-separated peer:project:repository:local or peer:project:repository:portable on both hosts. Portable permits source transfer to the peer."
+          onChangeText={grants => edit({ ...current, grants })} />
       </SettingsCard>
     </SettingsSection>
     <SettingsSection title="Native pairing" key={"pairing-" + revision}>

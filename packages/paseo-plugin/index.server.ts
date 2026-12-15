@@ -1,3 +1,8 @@
+import { placementTool } from "./server/placement";
+import { registerRecovery } from "./server/recovery";
+import { registerQuality } from "./server/quality";
+import { registerRelease } from "./server/release";
+import { registerKnowledge } from "./server/knowledge";
 import { registerEvents } from "./server/events";
 import { MeshError } from "@agentmesh/core";
 import { registerPairing } from "./server/pairing";
@@ -10,6 +15,10 @@ import { peersRpc, statusRpc } from "./shared/discovery";
 
 export default function contribute(server: PluginServerContext) {
   const runtime = registerBridge(server);
+  const quality = registerQuality(server, runtime);
+  registerRelease(server, runtime, quality);
+  registerKnowledge(server, runtime, quality);
+  registerRecovery(server, runtime);
   registerSetup(server, runtime);
   const stopEvents = registerEvents(server, runtime);
   registerPairing(server, runtime);
@@ -49,6 +58,7 @@ export default function contribute(server: PluginServerContext) {
     },
   });
   const tasks = registerTasks(server, runtime);
+  const placement = placementTool(runtime);
   const remove = server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     runtime.host.capture(paseo);
     runtime.gateway.warm(paseo);
@@ -56,7 +66,7 @@ export default function contribute(server: PluginServerContext) {
     const opened = await runtime.gateway.launch(request, runtime.values);
     const { capabilities } = request;
     if (request.purpose === "history" || !capabilities.tools) return opened === request ? undefined : opened;
-    const additions = [tool, ...tasks.tools].filter(candidate =>
+    const additions = [tool, placement, ...tasks.tools].filter(candidate =>
       !capabilities.disabledTools.includes(candidate.name) && !request.tools.some(existing => existing.name === candidate.name));
     if (!additions.length) return opened === request ? undefined : opened;
     const launch = { ...opened, tools: [...request.tools, ...additions] };

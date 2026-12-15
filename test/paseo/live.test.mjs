@@ -31,7 +31,7 @@ function install(t) {
       useSettings: () => ({ status: "ready", values: {} }),
       useSubscription(contract, input, onEvent) {
         assert.equal(contract.name, "mesh.events");
-        push = tasks => onEvent(contract.event.parse({ tasks }));
+        push = (tasks, runs, version) => onEvent(contract.event.parse({ tasks, runs, ...version }));
         return { status: "live" };
       },
       useRpc: contract => async input => {
@@ -57,7 +57,7 @@ function install(t) {
   });
   return {
     calls, notify, wrap() { wrapped = true; },
-    send: tasks => act(async () => push(tasks)),
+    send: (tasks, runs, version) => act(async () => push(tasks, runs, version)),
     async show(id, compact = false, extra = {}) {
       const Component = typeof id === "string" ? parts.get(id) : id;
       assert.ok(Component, String(id));
@@ -129,5 +129,44 @@ test("task cards send linked activity and cancel actions only when available", a
     await ui.send([{ ...row, ...update }]);
     assert.ok(!action("Cancel"));
     if (update.state !== "completed") assert.ok(!action("Activity"));
+  }
+});
+
+test("old or repeated updates cannot repopulate cleared tasks, and a fresh stream starts with a full snapshot", async t => {
+  const ui = install(t);
+  const view = await ui.show("mesh-tasks");
+  const streamId = "cafef00d-2222-4222-8222-111111111111";
+  await ui.send([], [], { streamId, revision: 4 });
+  for (const revision of [3, 4]) {
+    await ui.send([task], [], { streamId, revision });
+    assert.doesNotMatch(text(view), /Check changes/);
+  }
+  await ui.send([task], [], { streamId: "cafef00d-2222-4222-8222-111111111112", revision: 1 });
+  assert.match(text(view), /Check changes/);
+});
+
+test("team, machine and dependency views retain selection, progress and workspace isolation", async t => {
+  const ui = install(t);
+  const worker = { id: "dev", role: "Developer", peerId: "builder", provider: "codex" };
+  const job = { id: "api", title: "Build API", projectId: "repo", memberId: "dev", state: "working", requires: [],
+    waiting: [], attempts: [], confirmedProvider: "codex", agentId: "worker1",
+    progress: { phase: "Type checking", milestones: [{ id: "ts", done: true }] } };
+  const run = { id: "r", lead: "agent1", owner: "mac", title: "Release", workspaceId: "workspace1",
+    revision: 1, total: 2, completed: 0, members: [worker, { id: "qa", role: "QA", peerId: "linux" }],
+    tasks: [job, { ...job, id: "verify", memberId: "qa", state: "blocked", waiting: ["api"], requires: ["api"], title: "Run QA" }] };
+  for (const compact of [true, false]) {
+    const view = await ui.show("mesh-tasks", compact);
+    await ui.send([], [run, { ...run, id: "s", title: "Other run", workspaceId: "other" }]);
+    assert.match(text(view), /Release/);
+    assert.doesNotMatch(text(view), /Other run/);
+    const choose = name => act(async () => view.root.findAllByType("Pressable").find(p => p.props.accessibilityLabel === name).props.onPress());
+    await choose("Build API");
+    await choose("Machines");
+    assert.match(text(view), /Type checking/);
+    assert.match(text(view), /Confirmed · codex/);
+    await choose("Dependencies");
+    assert.match(text(view), /Waiting for Build API/);
+    assert.match(text(view), /0 of 2/);
+    await choose("Team");
   }
 });

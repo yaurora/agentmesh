@@ -31,6 +31,9 @@ export const meshSettings = defineSettings({
     }).default({ preapproved: [], unmatched: "ask" }),
     bridgePort: port.default(6780),
     paseoPort: port.nullable().default(null),
+    recovery: z.array(z.strictObject({
+      peerId: tool, projectId: tool, repositoryId: tool, mode: z.enum(["local", "portable"]),
+    })).max(64).default([]),
     allowedProjectIds: z.array(z.string().regex(/^[A-Za-z0-9_-]+$/)).default([]),
   }).refine(v => v.mcpServiceName !== v.a2aServiceName, "MCP and A2A names must differ."),
 });

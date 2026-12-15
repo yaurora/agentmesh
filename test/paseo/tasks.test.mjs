@@ -201,3 +201,50 @@ test("all four notification outcomes preserve task access and Git refresh never 
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /notification limit/);
 });
+
+test("a team plan is durable and visible before dispatch, with explicit dependencies and no extra work", async t => {
+  const { a, execute, created } = await pair(t);
+  const snapshots = [];
+  const stop = await a.server.subscribe("mesh.events", snapshot => snapshots.push(snapshot));
+  t.after(stop);
+  const before = created.length;
+  const plan = { title: "Release", members: [
+    { id: "dev", role: "Implementation", peerId: "b", provider: "codex" },
+    { id: "qa", role: "QA", peerId: "b", provider: "pi" },
+  ], tasks: [
+    { id: "build", memberId: "dev", title: "Build", projectId: "repo" },
+    { id: "test", memberId: "qa", title: "Verify", projectId: "repo", requires: ["build"] },
+  ] };
+  const result = await execute("mesh_plan_run", plan);
+  assert.equal(result.isError, false, result.text);
+  await t.waitFor(() => assert.equal(snapshots.at(-1).runs?.length, 1));
+  const [run] = snapshots.at(-1).runs;
+  assert.equal(run.id, result.structuredContent.id);
+  assert.equal(run.lead, "local-agent");
+  assert.equal(run.tasks[0].state, "ready");
+  assert.deepEqual(run.tasks[1].waiting, ["build"]);
+  assert.equal(run.completed, 0);
+  assert.equal(run.total, 2);
+  assert.equal(created.length, before);
+  const cyclic = structuredClone(plan);
+  cyclic.tasks[0].requires = ["test"];
+  assert.equal((await execute("mesh_plan_run", cyclic)).isError, true);
+  assert.equal(snapshots.at(-1).runs.length, 1);
+});
+
+test("the operator reviews the exact scheduled run before releasing work", async t => {
+  const {a,execute,created} = await pair(t);
+  const snapshots = [], count = created.length;
+  t.after(await a.server.subscribe("mesh.events", row => snapshots.push(row)));
+  const proposal = await execute("mesh_plan_run", { title: "Ship API",
+    schedule: { source: "Spec", digest: "a".repeat(64), maxParallel: 1,
+      requirements: [{ id: "auth", text: "Login", criteria: ["invalid credentials rejected"] }] },
+    members: [{ id: "dev", role: "Developer", peerId: "b", provider: "codex" }],
+    tasks: [{ id: "login", projectId: "repo", title: "Implement login", memberId: "dev",
+      baseCommit: "a".repeat(40), criteria: ["invalid credentials rejected"] }] });
+  const request = { runId: proposal.structuredContent.id, revision: 1, action: "approve" };
+  assert.equal((await a.server.rpc("mesh.plan-action", request)).ok, true);
+  await t.waitFor(() => assert.equal(snapshots.at(-1).runs[0]?.approval, "approved"));
+  assert.equal((await a.server.rpc("mesh.plan-action", request)).ok, false);
+  assert.equal(created.length, count);
+});

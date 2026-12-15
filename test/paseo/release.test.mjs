@@ -31,3 +31,82 @@ test("standalone release packs all runtime entries without a workspace or lifecy
   assert.doesNotMatch(read("OVERVIEW.md"), /paseo plugin add|npm i|—|!\[/i);
   assert.doesNotMatch(read("server/agentmesh.js"), /from ["']@agentmesh\/core/);
 });
+
+import { serverHost } from "./host.mjs";
+import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
+
+test("the delivery preview requires an authorized current run and never derives acceptance from a team plan", async t => {
+  const node = await startNode(t, "tcp", "owner");
+  const settings = { nodeTransport: "tcp", nodePort: node.server.address().port, allowedProjectIds: ["app"] };
+  const host = await serverHost(t, node.dataDir, { settings });
+  await t.waitFor(async () => assert.equal((await host.rpc("mesh.status")).ready, true));
+  const { tools } = await host.open();
+  const result = await host.execute(tools.find(tool => tool.name === "mesh_plan_run"), {
+    title: "Sign in", members: [{ id: "api", role: "Developer", peerId: "worker" }],
+    tasks: [{ id: "add", title: "Implement", memberId: "api", projectId: "app" }],
+  });
+  assert.equal(result.isError, false, result.text);
+  const { id: runId, revision } = result.structuredContent;
+  const request = { runId, revision };
+  const before = node.requests.length;
+  assert.deepEqual(await host.rpc("mesh.release-preview", request), { status: "unverified", drafts: [] });
+  assert.equal(node.requests.length, before);
+  await assert.rejects(host.rpc("mesh.release-preview", { runId, revision: revision + 1 }));
+  await assert.rejects(host.rpc("mesh.release-preview", { ...request, action: "publish" }));
+  await host.update({ ...settings, allowedProjectIds: [] });
+  await t.waitFor(async () => assert.equal((await host.rpc("mesh.status")).ready, true));
+  await assert.rejects(host.rpc("mesh.release-preview", request));
+});
+
+test("wide and compact delivery views show revision evidence and never offer a publication action", async t => {
+  const { entry } = await import("./host.mjs");
+  const { act, createElement: h } = await import("react");
+  const { create } = await import("react-test-renderer");
+  const query = await import("@tanstack/react-query");
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  query.notifyManager.setScheduler(queueMicrotask);
+  const client = new query.QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const run = { id: "e9512b0a-bbdd-47e8-b4f8-82135f1477c1", revision: 1, owner: "peer", lead: "lead",
+    title: "Release", total: 1, completed: 1, workspaceId: "ws", members: [], tasks: [] };
+  const props = { host: { id: "host" }, workspaceId: "ws", theme: { colors: { foreground: "#111",
+    foregroundMuted: "#333", accent: "#00a", statusWarning: "#770", surface2: "#eee" } } };
+  let send, panel, view;
+  const contribute = entry("index.client.tsx", {
+    "@tanstack/react-query": query,
+    "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
+    "@getpaseo/plugin/client/ui": { ScrollView: "ScrollView" },
+    "@getpaseo/plugin/client": {
+      useWorkspace: (_, select) => select({ id: "ws" }),
+      useSubscription: (_, __, dispatch) => { send = dispatch; return { status: "live" }; },
+      useRpc: contract => async input => {
+        assert.equal(contract.name, "mesh.release-preview");
+        assert.deepEqual(input, { runId: run.id, revision: run.revision });
+        const base = "a".repeat(40), head = "b".repeat(40);
+        return contract.output.parse({ status: "verified", drafts: [{ title: "Integrate", branch: "mesh/feature",
+          candidateDigest: "c".repeat(64), projectId: "repo", body: "Verified login on mobile", base, head, ready: true }] });
+      },
+    },
+  });
+  const empty = () => () => {};
+  const cleanup = contribute({ addScreen: empty, addSidebarHeaderItem: empty, addComposerPillItem: empty,
+    addComposerItem: empty, addWorkspacePanel(item) { panel = item.Component; return empty(); },
+    onNotificationOpen: empty, addSettingsScreen: empty });
+  t.after(async () => { await act(async () => view?.unmount()); client.clear(); cleanup(); });
+  for (const compact of [true, false]) {
+    await act(async () => { view = create(h(query.QueryClientProvider, { client },
+      h(panel, { ...props, layout: { compact } }))); });
+    await act(async () => send({ tasks: [], runs: [run] }));
+    const buttons = () => view.root.findAllByType("Pressable");
+    await act(async () => buttons().find(n => n.props.accessibilityLabel === "Delivery").props.onPress());
+    const text = () => view.root.findAllByType("Text").map(n => n.children.join("")).join(" ");
+    await t.waitFor(async () => {
+      await act(async () => { await new Promise(resolve => setImmediate(resolve)); });
+      assert.match(text(), /Verified login on mobile/);
+    });
+    assert.match(text(), /broker/i);
+    assert.ok(!buttons().some(n => /publish|deploy|merge/i.test(n.props.accessibilityLabel)));
+    await act(async () => send({ tasks: [], runs: [] }));
+    assert.doesNotMatch(text(), /Verified login/);
+    await act(async () => view.unmount());
+  }
+});

@@ -60,19 +60,22 @@ export function registerBridge(server: PluginServerContext) {
       host.policy = state.values;
       if (!store) {
         store = await MeshTaskStore.open(dataDir);
+        store.runs.subscribe(() => { for (const listener of listeners) listener(); });
         store.subscribe((row, previousSeq) => {
           // Git-only refreshes update subscribers without issuing another task notification.
           for (const listener of listeners) listener(row.lastSeq === previousSeq ? undefined : row);
         });
       }
       if (current !== generation) return;
-      const coordinator = new TaskCoordinator({ client, host, store, allowedProjectIds, serviceName: state.values.mcpServiceName });
+      const coordinator = new TaskCoordinator({ client, host, store, allowedProjectIds, recovery: state.values.recovery, serviceName: state.values.mcpServiceName });
       const next = await startInspectionBridge({
         client, host, tasks: coordinator, dataDir, port: bridgePort, allowedProjectIds, pairing: state.values.pairing,
       });
       if (current !== generation) return next.close();
       bridge = next;
-      client.start();
+      client.start(() => {
+        if (current === generation) for (const listener of listeners) listener();
+      });
       tasks = coordinator;
       const outbound = new A2AClient(client, tasks);
       a2a = outbound;

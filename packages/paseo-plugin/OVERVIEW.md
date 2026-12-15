@@ -6,6 +6,10 @@ The plugin talks to the local mesh node. The node routes requests to a peer, whe
 
 The Mesh screen lists egress destinations for discovery only. Seeing a hostname grants no access. When the gateway reports them, the screen shows organization restrictions and counts of visible providers and mesh models. These describe the host and cannot confirm which model handled an agent's request.
 
+Team runs show roles, machines, dependencies and reported progress. Review scheduled plans before releasing ready tasks. Manual evidence and project lessons stay local. Release previews publish nothing.
+
+Checkpoint recovery is off by default. A portable mapping allows source files to leave the worker. Configure matching grants only for trusted peers and repositories. Confirm a replacement only after checking that the original worker stopped and reconciling any external actions.
+
 ## Setup
 
 Use Paseo 0.21.3 or later and an enrolled agentmesh-node on each machine. Task delegation requires the peer binding extension on the issuing and serving nodes. The repository includes the node patch and build instructions. An incompatible token exchange stops delegation. Choose the projects to share in Mesh settings. The default list is empty. Check the generated service definitions against the node configuration and run Doctor. Keep the bridge token file private.

@@ -38,14 +38,14 @@ Modern coding-agent IDEs such as **Paseo** and **Orca** excel at managing parall
 
 ### Post-release priorities
 
-These goals follow [release sign-off #17](https://github.com/yaurora/agentmesh/issues/17). The [live agent team graph](../specs/live-agent-team-graph.md) ([#18](https://github.com/yaurora/agentmesh/issues/18)) establishes shared task and attempt identities for [interrupted task recovery](../specs/interrupted-task-recovery.md) ([#19](https://github.com/yaurora/agentmesh/issues/19)). Both are planned for after the current release.
+These goals follow [release sign-off #17](https://github.com/yaurora/agentmesh/issues/17). The [live agent team graph](../specs/live-agent-team-graph.md) ([#18](https://github.com/yaurora/agentmesh/issues/18)) establishes shared task and attempt identities for [interrupted task recovery](../specs/interrupted-task-recovery.md) ([#19](https://github.com/yaurora/agentmesh/issues/19)). Local builds now expose team runs and operator-confirmed MCP recovery. Live verification across machines and full acceptance of these specifications remain open.
 
 - **Recover interrupted work.** Continue a stopped task from its last verified checkpoint on the original machine or an authorized replacement. Show which work was saved and which steps still need verification. A disconnected worker may still be running. Prevent duplicate execution and preserve the original task history across recovery attempts.
 - **Live agent team graph.** Show every participating machine and agent the viewer is authorized to see, including each agent's role, actual provider, delegated tasks and current progress. Show who delegated each task, where work is waiting and when progress was last confirmed. Keep interrupted tasks visible during recovery, including changes of worker.
 
 ### Distributed software delivery
 
-After the team graph and recovery, a lead should be able to take an objective from planning through independent verification, human-approved release and learning. These are post-release requirements. They do not change the current release gate. See the [architecture and data flow](../architecture/design.md#43-distributed-software-delivery).
+After the team graph and recovery, a lead should be able to take an objective from planning through independent verification, human-approved release and learning. Local Paseo builds support approved dispatch, manual evidence, release previews and curated project lessons. Full independent verification, publication, deployment, incident and cost workflows still require host integrations. These post-release requirements leave the current release gate unchanged. See the [architecture and data flow](../architecture/design.md#43-distributed-software-delivery).
 
 - **[Plan and staff a change](../specs/sdlc-planning-and-staffing.md).** Review requirements, affected repositories, ownership, placement constraints and budget before parallel execution. Block conflicting writes and unsupported assignments. Changes to scope require renewed approval.
 - **[Verify acceptance](../specs/sdlc-quality-gates.md).** Trace every criterion to current evidence from authorized reviewers and test environments. Missing required evidence blocks delivery. Allow bounded repairs without weakening gates.
