@@ -1,0 +1,129 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { act, createElement as h } from "react";
+import { create } from "react-test-renderer";
+import * as query from "@tanstack/react-query";
+import { entry, serverHost } from "./host.mjs";
+import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+query.notifyManager.setScheduler(queueMicrotask);
+
+function clientHost(t, invoke) {
+  const contribute = entry("index.client.tsx", {
+    "@tanstack/react-query": query,
+    "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
+    "@getpaseo/plugin/client/ui": { SidebarRow: "SidebarRow", ScrollView: "ScrollView" },
+    "@getpaseo/plugin/client": {
+      useRpc: contract => async input => contract.output.parse(await invoke(contract.name, input)),
+    },
+  });
+  const screens = new Map();
+  const items = new Map();
+  const add = map => item => {
+    map.set(item.id, item);
+    return () => map.delete(item.id);
+  };
+  const dispose = contribute({ addScreen: add(screens), addSidebarHeaderItem: add(items) });
+  const client = new query.QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  let root;
+  t.after(async () => {
+    await act(async () => root?.unmount());
+    dispose();
+    client.clear();
+    assert.equal(screens.size + items.size, 0);
+  });
+  return {
+    screens, items,
+    async render(Component, props) {
+      const element = h(query.QueryClientProvider, { client }, h(Component, props));
+      await act(async () => {
+        if (root) root.update(element);
+        else root = create(element);
+      });
+      return root;
+    },
+  };
+}
+
+test("the Mesh sidebar row opens its registered screen and tracks selection", async t => {
+  const host = clientHost(t, assert.fail);
+  const item = host.items.get("mesh");
+  assert.equal(item.title, "Mesh");
+  let route;
+  const openScreen = input => { route = input; };
+  const view = await host.render(item.Component, { currentScreen: null, openScreen });
+  const row = view.root.findByType("SidebarRow");
+  assert.equal(row.props.active, false);
+  row.props.onPress();
+  assert.equal(host.screens.get(route.screenId).title, "Mesh");
+  await host.render(item.Component, { currentScreen: route, openScreen });
+  assert.equal(row.props.active, true);
+});
+
+const props = compact => ({
+  host: { id: "laptop", label: "Laptop" },
+  layout: { platform: compact ? "ios" : "web", compact },
+  theme: { colors: { surface0: "#111", surface1: "#222", surface2: "#333", border: "#444",
+    foreground: "#fff", foregroundMuted: "#bbb", accent: "#acd", statusSuccess: "#9d8",
+    statusWarning: "#ed8", statusDanger: "#f88" } },
+});
+
+const visible = view => view.root.findAllByType("Text").map(node => node.children.join("")).join(" ");
+async function expectText(t, view, pattern) {
+  await t.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setImmediate(resolve)); });
+    assert.match(visible(view), pattern);
+  }, { timeout: 1000 });
+}
+
+test("the screen reads verified services through the server entry and the local node", { skip: process.platform === "win32" }, async t => {
+  const node = await startNode(t, "unix");
+  const server = await serverHost(t, node.dataDir);
+  await t.waitFor(async () => assert.equal((await server.rpc("mesh.status")).ready, true));
+  const host = clientHost(t, server.rpc);
+  const view = await host.render(host.screens.get("mesh").Component, props(false));
+  await expectText(t, view, /mcp:\/\/memory/);
+  assert.match(visible(view), /team=ops/);
+  assert.match(visible(view), /inference:\/\/model/);
+});
+
+test("wide and compact Mesh screens show the local ID, verified labels and advertised services", async t => {
+  const host = clientHost(t, async (name, input) => {
+    assert.equal(name, "mesh.peers");
+    assert.deepEqual(input, {});
+    return { ready: true, localPeerId: "local-id", peers: [
+      { peerId: "builder", labels: { team: "dev" }, services: [{ type: "a2a", name: "coding" }] },
+    ] };
+  });
+  for (const compact of [false, true]) {
+    const view = await host.render(host.screens.get("mesh").Component, props(compact));
+    await expectText(t, view, /builder/);
+    assert.match(visible(view), /local-id/);
+    assert.match(visible(view), /team=dev/);
+    assert.match(visible(view), /a2a:\/\/coding/);
+    assert.ok(view.root.findByType("ScrollView"));
+    for (const node of view.root.findAllByType("Text")) {
+      assert.ok(node.props.style.color);
+      assert.equal(typeof node.props.style.fontSize, "number");
+    }
+  }
+});
+
+test("the screen distinguishes startup, failure and zero matches across host switches", async t => {
+  let data = { ready: false, peers: [], error: { code: "STARTING", message: "Mesh discovery is starting." } };
+  const host = clientHost(t, async () => data);
+  const screen = host.screens.get("mesh").Component;
+  const view = await host.render(screen, props(false));
+  await expectText(t, view, /starting/i);
+  data = { ready: false, peers: [], error: { code: "FORBIDDEN", status: 403, message: "Check mesh policy." } };
+  await host.render(screen, { ...props(true), host: { id: "two", label: "Second" } });
+  await expectText(t, view, /Check mesh policy/);
+  assert.match(visible(view), /FORBIDDEN/);
+  assert.match(visible(view), /403/);
+  assert.doesNotMatch(visible(view), /No peers/);
+  data = { ready: true, localPeerId: "three", peers: [] };
+  await host.render(screen, { ...props(true), host: { id: "three", label: "Third" } });
+  await expectText(t, view, /No peers/);
+  assert.doesNotMatch(visible(view), /Check mesh policy/);
+});

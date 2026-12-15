@@ -29,8 +29,8 @@ Modern coding-agent IDEs such as **Paseo** and **Orca** excel at managing parall
 | Zero-code Paseo `/mcp` + `agentmesh-node` smoke test | Not yet run | M0 |
 | `@agentmesh/core` discovery (#2) | Unix socket and loopback mTLS implemented and tested with Seam 1 on macOS. Live Windows node and ACL checks pending. | M1 |
 | `@agentmesh/core` A2A 1.0 + MCP bridge and task store | Not yet implemented | M1 |
-| `@agentmesh/paseo` (daemon hooks, agent tools, async wakeups) | Workspace placeholder only | M1 |
-| Paseo Mesh UI (Desktop, Web, Mobile) + `wrap` mode + Hybrid Host Pairing | Not yet implemented | M2 |
+| `@agentmesh/paseo` (#4) | Discovery hook, agent tool, status and peer RPCs, sidebar and minimal Mesh screen with Seam 2 coverage. Execution and wakeups pending. | M1 |
+| Live Mesh UI (Desktop, Web, Mobile) + `wrap` mode + Hybrid Host Pairing | Pending | M2 |
 | Task-scoped Biscuit attenuation, A2A SSE streaming, artifacts | Not yet implemented | M3 |
 | `@agentmesh/orca` (`trusted-worker` adapter) | Deferred to v2 | M4 |
 
