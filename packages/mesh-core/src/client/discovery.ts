@@ -92,6 +92,18 @@ export class AgentMeshClient {
     this.#config = { ...config };
   }
 
+  async verifiedRoles(caller: string): Promise<string[]> {
+    const options = await connect(this.#config);
+    const signal = AbortSignal.timeout(5000);
+    await request(options, "/readyz", signal);
+    const id = peerId(caller);
+    const evidence = record(await request(options, `/mesh/peer/${id}/evidence`, signal));
+    if (evidence.peer_id !== id) invalidResponse();
+    if (evidence.roles === undefined) return [];
+    if (!Array.isArray(evidence.roles) || !evidence.roles.every(role => typeof role === "string")) invalidResponse();
+    return evidence.roles;
+  }
+
   async callMcp(peer: string, service: string, name: string, args: Record<string, unknown>) {
     const status = this.status();
     if (!status.ready) throw status.error ?? new MeshError("UNREADY", "Wait for mesh discovery.");

@@ -1,4 +1,5 @@
 import { defineSettings, defineRpc } from "@getpaseo/plugin";
+import { pairingSettings } from "./pairing";
 import { z } from "zod";
 
 const port = z.int().min(1).max(65535);
@@ -11,6 +12,7 @@ export const meshSettings = defineSettings({
     nodeTransport: z.enum(["auto", "unix", "tcp"]).default("auto"),
     nodePort: port.default(8080),
     nodeDataDir: path,
+    pairing: pairingSettings,
     enableGatewayWrap: z.boolean().default(false),
     exposeRawMeshMcp: z.boolean().default(false),
     nodeConfigPath: path,

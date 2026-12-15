@@ -1,5 +1,6 @@
 import { registerEvents } from "./server/events";
 import { MeshError } from "@agentmesh/core";
+import { registerPairing } from "./server/pairing";
 import { registerSetup } from "./server/doctor";
 import { registerTasks } from "./server/tasks";
 import { registerBridge } from "./server/bridge";
@@ -11,6 +12,7 @@ export default function contribute(server: PluginServerContext) {
   const runtime = registerBridge(server);
   registerSetup(server, runtime);
   const stopEvents = registerEvents(server, runtime);
+  registerPairing(server, runtime);
   server.handle(statusRpc, async (_, { paseo }) => {
     runtime.host.capture(paseo);
     runtime.gateway.warm(paseo);
