@@ -92,6 +92,14 @@ export class PaseoRuntimeAdapter implements TaskHost {
     return { agentId: agent.id, workspaceId };
   }
 
+  async respondPermission(agentId: string, permissionId: string, decision: "allow" | "deny", reason?: string) {
+    const api = await this.#api();
+    await api.agents.ref(agentId).respondToPermission({
+      requestId: permissionId,
+      response: decision === "allow" ? { behavior: "allow" } : { behavior: "deny", message: reason },
+    });
+  }
+
   async sendPrompt(agentId: string, prompt: string, behavior: "queue" | "steer" | "interrupt") {
     const api = await this.#api();
     await api.agents.ref(agentId).send(prompt, { activeTurnBehavior: behavior });

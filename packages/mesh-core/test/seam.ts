@@ -14,6 +14,11 @@ export class MemoryHost implements HostRuntimeAdapter {
   readonly runtimeName = "memory";
   providers = ["model"];
 
+  decisions: (string | undefined)[][] = [];
+  async respondPermission(agentId: string, permissionId: string, decision: string, reason?: string) {
+    this.decisions.push([agentId, permissionId, decision, reason]);
+  }
+
   prompts: string[][] = [];
   stopped: [string, boolean][] = [];
   stopFails = false;

@@ -149,3 +149,22 @@ test("task credentials are scoped and revoked, and a failed mint or readiness pr
   await assert.rejects(a.tasks.spawn("caller", { ...spawn, idempotencyKey: "new" }), { code: "UNAUTHORIZED" });
   assert.equal(a.node.requests.filter(p => p === "/oauth/revoke").length, 3);
 });
+test("permission decisions require the original peer and pending permission ID exactly once", async t => {
+  const { a, b } = await taskPair(t);
+  const { meshTaskId } = await a.tasks.spawn("caller", spawn);
+  for (const kind of ["tool", "plan", "question", "mode", "other"] as const) {
+    const pending = { permissionId: kind, kind, toolName: "test", title: "Proceed?", description: "Inspect" };
+    await b.tasks.permission("agent-1", pending);
+    await t.waitFor(() => assert.deepEqual(a.store.get(meshTaskId)?.pendingPermission, pending));
+    const resolution = { meshTaskId, permissionId: kind, decision: "deny" as const, reason: "skip" };
+    await assert.rejects(b.tasks.receive("other", "mesh_respond_permission", resolution), { code: "FORBIDDEN" });
+    await assert.rejects(a.tasks.respondPermission({ ...resolution, permissionId: "wrong" }), { code: "FORBIDDEN" });
+    await a.tasks.respondPermission(resolution);
+    await b.tasks.resolved("agent-1", kind);
+    assert.equal(a.store.get(meshTaskId)?.state, "working");
+    assert.equal(b.store.get(meshTaskId)?.pendingPermission, undefined);
+    await assert.rejects(a.tasks.respondPermission(resolution), { code: "FORBIDDEN" });
+    assert.deepEqual(b.host.decisions.at(-1), ["agent-1", kind, "deny", "skip"]);
+  }
+  assert.equal(b.host.decisions.length, 5);
+});

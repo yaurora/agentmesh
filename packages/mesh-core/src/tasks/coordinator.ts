@@ -3,7 +3,7 @@ import type { HostRuntimeAdapter, HostWorkspace } from "../adapter/host-runtime.
 import type { AgentMeshClient } from "../client/discovery.js";
 import { invalidResponse, MeshError } from "../client/errors.js";
 import { object } from "../mcp/inspection.js";
-import { MeshTaskStore, states, type MeshTaskRecord, type GitStatus } from "./store.js";
+import { MeshTaskStore, states, type MeshTaskRecord, type GitStatus, type PendingPermission } from "./store.js";
 
 export interface Worktree {
   action: "branch-off" | "checkout";
@@ -25,6 +25,7 @@ export interface SpawnRequest {
 }
 
 export interface TaskHost extends HostRuntimeAdapter {
+  respondPermission(agentId: string, permissionId: string, decision: "allow" | "deny", reason?: string): Promise<void>;
   sendPrompt(agentId: string, prompt: string, behavior: "queue" | "steer" | "interrupt"): Promise<void>;
   getAgentStatus(agentId: string): Promise<{ state: "running" | "idle" | "closed" | "failed"; git?: GitStatus; summary?: string }>;
   getAgentActivity(agentId: string, limit: number): Promise<{ entries: unknown[] }>;
@@ -57,6 +58,17 @@ function identifier(value: unknown) {
   return id;
 }
 
+function permission(value: unknown): PendingPermission {
+  if (!object(value)) denied();
+  const { kind } = value;
+  if (kind !== "tool" && kind !== "plan" && kind !== "question" && kind !== "mode" && kind !== "other") denied();
+  return {
+    permissionId: text(value.permissionId), kind, toolName: text(value.toolName),
+    ...(typeof value.title === "string" ? { title: value.title.slice(0, 500) } : {}),
+    ...(typeof value.description === "string" ? { description: value.description.slice(0, 4000) } : {}),
+  };
+}
+
 function worktree(value: unknown): Worktree {
   if (!object(value) || !["branch-off", "checkout"].includes(String(value.action))) denied();
   const input: Worktree = { action: value.action === "checkout" ? "checkout" : "branch-off" };
@@ -85,7 +97,7 @@ function handle(row: MeshTaskRecord) {
 }
 
 export const taskTools = ["mesh_create_workspace", "mesh_spawn_agent", "mesh_deliver_callback",
-  "mesh_send_prompt", "mesh_get_task_status", "mesh_get_task_activity", "mesh_cancel_agent"];
+  "mesh_send_prompt", "mesh_get_task_status", "mesh_get_task_activity", "mesh_cancel_agent", "mesh_respond_permission"];
 
 export class TaskCoordinator {
   readonly store: MeshTaskStore;
@@ -232,6 +244,32 @@ export class TaskCoordinator {
     }
   }
 
+  async permission(agentId: string, request: PendingPermission) {
+    const task = this.inbound(agentId);
+    if (!task) return;
+    await this.#exclusive(task.meshTaskId, async () => {
+      const row = this.store.get(task.meshTaskId)!;
+      if (!["working", "input_required"].includes(row.state) || row.pendingPermission?.permissionId === request.permissionId) return;
+      row.pendingPermission = permission(request);
+      await this.#transition(row, "input_required", "Permission requested: " + (request.title || request.toolName));
+    });
+  }
+
+  async resolved(agentId: string, permissionId: string) {
+    const task = this.inbound(agentId);
+    if (!task) return;
+    await this.#exclusive(task.meshTaskId, async () => {
+      const row = this.store.get(task.meshTaskId)!;
+      if (row.pendingPermission?.permissionId === permissionId) await this.#transition(row, "working", "Permission resolved.");
+    });
+  }
+
+  async respondPermission(input: { meshTaskId: string; permissionId: string; decision: "allow" | "deny"; reason?: string }) {
+    const { meshTaskId, ...args } = input;
+    if (this.#outbound(meshTaskId).pendingPermission?.permissionId !== input.permissionId) denied();
+    return this.#sync(meshTaskId, "mesh_respond_permission", args);
+  }
+
   async callback(peerId: string, update: unknown) {
     if (!object(update)) denied();
     const id = identifier(update.meshTaskId);
@@ -243,6 +281,10 @@ export class TaskCoordinator {
       if (seq <= row.lastSeq) return;
       const state = states.find(value => value === update.state);
       if (!state) denied();
+      delete row.pendingPermission;
+      if (state === "input_required" && (row.protocol === "mcp" || update.pendingPermission)) {
+        row.pendingPermission = permission(update.pendingPermission);
+      }
       const summary = text(update.lastSummary ?? state, 16000);
       if (row.callerAgentId && ["completed", "failed", "canceled", "input_required"].includes(state)) {
         await this.config.host.deliverWakeup(row.callerAgentId, summary);
@@ -258,7 +300,7 @@ export class TaskCoordinator {
       if (this.#stopped || this.store.get(row.meshTaskId)?.lastSeq !== row.lastSeq) return;
       try {
         await this.config.client.callMcp(row.callerPeerId, row.callerServiceName!, "mesh_deliver_callback", {
-          meshTaskId: row.meshTaskId, state: row.state, seq: row.lastSeq, lastSummary: row.lastSummary,
+          meshTaskId: row.meshTaskId, state: row.state, seq: row.lastSeq, lastSummary: row.lastSummary, pendingPermission: row.pendingPermission,
         });
         return;
       } catch (error) {
@@ -268,6 +310,7 @@ export class TaskCoordinator {
   }
 
   async #transition(row: MeshTaskRecord, state: MeshTaskRecord["state"], lastSummary: string) {
+    if (state !== "input_required") delete row.pendingPermission;
     const next = { ...row, state, lastSeq: row.lastSeq + 1, lastSummary: lastSummary.slice(0, 16000) || state, updatedAt: new Date().toISOString() };
     await this.store.put(next);
     void this.#push(next);
@@ -307,7 +350,15 @@ export class TaskCoordinator {
         const { host } = this.config;
         if (name === "mesh_get_task_status") return this.#refresh(row);
         if (name === "mesh_get_task_activity") return host.getAgentActivity(row.localAgentId, 20);
+        if (name === "mesh_respond_permission") {
+          if (row.state !== "input_required" || !row.pendingPermission || row.pendingPermission.permissionId !== args.permissionId ||
+              (args.decision !== "allow" && args.decision !== "deny")) denied();
+          await host.respondPermission(row.localAgentId, row.pendingPermission.permissionId, args.decision,
+            args.reason === undefined ? undefined : text(args.reason, 4000));
+          return this.#transition(row, "working", "Permission resolved.");
+        }
         if (name === "mesh_send_prompt") {
+          if (row.pendingPermission) denied();
           const behavior = args.behavior;
           if (behavior !== "queue" && behavior !== "steer" && behavior !== "interrupt") denied();
           await host.sendPrompt(row.localAgentId, text(args.prompt, 48000), behavior);
