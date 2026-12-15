@@ -43,6 +43,12 @@ export function registerTasks(server: PluginServerContext, runtime: ReturnType<t
     return tasks;
   }
   const tools = [
+    tool("mesh_call_a2a", "Delegate to an advertised A2A 1.0 service. For coding peers supply an allowed project ID.",
+      z.strictObject({ peerId: id, serviceName: id, projectId: id.optional(), prompt: z.string().trim().min(1).max(48000) }),
+      async (_, input, agentId, workspace) => {
+        if (!runtime.a2a) throw new MeshError("UNREADY", "Check A2A bridge readiness.");
+        return runtime.a2a.call(input, agentId, workspace);
+      }),
     tool("mesh_spawn_task", "Delegate to a remote workspace or create an isolated worktree.", spawnInput,
       (tasks, args, agentId, workspace) => tasks.spawn(agentId, args, workspace)),
     tool("mesh_send_task", "Send a follow-up to your delegated task.",
