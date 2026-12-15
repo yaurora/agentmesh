@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+*.tsbuildinfo
+
+# Local runtime & secrets
+.env
+.env.*
+!.env.example
+*.token
+*.key
+*.pem
+agentmesh-node.local.yaml
+.agentmesh/
+
+# OS & editors
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Logs & coverage
+*.log
+coverage/

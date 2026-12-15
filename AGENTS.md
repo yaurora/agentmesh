@@ -1,0 +1,46 @@
+# AGENTS.md — `agentmesh`
+
+Zero-trust multi-machine agent orchestration plugin for Paseo (with a reusable mesh core for future Orca/CLI adapters), built on `google/agentmesh` with bidirectional A2A 1.0 + MCP and hybrid native Paseo host pairing.
+
+**Current state:** Ticket #2 implements Unix socket and authenticated loopback mTLS discovery with Seam 1. Live Windows verification is outstanding. Keep #4's Paseo contract platform-independent. Update this map when adding packages or canonical docs.
+
+## Repository map
+
+- `README.md` — Project overview and documentation index.
+- `docs/product/prd.md` — Canonical product requirements, acceptance criteria, non-goals, and milestones.
+- `docs/architecture/design.md` — System architecture, wire contracts, Paseo/Orca boundaries, security & failure modes.
+- `docs/adr/` — Architecture Decision Records (`0001`–`0004`). [ADR-0004](docs/adr/0004-cross-platform-discovery.md) governs cross-platform discovery and the #2, #4 and #6 boundaries.
+- `docs/agents/` — Engineering skill configuration (GitHub issue tracker, triage labels, domain doc rules).
+
+## Workspace layout
+
+- `packages/mesh-core/src/` — `@agentmesh/core` public exports in `index.ts`, discovery and transport in `client/`, host capability contract in `adapter/`. Protocol bridges and tasks are planned.
+- `packages/mesh-core/test/` — Seam 1 in-process node and in-memory host (`seam.ts`) plus discovery contract tests.
+- `packages/paseo-plugin/` — Private `@agentmesh/paseo` workspace with reserved `client/`, `server/`, `shared/`. Add the plugin manifest and two entry points in #4.
+- `scripts/check-core-imports.mjs` — Build and typecheck enforce local core and Node built-in imports. Only tests can import `node-forge` for temporary TLS certificates.
+- `packages/orca-plugin/` — *(planned v2+)* Orca `trusted-worker` + panel adapter over `mesh-core`.
+
+From the root run `npm ci --ignore-scripts`, `npm run typecheck`, then `npm test` (includes build). No running daemon is required.
+
+## Engineering rules
+
+- **Harnesses:** Configured for Antigravity and Codex (both read `AGENTS.md` natively).
+- **Spec & doc sync:** When requirements, protocol contracts, or architectural boundaries change, update `docs/product/prd.md`, `docs/architecture/design.md`, and relevant `docs/adr/` entries in the same change.
+- **No silent fallbacks:** Auth, policy, peer-identity, and `agentmesh-node` connectivity failures must fail closed and surface actionable diagnostics. Never broadcast unauthenticated Paseo pairing URLs or tokens in mesh discovery metadata.
+- **Keep `mesh-core` host-agnostic:** Never import `@getpaseo/plugin` or Orca APIs inside `packages/mesh-core/`.
+- **Paseo UI portability:** When implementing `packages/paseo-plugin/client/`, use React Native primitives and Paseo theme tokens only (no DOM/HTML outside `client/web.ts`) so Desktop, Web, iOS, and Android all run cleanly.
+- **Verify against upstream docs:** Confirm `google/agentmesh` (`agentmesh-node` HTTP/MCP/A2A routes) and Paseo plugin SDK (`requirements.paseo`) behavior against installed versions before changing integration code.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live in GitHub Issues (`yaurora/agentmesh`, via `gh` CLI). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context (`GLOSSARY.md` + `docs/adr/` at the repo root). See `docs/agents/domain.md`.
