@@ -2,7 +2,9 @@
 
 Zero-trust, multi-machine agent orchestration for **Paseo** (with a reusable mesh core for future **Orca** and CLI adapters), built on [google/agentmesh](https://github.com/google/agentmesh).
 
-> **Status:** The core and Paseo workspace support discovery and authenticated read-only MCP inspection. The plugin contributes a Mesh sidebar row and screen, the `mesh_discover_peers` tool and `mesh.status` and `mesh.peers` RPCs. Live Windows validation, standalone distribution and the other orchestration features below are pending.
+> **Development status** — The workspace includes discovery, MCP and A2A delegation, task tracking, permission forwarding, gateway wrapping, native pairing and standalone packaging. Local contract tests use simulated hosts. Two-machine validation (#3), release verification (#17) and live Windows ACL checks remain open.
+>
+> **Before exposing remote execution or pairing**, verify on a real mesh that the node authenticates both backend routes, strips any caller-supplied `X-Peer-Id` and forwards only the authenticated peer ID. The backend bearer proves access to the local bridge. It cannot identify an individual remote peer. Until verified, keep the bridge unpublished, project access empty and pairing off.
 
 ## Local development
 
@@ -18,9 +20,11 @@ npm test
 
 Windows defaults to loopback mTLS. Configure the node with its server certificate, server key, trusted client CA and API token. Supply `mesh-ca.pem`, `mesh-client.pem`, `mesh-client-key.pem` and `api-token` in the client's data directory. See [file permissions and listener requirements](docs/architecture/design.md#31-local-agentmesh-node-client-agentmeshclient). Tests generate their own temporary credentials.
 
-The plugin reads the daemon's `AGENTMESH_DATA_DIR` or the platform's default `agentmesh` configuration directory. The host settings can override the platform transport and node data directory. Run `npm run build` before running a single Seam 2 test with `node --test test/paseo/server.test.mjs` or `node --test test/paseo/client.test.mjs`. Standalone plugin packaging is tracked in #16.
+The plugin reads the daemon's `AGENTMESH_DATA_DIR` or the platform's default `agentmesh` configuration directory. The host settings can override the platform transport and node data directory. Run `npm run build` before running a single Seam 2 test with `node --test test/paseo/server.test.mjs` or `node --test test/paseo/client.test.mjs`. Use `npm run package:paseo` to stage a standalone plugin in `dist/paseo/`. Its server bundle contains the core and runtime dependencies. Check the staged package locally with `(cd dist/paseo && npm ci --omit=dev --ignore-scripts && npm pack --dry-run --ignore-scripts)`. The workspace source directory still needs monorepo dependencies.
 
-The plugin listens at `http://127.0.0.1:6780/mcp`. Configure the node's `target_auth_path` to point to `$PASEO_HOME/plugins/agentmesh/bridge.token` (default home `~/.paseo`). Keep its contents private. Host settings start with an empty `allowedProjectIds` list. See [inspection and settings](docs/architecture/design.md#33-read-only-mcp-inspection-5) for defaults and failure behavior. The Settings screen and config generator are tracked in #6.
+In Paseo's **Agent Mesh** settings, save the host settings and use Doctor to check binaries, connectivity and static service configuration. The generated YAML maps `mcp://paseo` and `a2a://paseo-a2a` to `http://127.0.0.1:6780/mcp` and `/a2a`. Merge the two entries into the node's existing services only after the trust checks above. Both use `target_auth_path` pointing to `$PASEO_HOME/plugins/agentmesh/bridge.token` (default home `~/.paseo`). Keep the token private. See [service publication](docs/architecture/design.md#32-static-service-publication-agentmesh-nodeyaml) for details.
+
+Gateway wrapping and raw MCP injection are opt-in. If a session must fail closed when the plugin is unavailable, require the plugin with `paseo plugin require agentmesh`.
 
 ## What this project builds
 

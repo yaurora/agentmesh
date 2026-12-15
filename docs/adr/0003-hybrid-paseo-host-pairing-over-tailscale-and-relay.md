@@ -18,7 +18,8 @@ We considered three options:
 Adopt **Option C (Policy-Gated Hybrid Pairing)**:
 - Use `google/agentmesh` as the zero-trust discovery, identity, and A2A/MCP orchestration layer for all peers.
 - Never place Paseo pairing offers, passwords, or tokens in `agentmesh` labels, Agent Cards, or service descriptions.
-- Expose an opt-in, policy-gated `mesh_request_host_pairing` MCP tool that verifies the caller's mesh identity/role before returning a Tailscale direct URL or an ephemeral Paseo E2EE relay offer.
+- Expose an opt-in, policy-gated `mesh_request_host_pairing` MCP tool that verifies the caller's mesh identity/role before returning a Tailscale direct URL or a fresh Paseo E2EE relay offer.
+- Default to `off`. Require authenticated peer forwarding (#3) and fresh peer evidence. In `manual-approval`, the operator saves specific peer IDs until revoked. In `tailscale-trusted-roles`, allow verified matching roles only over the configured Tailscale endpoint. Restrict explicit relay opt-in to manual approval.
 - Register the peer on the calling daemon via `context.paseo.hosts.add({ connection, label, metadata: { "agentmesh.peerId": peerId }, sourceKey: "agentmesh:" + peerId })`, preserving Paseo's server-ID pinning (`replaceIdentity` never set automatically).
 
 ## Consequences
