@@ -10,7 +10,7 @@ Use Paseo 0.21.3 or later and an enrolled agentmesh-node on each machine. Task d
 
 On macOS and Linux the default connection uses an owner-only Unix socket. Windows uses loopback mutual TLS with a trusted CA, client certificate, private key and api-token file. Restrict those files to the daemon account. The node and plugin must use matching ports.
 
-Gateway wrapping, raw MCP access and native host pairing are optional. If sessions must depend on the launch wrapper, mark the plugin as required with `paseo plugin require agentmesh`. Requiring the plugin guards launch only. A wrapped Codex session answered with the gateway offline and no requests recorded. Do not rely on wrapping for network isolation. Pairing gives native access to the other Paseo host. Enable it only for trusted peers.
+Gateway wrapping, raw MCP access and native host pairing are optional. If sessions must depend on the launch wrapper, mark the plugin as required with `paseo plugin require agentmesh`. Wrapped Codex sessions require the repository’s Codex routing patch. Check that `agentmesh-node wrap --version` reports `wrap version codex-responses-v1` on the launching host. Wrapping routes inference and does not isolate general network traffic. Pairing gives native access to the other Paseo host. Enable it only for trusted peers.
 
 ## Data and limits
 

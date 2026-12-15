@@ -2,7 +2,7 @@
 
 Zero-trust multi-machine agent orchestration plugin for Paseo (with a reusable mesh core for future Orca/CLI adapters), built on `google/agentmesh` with bidirectional A2A 1.0 + MCP and hybrid native Paseo host pairing.
 
-**Current state:** Core and Paseo implementations cover #2 and #4–#16 locally. [Two-Mac relay validation](docs/architecture/design.md#two-mac-relay-validation) confirmed caller identity, bearer forwarding and the Paseo MCP round trip on a shared LAN. See [#17 release evidence](docs/architecture/design.md#two-mac-release-checks-for-17) for live delegation and relay pairing. Separate-NAT testing (#3), live Windows ACLs, gateway routing, direct Tailscale pairing and human visual sign-off remain open. Keep execution and pairing unpublished until the deployment gate is satisfied. Update this map when adding packages or canonical docs.
+**Current state:** Core and Paseo implementations cover #2 and #4–#16 locally. [Two-Mac relay validation](docs/architecture/design.md#two-mac-relay-validation) confirmed caller identity, bearer forwarding and the Paseo MCP round trip on a shared LAN. See [#17 release evidence](docs/architecture/design.md#two-mac-release-checks-for-17) for live delegation and relay pairing. Separate-NAT testing (#3), live Windows ACLs, direct Tailscale pairing and human visual sign-off remain open. Keep execution and pairing unpublished until the deployment gate is satisfied. Update this map when adding packages or canonical docs.
 
 ## Repository map
 
@@ -21,6 +21,7 @@ Zero-trust multi-machine agent orchestration plugin for Paseo (with a reusable m
 - `test/paseo/` — Seam 2 SDK host, live settings, headless inspection, discovery and client rendering tests and negative import/DOM checks. Build the core before running individual test files.
 - `scripts/check-core-imports.mjs` and `scripts/check-paseo.mjs` — Build and typecheck enforce core isolation, plugin runtime boundaries and the client DOM audit. Only core tests can import `node-forge` for temporary TLS certificates.
 - `patches/agentmesh-node-peer-binding.patch` — Companion change for the pinned Go node. See the [build and compatibility notes](docs/architecture/design.md#peer-bound-task-credentials). Never retry with a service-only credential.
+- `patches/agentmesh-node-codex-routing.patch` — Required for wrapped Codex sessions. See [routing evidence](docs/architecture/design.md#codex-gateway-routing) and the pinned build steps above.
 - `scripts/package-paseo.mjs` — `npm run package:paseo` stages the standalone plugin in `dist/paseo/` with a bundled server and npm shrinkwrap.
 - `packages/orca-plugin/` — *(planned v2+)* Orca `trusted-worker` + panel adapter over `mesh-core`.
 

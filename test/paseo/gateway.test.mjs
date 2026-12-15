@@ -5,17 +5,22 @@ import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
 
 test("gateway opt-in wraps active and history launches only with cached support and a resolved executable", async t => {
   const node = await startNode(t, "tcp");
-  const settings = { nodeTransport: "tcp", nodePort: node.server.address().port, nodePath: process.execPath,
+  const settings = { nodeTransport: "tcp", nodePort: node.server.address().port, nodePath: process.execPath, nodeDataDir: node.dataDir,
     enableGatewayWrap: true, exposeRawMeshMcp: true };
   let calls = 0;
-  const host = await serverHost(t, node.dataDir, { settings, paseo: { providers: { async snapshot() {
+  const host = await serverHost(t, node.dataDir, { settings, async execCommand(command, args) {
+    assert.equal(command, settings.nodePath);
+    assert.deepEqual(args, ["wrap", "--version"]);
+    return { stdout: "wrap version codex-responses-v1\n" };
+  }, paseo: { providers: { async snapshot() {
     calls++;
     return { entries: [{ provider: "codex", launchWrap: true }, { provider: "no", launchWrap: false }] };
   } } } });
   assert.equal(host.definition.schema.safeParse({ nodePath: "agentmesh-node" }).success, false);
   await t.waitFor(async () => assert.equal((await host.rpc("mesh.status")).ready, true));
-  const history = await host.open({ purpose: "history" });
+  const history = await host.open({ purpose: "history", env: { EXISTING: "1", AGENTMESH_DATA_DIR: "/wrong" } });
   assert.deepEqual(history.wrap, [process.execPath, "wrap", "--"]);
+  assert.deepEqual(history.env, { EXISTING: "1", AGENTMESH_EXPECTED_CLIENT: "codex", AGENTMESH_DATA_DIR: node.dataDir });
   assert.deepEqual(history.mcpServers, {});
   const launch = await host.open({}, { tools: false });
   assert.deepEqual(launch.wrap, history.wrap);
@@ -39,6 +44,23 @@ test("gateway opt-in wraps active and history launches only with cached support 
   assert.deepEqual((await host.open({ metadata: { "agentmesh.wrap": true } })).wrap, history.wrap);
   await host.update({ ...settings, nodePath: process.execPath + "-missing" });
   await assert.rejects(host.open(), /executable/);
+});
+
+test("wrapped Codex refuses an environment-only wrapper before launching", async t => {
+  const node = await startNode(t, "tcp");
+  const settings = { nodeTransport: "tcp", nodePort: node.server.address().port, nodePath: process.execPath };
+  const host = await serverHost(t, node.dataDir, {
+    settings,
+    paseo: { providers: { snapshot: async () => ({ entries: [
+      { provider: "codex", launchWrap: true }, { provider: "claude", launchWrap: true },
+    ] }) } },
+    async execCommand() { return { stdout: "agentmesh-node version devel" }; },
+  });
+  await t.waitFor(async () => assert.equal((await host.rpc("mesh.status")).ready, true));
+  const metadata = { "agentmesh.wrap": true };
+  await assert.rejects(host.open({ metadata }), /Codex.*patch/);
+  assert.equal((await host.open()).wrap, undefined);
+  assert.deepEqual((await host.open({ provider: "claude", metadata })).wrap, [process.execPath, "wrap", "--"]);
 });
 
 test("mesh.status surfaces the live gateway mode and redacts untrusted session payloads", async t => {

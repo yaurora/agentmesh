@@ -1,7 +1,8 @@
 import { executable } from "./executable";
-import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
+import { execCommand, type PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "@getpaseo/client";
 import type { MeshSettings } from "../shared/settings";
+import { nodeDirectory } from "./discovery";
 
 export class Gateway {
   #command?: Promise<string | null>;
@@ -44,7 +45,19 @@ export class Gateway {
     const command = values && await this.#command;
     if (!command) throw new Error("Check the absolute agentmesh-node executable path in Mesh settings.");
     const launch = { ...request };
-    if (wrap) launch.wrap = [command, "wrap", "--"];
+    if (wrap) {
+      if (request.provider === "codex") {
+        // A stock wrapper sets OPENAI_BASE_URL, which the built-in Codex provider can ignore.
+        const version = await execCommand(command, ["wrap", "--version"], { timeout: 2000 })
+          .then(({ stdout }) => stdout.trim(), () => "");
+        if (version !== "wrap version codex-responses-v1") {
+          throw new Error("Codex gateway routing requires the agentmesh-node Codex patch. Check the node executable in Mesh settings.");
+        }
+        launch.env = { ...request.env, AGENTMESH_EXPECTED_CLIENT: "codex",
+          AGENTMESH_DATA_DIR: values.nodeDataDir ?? nodeDirectory() };
+      }
+      launch.wrap = [command, "wrap", "--"];
+    }
     if (raw) launch.mcpServers = {
       ...request.mcpServers, agentmesh: { type: "stdio", command, args: ["mcp-stdio"] },
     };
