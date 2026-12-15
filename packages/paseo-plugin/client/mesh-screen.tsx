@@ -3,6 +3,7 @@ import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Text, View } from "react-native";
 import { Tasks } from "./tasks";
+import { PairHostButton } from "./pairing";
 import { peersRpc, statusRpc } from "../shared/discovery";
 
 export function MeshScreen(props: PluginScreenProps) {
@@ -71,6 +72,8 @@ export function MeshScreen(props: PluginScreenProps) {
               </Text>
             ))}
           </View>
+          {peer.services.filter(item => item.type === "mcp").map(item =>
+            <PairHostButton key={host.id + ":" + item.name} theme={theme} host={host} peerId={peer.peerId} service={item.name} />)}
         </View>
       ))}
       <Tasks {...props} />

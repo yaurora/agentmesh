@@ -10,6 +10,8 @@ import { configRpc, doctorRpc, meshSettings, type MeshSettings } from "../shared
 function draftOf(values: MeshSettings, revision: string) {
   return {
     revision, values,
+    approved: values.pairing.approvedPeerIds.join(", "),
+    roles: values.pairing.trustedRoles.join(", "),
     projects: values.allowedProjectIds.join(", "),
     tools: values.toolPolicy.preapproved.map(ref => ref.kind === "tool" ? ref.name : ref.server + ":" + ref.tool).join(", "),
   };
@@ -45,6 +47,7 @@ function Editor({ layout, theme }: PluginSurfaceProps) {
   const save = async () => {
     const parsed = meshSettings.schema.safeParse({
       ...values, allowedProjectIds: list(current.projects),
+      pairing: { ...values.pairing, approvedPeerIds: list(current.approved), trustedRoles: list(current.roles) },
       toolPolicy: { ...values.toolPolicy, preapproved: list(current.tools).map(name => {
         const index = name.indexOf(":");
         return index === -1 ? { kind: "tool", name } :
@@ -80,6 +83,26 @@ function Editor({ layout, theme }: PluginSurfaceProps) {
         {input("Paseo executable", "paseoPath", "Search PATH")}
         {input("Node config path", "nodeConfigPath", "Absolute path to --config file")}
         <SettingsRow label="Credentials" hint="Keep bridge.token private. For TCP, install mesh-ca.pem, mesh-client.pem, mesh-client-key.pem and api-token in the node data directory. Replace files to rotate credentials. Restrict secrets to the owner." />
+      </SettingsCard>
+    </SettingsSection>
+    <SettingsSection title="Native pairing" key={"pairing-" + revision}>
+      <SettingsCard>
+        <SettingsSelect label="Approve requests" value={values.pairing.mode}
+          options={[{ label: "Off", value: "off" }, { label: "Manually approved peers", value: "manual-approval" },
+            { label: "Trusted roles via Tailscale", value: "tailscale-trusted-roles" }]}
+          onValueChange={mode => change({ pairing: { ...values.pairing, mode } })} />
+        {values.pairing.mode !== "off" && <>
+          <SettingsInput label="Tailscale endpoint" hint="Use ws://100.x.y.z:6767 or wss://name.tailnet.ts.net:443. Takes priority over relay."
+            initialValue={values.pairing.tailscaleUrl ?? ""}
+            onChangeText={text => change({ pairing: { ...values.pairing, tailscaleUrl: text.trim() || null } })} />
+          {values.pairing.mode === "manual-approval" ? <>
+            <SettingsInput label="Approved peer IDs" hint="Comma-separated. These peers can request native access until removed."
+              initialValue={current.approved} onChangeText={approved => edit({ ...current, approved })} />
+            <SettingsSwitch label="Allow Paseo relay" hint="An approved request can enable the daemon relay and receive a fresh link."
+              value={values.pairing.relay} onValueChange={relay => change({ pairing: { ...values.pairing, relay } })} />
+          </> : <SettingsInput label="Trusted roles" hint="Require at least one role from verified peer evidence."
+            initialValue={current.roles} onChangeText={roles => edit({ ...current, roles })} />}
+        </>}
       </SettingsCard>
     </SettingsSection>
     <SettingsSection title="Agent launch">

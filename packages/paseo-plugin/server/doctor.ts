@@ -1,6 +1,7 @@
 import { diagnoseNode, generateNodeConfig, type Diagnostic } from "@agentmesh/core";
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import { join } from "node:path";
+import { pairingChecks } from "./pairing";
 import { configRpc, doctorRpc } from "../shared/settings";
 import type { registerBridge } from "./bridge";
 
@@ -29,10 +30,11 @@ export function registerSetup(server: PluginServerContext, runtime: ReturnType<t
     runtime.host.capture(paseo);
     const { values, client } = runtime;
     if (!values || !client) throw new Error("Check saved mesh settings.");
-    const [node, host, diagnostics] = await Promise.all([
+    const [node, host, pairing, diagnostics] = await Promise.all([
       binary("agentmesh-node", values.nodePath), binary("paseo", values.paseoPath),
+      pairingChecks(values),
       diagnoseNode(client, { ...values, tokenPath }, values.nodeConfigPath ?? "agentmesh-node.yaml"),
     ]);
-    return { checks: [node, host, ...diagnostics] };
+    return { checks: [node, host, ...diagnostics, ...pairing] };
   });
 }

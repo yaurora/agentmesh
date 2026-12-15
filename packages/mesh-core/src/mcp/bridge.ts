@@ -10,7 +10,16 @@ import { MeshError } from "../client/errors.js";
 import { handleA2A } from "../a2a/server.js";
 import { bridgeToken } from "./token.js";
 
+export interface PairingPolicy {
+  mode: "off" | "manual-approval" | "tailscale-trusted-roles";
+  approvedPeerIds: string[];
+  trustedRoles: string[];
+  tailscaleUrl: string | null;
+  issue(): Promise<{ transport: "tailscale" | "paseo-relay"; connection: string; serverId: string }>;
+}
+
 export interface InspectionConfig {
+  pairing?: PairingPolicy;
   dataDir: string;
   port: number;
   host: HostRuntimeAdapter;
@@ -67,7 +76,25 @@ async function handle(req: IncomingMessage, res: ServerResponse, config: Inspect
   if (method === "ping") return reply({ result: {} });
   if (method === "tools/list") {
     const extra = config.tasks ? taskTools.map(name => ({ name, inputSchema: { type: "object" } })) : [];
-    return reply({ result: { tools: [...tools, ...extra] } });
+    const pairing = config.pairing ? [{ name: "mesh_request_host_pairing",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false } }] : [];
+    return reply({ result: { tools: [...tools, ...extra, ...pairing] } });
+  }
+  if (method === "tools/call" && object(params) && params.name === "mesh_request_host_pairing") {
+    const deny = () => reply({ error: { code: -32003, message: "Pairing is not authorized." } }, 403);
+    const policy = config.pairing;
+    if (!caller.peerId || !policy || policy.mode === "off" || !config.client.status().ready ||
+        (params.arguments !== undefined && (!object(params.arguments) || Object.keys(params.arguments).length))) return deny();
+    try {
+      const roles = await config.client.verifiedRoles(caller.peerId);
+      const direct = policy.mode === "tailscale-trusted-roles" && policy.tailscaleUrl &&
+        roles.some(role => policy.trustedRoles.includes(role));
+      const approved = policy.mode === "manual-approval" && policy.approvedPeerIds.includes(caller.peerId);
+      if (!direct && !approved) return deny();
+      const offer = await policy.issue();
+      if (direct && (offer.transport !== "tailscale" || offer.connection !== policy.tailscaleUrl)) return deny();
+      return reply({ result: { content: [{ type: "text", text: "Native pairing authorized." }], structuredContent: offer } });
+    } catch { return deny(); }
   }
   if (method === "tools/call" && object(params) && typeof params.name === "string" && config.tasks && taskTools.includes(params.name)) {
     if (!caller.peerId) return reply({ error: { code: -32003, message: "Missing authenticated caller." } }, 403);

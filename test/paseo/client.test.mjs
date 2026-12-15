@@ -13,7 +13,10 @@ function clientHost(t, invoke) {
   const contribute = entry("index.client.tsx", {
     "@tanstack/react-query": query,
     "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
-    "@getpaseo/plugin/client/ui": { SidebarRow: "SidebarRow", ScrollView: "ScrollView" },
+    "@getpaseo/plugin/client/ui": { SidebarRow: "SidebarRow", ScrollView: "ScrollView",
+      Modal: Object.assign(({ open, children }) => open ? children : null, { Content: "ModalContent" }),
+      useToast: () => ({ error: assert.fail, show: () => {} }),
+    },
     "@getpaseo/plugin/client": {
       useSubscription: () => ({ status: "live" }),
       useRpc: contract => async input => contract.output.parse(await invoke(contract.name, input)),
@@ -129,4 +132,27 @@ test("the screen distinguishes startup, failure and zero matches across host swi
   await host.render(screen, { ...props(true), host: { id: "three", label: "Third" } });
   await expectText(t, view, /No peers/);
   assert.doesNotMatch(visible(view), /Check mesh policy/);
+});
+
+test("Mesh identity mismatch requires tapping the confirmation modal before replacing the pin", async t => {
+  const requests = [];
+  const host = clientHost(t, async (name, input) => {
+    if (name === "mesh.paired") return { peerIds: ["builder"] };
+    if (name === "mesh.pair") {
+      requests.push(input);
+      return { status: input.confirmServerId ? "paired" : "server_id_mismatch", serverId: "srv_changed" };
+    }
+    return { ready: true, localPeerId: "local-id", peers: [
+      { peerId: "builder", labels: {}, services: [{ type: "mcp", name: "paseo" }] },
+    ] };
+  });
+  const view = await host.render(host.screens.get("mesh").Component, props(true));
+  await expectText(t, view, /Unpair/);
+  const press = async label => act(async () => view.root.findAllByType("Pressable")
+    .find(node => node.props.accessibilityLabel === label).props.onPress());
+  await press("Refresh Native Host");
+  await expectText(t, view, /srv_changed/);
+  assert.deepEqual(requests, [{ peerId: "builder", service: "paseo" }]);
+  await press("Replace verified identity");
+  assert.equal(requests[1].confirmServerId, "srv_changed");
 });

@@ -3,6 +3,7 @@ import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { meshSettings, type MeshSettings } from "../shared/settings";
+import { pairingPolicy } from "./pairing";
 import { Gateway } from "./gateway";
 import { nodeDirectory } from "./discovery";
 import { PaseoRuntimeAdapter } from "./runtime";
@@ -66,7 +67,7 @@ export function registerBridge(server: PluginServerContext) {
       for (const listener of listeners) listener();
       a2a = new A2AClient(client, tasks);
       void client.refresh().then(() => a2a?.reconcile()).catch(() => {});
-      const next = await startInspectionBridge({ client, host, tasks, dataDir, port: bridgePort, allowedProjectIds });
+      const next = await startInspectionBridge({ client, host, tasks, dataDir, port: bridgePort, allowedProjectIds, pairing: pairingPolicy(state.values) });
       if (current === generation) { bridge = next; tasks.start(); }
       else await next.close();
     }).catch(() => {
