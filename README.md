@@ -42,6 +42,7 @@ Gateway wrapping and raw MCP injection are opt-in. Wrapped Codex requires the [C
 
 ## Documentation map
 
+- [Live agent team graph](docs/specs/live-agent-team-graph.md) and [interrupted task recovery](docs/specs/interrupted-task-recovery.md) — Post-release specifications [#18](https://github.com/yaurora/agentmesh/issues/18) and [#19](https://github.com/yaurora/agentmesh/issues/19).
 - [Product Requirements Document (PRD)](docs/product/prd.md) — Goals, non-goals, user journeys, functional/non-functional requirements, and phased milestones.
 - [Architecture & Technical Design](docs/architecture/design.md) — System topology, wire protocols, `HostRuntimeAdapter` contracts, Paseo plugin wiring, failure modes, and security model.
 - [Architecture Decision Records](docs/adr/)

@@ -38,7 +38,7 @@ Modern coding-agent IDEs such as **Paseo** and **Orca** excel at managing parall
 
 ### Post-release priorities
 
-These goals follow #17. Neither is part of the current release acceptance criteria.
+These goals follow [release sign-off #17](https://github.com/yaurora/agentmesh/issues/17). The [live agent team graph](../specs/live-agent-team-graph.md) ([#18](https://github.com/yaurora/agentmesh/issues/18)) establishes shared task and attempt identities for [interrupted task recovery](../specs/interrupted-task-recovery.md) ([#19](https://github.com/yaurora/agentmesh/issues/19)). Both are planned for after the current release.
 
 - **Recover interrupted work.** Continue a stopped task from its last verified checkpoint on the original machine or an authorized replacement. Show which work was saved and which steps still need verification. A disconnected worker may still be running. Prevent duplicate execution and preserve the original task history across recovery attempts.
 - **Live agent team graph.** Show every participating machine and agent the viewer is authorized to see, including each agent's role, actual provider, delegated tasks and current progress. Show who delegated each task, where work is waiting and when progress was last confirmed. Keep interrupted tasks visible during recovery, including changes of worker.

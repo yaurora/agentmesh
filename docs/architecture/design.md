@@ -349,6 +349,8 @@ export interface HostRuntimeAdapter {
 
 ### 4.2 Durable Task Correlation (`MeshTaskRecord`)
 
+**Post-release design.** The [live agent team graph](../specs/live-agent-team-graph.md) groups individual dispatches into attempts under one logical task. The [recovery specification](../specs/interrupted-task-recovery.md) keeps that identity stable when ownership changes. Reconnecting to an existing attempt stays automatic. Starting a replacement requires verified retirement or isolation, a validated checkpoint and operator confirmation. Neither extension is implemented in the current release.
+
 Both caller and callee persist task correlations in `$PASEO_HOME/plugins/agentmesh/tasks.json`. [MeshTaskStore](../../packages/mesh-core/src/tasks/store.ts) serializes writes from a single plugin process, writes a full JSON array to an exclusive sibling file (Unix mode `0600`), renames it atomically and only then notifies subscribers. A missing file starts empty. A malformed store prevents startup. The store uses Node filesystem APIs without a native database dependency. Reconciliation uses persisted peer, task and sequence identifiers after a restart.
 
 The following sketch summarizes the record. The linked store defines the exact schema. MCP callbacks check the callee peer and sequence number before queuing wakeups. Reconciliation polls existing tasks to recover missed updates.
