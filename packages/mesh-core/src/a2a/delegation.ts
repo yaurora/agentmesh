@@ -53,16 +53,30 @@ export class A2AClient {
     this.#active.add(row.meshTaskId);
     try {
       for await (const update of updates) {
+        if (this.tasks.store.get(row.meshTaskId)?.state === "canceled") return;
         if (update.state !== row.state || update.lastSummary) await this.#record(row, update);
       }
     } catch (error) {
-      if (this.#shutdown.signal.aborted) return;
+      if (this.#shutdown.signal.aborted || this.tasks.store.get(row.meshTaskId)?.state === "canceled") return;
       if (error instanceof MeshError && (error.code === "UNREACHABLE" || error.code === "UNREADY")) return;
       await this.#record(row, { state: "failed", remoteTaskId: row.remoteTaskId!, lastSummary: "Check remote A2A access and task status." })
         .catch(() => { /* Leave the durable record pending for reconciliation. */ });
     } finally {
       this.#active.delete(row.meshTaskId);
     }
+  }
+
+  async cancel(meshTaskId: string) {
+    const row = this.tasks.store.get(meshTaskId);
+    const status = this.client.status();
+    if (!status.ready || !row || row.protocol !== "a2a" || row.direction !== "outbound" || !row.remoteTaskId ||
+        row.callerPeerId !== status.localPeerId || !["working", "input_required"].includes(row.state)) {
+      throw new MeshError("FORBIDDEN", "Check the active A2A task and caller identity.", 403);
+    }
+    const updates = this.client.delegateA2A({
+      taskId: row.remoteTaskId, peerId: row.calleePeerId, serviceName: row.calleeServiceName, cancel: true,
+    }, this.#shutdown.signal);
+    for await (const update of updates) await this.#record(row, update);
   }
 
   async respondPermission(input: { meshTaskId: string; permissionId: string; decision: "allow" | "deny"; reason?: string | undefined }) {

@@ -200,6 +200,23 @@ test("an HTTP+JSON peer returns a task through the rewritten REST path", async t
   assert.deepEqual(routes, ["POST /a2a/rpc/message:send", "GET /a2a/rpc/tasks/run-3"]);
 });
 
+test("HTTP+JSON cancellation uses the scoped task resource and checks the returned ID", async t => {
+  const routes: string[] = [];
+  const node = await external(t, (req, res) => {
+    routes.push(req.method + " " + req.url);
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ id: "run-3", status: { state: "TASK_STATE_CANCELED" } }));
+  }, false, "HTTP+JSON");
+  const cancel = (taskId: string) => node.client.delegateA2A({
+    peerId: input.peerId, serviceName: input.serviceName, taskId, cancel: true,
+  }, new AbortController().signal);
+  const states = [];
+  for await (const row of cancel("run-3")) states.push(row.state);
+  assert.deepEqual(states, ["canceled"]);
+  assert.deepEqual(routes, ["POST /a2a/rpc/tasks/run-3:cancel"]);
+  await assert.rejects(cancel("run-4").next(), { code: "INVALID_RESPONSE" });
+});
+
 test("canceling a task stops only its owned agent and preserves workspace history", async t => {
   const peer = await backend(t);
   const { result: { task } } = JSON.parse(await (await rpc(peer, "SendMessage", send())).text());

@@ -51,14 +51,18 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
     runtime.host.capture(paseo);
     const { tasks } = runtime;
     const record = tasks?.store.get(meshTaskId);
-    if (!tasks || record?.direction !== "outbound" || record.protocol !== "mcp") {
-      throw new Error("Choose an outbound MCP task.");
+    if (!tasks || record?.direction !== "outbound" || record.state === "submitted") {
+      throw new Error("Choose an outbound task with a remote agent.");
     }
     if (action === "cancel") {
       if (!["working", "input_required"].includes(record.state)) throw new Error("Task is not active.");
-      await tasks.cancel(meshTaskId);
+      if (record.protocol === "a2a") {
+        if (!runtime.a2a) throw new Error("Check A2A readiness.");
+        await runtime.a2a.cancel(meshTaskId);
+      } else await tasks.cancel(meshTaskId);
       return { entries: [] };
     }
+    if (record.protocol !== "mcp") throw new Error("Activity is only available for MCP tasks.");
     const { entries } = await tasks.status(meshTaskId);
     const lines = entries.slice(-20).flatMap(entry => {
       if (typeof entry === "string") return [entry.slice(0, 2000)];

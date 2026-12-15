@@ -51,7 +51,7 @@ function TaskCard({ task, theme, navigation, workspaceId, layout }: CardProps) {
     </Pressable>
   );
   const outbound = task.direction === "outbound";
-  const controls = outbound && task.protocol === "mcp" && task.state !== "submitted";
+  const controls = outbound && task.state !== "submitted";
   return (
     <View style={{ padding: layout.compact ? 12 : 16, borderWidth: 1, borderColor: colors.border, gap: 9,
       backgroundColor: colors.surface1, borderRadius: 12 }}>
@@ -74,7 +74,7 @@ function TaskCard({ task, theme, navigation, workspaceId, layout }: CardProps) {
         </View>}
       </View>}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        {controls && button("Activity", () => operation.mutate("activity"))}
+        {controls && task.protocol === "mcp" && button("Activity", () => operation.mutate("activity"))}
         {controls && active(task) && button("Cancel", () => operation.mutate("cancel"), true)}
         {agentId && (typeof AgentChat === "function" ? button(chat ? "Hide chat" : "Show chat", () => setChat(!chat))
           : navigation && button("Open agent", () => navigation.openAgent({ agentId })))}
