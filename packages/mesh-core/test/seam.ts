@@ -142,7 +142,8 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp", peerI
           upstream.on("end", () => {
             const card = JSON.parse(body);
             for (const entry of card.supportedInterfaces) {
-              entry.url = "http://localhost" + base + new URL(entry.url).pathname.slice("/a2a".length);
+              const scheme = transport === "tcp" ? "https" : "http";
+              entry.url = scheme + "://" + req.headers.host + base + new URL(entry.url).pathname.slice("/a2a".length);
             }
             send(200, card);
           });

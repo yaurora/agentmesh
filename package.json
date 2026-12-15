@@ -11,7 +11,7 @@
     "check:boundary": "node scripts/check-core-imports.mjs && node scripts/check-paseo.mjs",
     "typecheck": "npm run build && tsc -p packages/paseo-plugin --noEmit",
     "build": "npm run check:boundary && tsc -p packages/mesh-core",
-    "test": "npm run build && node --test packages/mesh-core/dist/test/*.test.js test/paseo/*.test.mjs",
+    "test": "npm run build && node --test packages/mesh-core/dist/test/*.test.js test/m0.test.mjs test/paseo/*.test.mjs",
     "package:paseo": "npm run typecheck && node scripts/package-paseo.mjs"
   },
   "devDependencies": {

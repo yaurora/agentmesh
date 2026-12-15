@@ -26,7 +26,7 @@ Modern coding-agent IDEs such as **Paseo** and **Orca** excel at managing parall
 | Area | Current Status | Target Milestone |
 | :--- | :--- | :--- |
 | PRD, Architecture Design, ADRs | Authored (`docs/`) | Complete (current) |
-| Two-machine spike (#3) | Pending. Verify the built-in `/mcp` smoke test, bearer injection for both bridge routes and spoof-resistant forwarding of `X-Peer-Id` before enabling execution or pairing. | M0 |
+| Two-machine spike (#3) | [Probe and runbook](../runbooks/m0.md) available. Live verification pending. Verify the built-in `/mcp` smoke test, bearer injection for both bridge routes and spoof-resistant forwarding of `X-Peer-Id` before enabling execution or pairing. | M0 |
 | `@agentmesh/core` discovery (#2) | Unix socket and loopback mTLS implemented and tested with Seam 1 on macOS. Live Windows node and ACL checks pending. | M1 |
 | Authenticated MCP inspection (#5) | Read-only node, project and workspace tools, live host settings, and lazy local Paseo access covered by both seams. Real caller header forwarding remains an M0 check. | M1 |
 | Paseo discovery and setup (#4, #6) | Discovery hook, tool, screen, host settings, Doctor and static service generator. Defaults are `mcp://paseo` and `a2a://paseo-a2a`. | M1 |
