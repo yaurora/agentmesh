@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { MeshTaskStore, TaskCoordinator, startInspectionBridge } from "../src/index.js";
+import { A2AClient, MeshTaskStore, TaskCoordinator, startInspectionBridge } from "../src/index.js";
 import { MemoryHost, startNode } from "./seam.js";
 
 async function backend(t: TestContext, host = new MemoryHost()) {
@@ -206,4 +206,27 @@ test("canceling a task stops only its owned agent and preserves workspace histor
   const { result } = JSON.parse(await (await rpc(peer, "CancelTask", { id: task.id })).text());
   assert.equal(result.status.state, "TASK_STATE_CANCELED");
   assert.deepEqual(peer.host.stopped, [["agent-1", false]]);
+});
+
+test("an input-required stream wakes the caller for a decision, then resumes and wakes on completion", async t => {
+  const peer = await backend(t);
+  const sender = await startNode(t, "tcp", "sender");
+  sender.a2a.set("/mesh/builder/a2a/coding", peer);
+  await sender.client.refresh();
+  const store = await MeshTaskStore.open(sender.dataDir);
+  const host = new MemoryHost();
+  const tasks = new TaskCoordinator({ store, host, client: sender.client, allowedProjectIds: [], serviceName: "coding" });
+  const outbound = new A2AClient(sender.client, tasks);
+  t.after(() => { outbound.dispose(); tasks.stop(); });
+  const { meshTaskId } = await outbound.call({ ...input, projectId: "alpha" }, "local-agent");
+  await peer.tasks.permission("agent-1", { permissionId: "ask", kind: "tool", toolName: "edit" });
+  await t.waitFor(() => assert.equal(store.get(meshTaskId)?.state, "input_required"));
+  assert.equal(store.get(meshTaskId)?.pendingPermission?.permissionId, "ask");
+  assert.equal(host.wakeups.length, 1);
+  await assert.rejects(outbound.respondPermission({ meshTaskId, permissionId: "wrong", decision: "allow" }));
+  await outbound.respondPermission({ meshTaskId, permissionId: "ask", decision: "deny", reason: "Skip" });
+  assert.deepEqual(peer.host.decisions, [["agent-1", "ask", "deny", "Skip"]]);
+  await peer.tasks.settle("agent-1", "completed", "Edit skipped");
+  await t.waitFor(() => assert.equal(store.get(meshTaskId)?.state, "completed"));
+  assert.deepEqual(host.wakeups[1], ["local-agent", "Edit skipped"]);
 });

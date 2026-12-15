@@ -83,8 +83,9 @@ export async function handleA2A(req: IncomingMessage, res: ServerResponse, confi
       if (terminal(row)) return error(-32004, "Task has already finished.");
       if (row.pendingPermission) {
         if (meta.permissionId !== row.pendingPermission.permissionId || !["allow", "deny"].includes(String(meta.decision))) return refused();
-        await tasks.receive(peerId, "mesh_respond_permission", { meshTaskId, permissionId: meta.permissionId, decision: meta.decision }, "a2a");
+        await tasks.receive(peerId, "mesh_respond_permission", { meshTaskId, permissionId: meta.permissionId, decision: meta.decision, reason: meta.reason }, "a2a");
       } else {
+        if (meta.permissionId || meta.decision) return refused();
         await tasks.receive(peerId, "mesh_send_prompt", { meshTaskId, prompt, behavior: "queue" }, "a2a");
       }
     } else {

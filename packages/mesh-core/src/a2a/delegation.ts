@@ -65,6 +65,24 @@ export class A2AClient {
     }
   }
 
+  async respondPermission(input: { meshTaskId: string; permissionId: string; decision: "allow" | "deny"; reason?: string | undefined }) {
+    const row = this.tasks.store.get(input.meshTaskId);
+    const status = this.client.status();
+    if (!status.ready || !row || row.protocol !== "a2a" || row.direction !== "outbound" || !row.remoteTaskId ||
+        row.callerPeerId !== status.localPeerId || row.state !== "input_required" ||
+        row.pendingPermission?.permissionId !== input.permissionId) {
+      throw new MeshError("FORBIDDEN", "Check the pending A2A permission and caller identity.", 403);
+    }
+    const updates = this.client.delegateA2A({
+      taskId: row.remoteTaskId, peerId: row.calleePeerId, serviceName: row.calleeServiceName,
+      permissionId: input.permissionId, decision: input.decision, ...(input.reason ? { reason: input.reason } : {}),
+    }, this.#shutdown.signal);
+    const first = await updates.next();
+    if (first.done) throw new MeshError("INVALID_RESPONSE", "Expected an A2A permission result.");
+    await this.#record(row, first.value);
+    void this.#watch(row, updates);
+  }
+
   reconcile() {
     const status = this.client.status();
     if (!status.ready || this.#shutdown.signal.aborted) return;
