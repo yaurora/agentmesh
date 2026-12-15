@@ -1,3 +1,4 @@
+import { TaskAccess } from "./credentials.js";
 import { callMcp } from "../mcp/client.js";
 import { exchange, type A2ARequest } from "../a2a/client.js";
 import { invalidResponse, MeshError } from "./errors.js";
@@ -96,7 +97,14 @@ export class AgentMeshClient {
     if (!status.ready) throw status.error ?? new MeshError("UNREADY", "Wait for mesh discovery.");
     const options = await connect(this.#config);
     await request(options, "/readyz", AbortSignal.timeout(5000));
-    return callMcp(options, peer, service, name, args);
+    if (!("meshTaskId" in args)) return callMcp(options, peer, service, name, args);
+    const access = new TaskAccess(peer, "mcp", service, name);
+    try {
+      const scoped = await access.authorize(options, `/mesh/${peer}/mcp/${service}`);
+      return await callMcp(scoped, peer, service, name, args);
+    } finally {
+      await access.revoke();
+    }
   }
 
   /** Launch hooks only need readiness and identity, regardless of catalog size. */
