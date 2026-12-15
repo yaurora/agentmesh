@@ -8,6 +8,8 @@ Zero-trust, multi-machine agent orchestration for **Paseo** (with a reusable mes
 >
 > **Before exposing remote execution or pairing**, verify on a real mesh that the node authenticates both backend routes, strips any caller-supplied `X-Peer-Id` and forwards only the authenticated peer ID. The backend bearer proves access to the local bridge. It cannot identify an individual remote peer. Until verified, keep the bridge unpublished, project access empty and pairing off.
 
+Use the [two-machine validation runbook](docs/runbooks/m0.md) for #3. The isolated probe records MCP and A2A transport checks without exposing the plugin. The live Paseo prompt and network path require separate evidence.
+
 ## Local development
 
 With Node.js 22.18+ and npm, run the following from the repository root. Tests use temporary Unix sockets and loopback listeners without a live mesh or Paseo daemon.

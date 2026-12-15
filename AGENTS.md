@@ -10,6 +10,7 @@ Zero-trust multi-machine agent orchestration plugin for Paseo (with a reusable m
 - `docs/product/prd.md` — Canonical product requirements, acceptance criteria, non-goals, and milestones.
 - `docs/architecture/design.md` — System architecture, wire contracts, Paseo/Orca boundaries, security & failure modes.
 - `docs/adr/` — Architecture Decision Records (`0001`–`0004`). [ADR-0004](docs/adr/0004-cross-platform-discovery.md) governs cross-platform discovery and the #2, #4 and #6 boundaries.
+- `docs/runbooks/m0.md` — Two-machine #3 validation and evidence collection using `scripts/m0.mjs` and its local contract tests in `test/m0.test.mjs`.
 - `docs/agents/` — Engineering skill configuration (GitHub issue tracker, triage labels, domain doc rules).
 
 ## Workspace layout

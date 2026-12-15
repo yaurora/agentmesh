@@ -170,7 +170,7 @@ services:
     target_auth_path: "/home/user/.paseo/plugins/agentmesh/bridge.token"
 ```
 
-> **Deployment gate (#3)** — Before enabling remote execution, callbacks or native pairing, verify on two real nodes that `target_auth_path` injects the bearer for both protocols, including card probes. Prove the forwarding node strips attacker-supplied `X-Peer-Id` values and sets that header from the authenticated mesh identity. The bearer authenticates the local bridge client only. A forged ID behind a valid bearer could impersonate another peer. Keep the services unpublished until these guarantees hold. Missing bearer injection must fail closed even on loopback.
+> **Deployment gate (#3)** — Follow the [two-machine validation runbook](../runbooks/m0.md). Before enabling remote execution, callbacks or native pairing, verify on two real nodes that `target_auth_path` injects the bearer for both protocols, including card probes. Prove the forwarding node strips attacker-supplied `X-Peer-Id` values and sets that header from the authenticated mesh identity. The bearer authenticates the local bridge client only. A forged ID behind a valid bearer could impersonate another peer. Keep the services unpublished until these guarantees hold. Missing bearer injection must fail closed even on loopback.
 
 ### 3.3 Read-only MCP inspection (#5)
 
