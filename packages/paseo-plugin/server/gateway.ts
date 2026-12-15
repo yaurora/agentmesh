@@ -1,25 +1,7 @@
-import { constants } from "node:fs";
-import { access, stat } from "node:fs/promises";
-import { delimiter, isAbsolute, join } from "node:path";
+import { executable } from "./executable";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "@getpaseo/client";
 import type { MeshSettings } from "../shared/settings";
-
-async function executable(override: string | null) {
-  const names = process.platform === "win32"
-    ? ["agentmesh-node.exe", "agentmesh-node.cmd", "agentmesh-node.bat"] : ["agentmesh-node"];
-  const candidates = override ? [override] : (process.env.PATH ?? "").split(delimiter)
-    .filter(isAbsolute).flatMap(dir => names.map(name => join(dir, name)));
-  for (const path of candidates) {
-    if (!isAbsolute(path)) continue;
-    try {
-      if (!(await stat(path)).isFile()) continue;
-      await access(path, constants.X_OK);
-      return path;
-    } catch { /* Continue only through PATH, never past a configured override. */ }
-  }
-  return null;
-}
 
 export class Gateway {
   #command?: Promise<string | null>;
@@ -28,7 +10,7 @@ export class Gateway {
   #unsubscribe?: () => void;
 
   configure(values: MeshSettings) {
-    this.#command = executable(values.nodePath);
+    this.#command = executable("agentmesh-node", values.nodePath);
   }
 
   warm(api: PaseoApi) {
