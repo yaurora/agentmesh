@@ -383,6 +383,37 @@ export interface MeshTaskRecord {
 }
 ```
 
+### 4.3 Distributed software delivery
+
+**Post-release target.** The following workflows extend the team graph and checkpoint recovery. The current plugin does not schedule a team, attest delivery evidence, publish changes or operate deployments. The specs define the observable contracts for these additions.
+
+```mermaid
+flowchart TD
+    O[Objective and source revision] --> P[Approved plan and member assignments]
+    P --> W[Isolated tasks and verified outputs]
+    W --> C[Component checks]
+    C --> I[Integration candidate]
+    I --> Q[Review and required matrix]
+    Q -->|Approved repair allowance| R[Linked repair task]
+    R --> W
+    Q -->|All required evidence current| D[Delivery review]
+    D -->|Separate human approvals| E[Publish, merge and promote]
+    E --> H[Observed release and health]
+    H -->|Regression| X[Scoped incident investigation]
+    X -->|Corrective objective| O
+    H --> K[Reviewed lessons and outcomes]
+    K -.->|Advice only| P
+```
+
+- **[Planning and staffing](../specs/sdlc-planning-and-staffing.md).** The run owner persists a stable change ID and revisioned requirements, criteria, assignments and limits. The immediate assigning host owns dispatch and recovery. Project mappings and verified capabilities constrain placement. An approved plan can release first attempts only within its exact scope.
+- **[Quality gates](../specs/sdlc-quality-gates.md).** Link each criterion to check profiles and required producers. Evaluate immutable candidate inputs against current evidence. Keep agent completion, acceptance, permission and execution state separate. Component checks precede integration. Only a combined candidate can satisfy release checks.
+- **[Delivery and incidents](../specs/sdlc-delivery-and-incidents.md).** Bind each external effect to a reviewed intent, authorization and authoritative receipt. Reconcile uncertain outcomes before dependent writes. Correlate incidents with the observed deployment and send fixes through a new approved objective.
+- **[Engineering memory](../specs/sdlc-engineering-memory.md).** Relate decisions, checks, incidents and attributed usage to the same change, task and attempt identities. Apply source access rules before retrieval or aggregation. Lessons advise planning and cannot grant authority.
+
+Use the existing single-writer atomic persistence model for versioned records and durable claims. Commit state before notifying subscribers or initiating a side effect. Deduplicate by the owning identity and operation key. On restart, reconcile pending claims before scheduling. Preserve existing ungrouped tasks. Never fabricate missing history. Expose authorized snapshots and revisioned updates through the team views. A stale client may inspect permitted history but cannot approve a changed plan or candidate.
+
+The core owns validation, coordination, integrity and decisions. Host capabilities supply facts and execute approved operations. Use existing authenticated mesh operations with explicit capability negotiation and owner-checked Paseo actions. An unavailable capability blocks its dependent operation. Native pairing remains optional. Secrets stay at the enforcement point. No new transport, node administration API or standing external write grant is required.
+
 ---
 
 ## 5. Dual-Protocol Design (A2A 1.0 + MCP)

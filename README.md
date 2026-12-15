@@ -47,6 +47,11 @@ To find advertised egress destinations, use `mesh_discover_peers` with `{"type":
 - [Agent Mesh capability map](docs/architecture/agentmesh-capabilities.md) — Plugin coverage, operator responsibilities and next integration opportunities.
 
 - [Live agent team graph](docs/specs/live-agent-team-graph.md) and [interrupted task recovery](docs/specs/interrupted-task-recovery.md) — Post-release specifications [#18](https://github.com/yaurora/agentmesh/issues/18) and [#19](https://github.com/yaurora/agentmesh/issues/19).
+- [Distributed software delivery](docs/architecture/design.md#43-distributed-software-delivery) — Post-release designs in dependency order.
+  - [Planning and staffing](docs/specs/sdlc-planning-and-staffing.md) ([#20](https://github.com/yaurora/agentmesh/issues/20))
+  - [Quality gates](docs/specs/sdlc-quality-gates.md) ([#21](https://github.com/yaurora/agentmesh/issues/21))
+  - [Delivery and incidents](docs/specs/sdlc-delivery-and-incidents.md) ([#22](https://github.com/yaurora/agentmesh/issues/22))
+  - [Engineering memory](docs/specs/sdlc-engineering-memory.md) ([#23](https://github.com/yaurora/agentmesh/issues/23))
 - [Product Requirements Document (PRD)](docs/product/prd.md) — Goals, non-goals, user journeys, functional/non-functional requirements, and phased milestones.
 - [Architecture & Technical Design](docs/architecture/design.md) — System topology, wire protocols, `HostRuntimeAdapter` contracts, Paseo plugin wiring, failure modes, and security model.
 - [Architecture Decision Records](docs/adr/)

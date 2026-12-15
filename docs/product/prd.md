@@ -43,6 +43,17 @@ These goals follow [release sign-off #17](https://github.com/yaurora/agentmesh/i
 - **Recover interrupted work.** Continue a stopped task from its last verified checkpoint on the original machine or an authorized replacement. Show which work was saved and which steps still need verification. A disconnected worker may still be running. Prevent duplicate execution and preserve the original task history across recovery attempts.
 - **Live agent team graph.** Show every participating machine and agent the viewer is authorized to see, including each agent's role, actual provider, delegated tasks and current progress. Show who delegated each task, where work is waiting and when progress was last confirmed. Keep interrupted tasks visible during recovery, including changes of worker.
 
+### Distributed software delivery
+
+After the team graph and recovery, a lead should be able to take an objective from planning through independent verification, human-approved release and learning. These are post-release requirements. They do not change the current release gate. See the [architecture and data flow](../architecture/design.md#43-distributed-software-delivery).
+
+- **[Plan and staff a change](../specs/sdlc-planning-and-staffing.md).** Review requirements, affected repositories, ownership, placement constraints and budget before parallel execution. Block conflicting writes and unsupported assignments. Changes to scope require renewed approval.
+- **[Verify acceptance](../specs/sdlc-quality-gates.md).** Trace every criterion to current evidence from authorized reviewers and test environments. Missing required evidence blocks delivery. Allow bounded repairs without weakening gates.
+- **[Deliver and investigate](../specs/sdlc-delivery-and-incidents.md).** Integrate isolated changes in dependency order, verify the combined candidate and require distinct approvals for external writes. Track observed releases, pause promotion on regressions and reproduce incidents safely.
+- **[Reuse knowledge and measure results](../specs/sdlc-engineering-memory.md).** Reuse approved, attributable project knowledge. Report delivery time, waits, acceptance, escaped defects, interventions, recovery, cost, rework and requirements coverage with explicit populations and gaps.
+
+**End-to-end acceptance.** A lead can trace a requirement through two repositories, independent review, a failed and repaired check, the actual deployed artifact and a verified lesson. A missing mobile check prevents delivery. A changed candidate invalidates approval. Restarting after an uncertain write cannot repeat it. Operators with less access see only their authorized evidence and metrics.
+
 ---
 
 ## 3. Target Personas & Core User Journeys

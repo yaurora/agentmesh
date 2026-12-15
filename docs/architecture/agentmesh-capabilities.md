@@ -2,6 +2,8 @@
 
 This integration review covers [google/agentmesh at 2cd63a2][upstream] on 2026-12-15. **Current** describes this checkout. **Proposed** identifies experiments, without changing release gates or the approved [team graph](../specs/live-agent-team-graph.md) and [recovery](../specs/interrupted-task-recovery.md) specs.
 
+The [distributed SDLC design](design.md#43-distributed-software-delivery) specifies the approved product workflows that build on this review. It leaves ACP attachment, enterprise deployments and preview integrations separate from the delivery requirements.
+
 ## What a team lead can see
 
 A Codex lead wants Antigravity to implement a change on a devbox and Pi to verify it on a separate machine. The lead needs three different kinds of evidence.
