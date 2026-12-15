@@ -172,6 +172,25 @@ services:
 
 > **Deployment gate (#3)** — Follow the [two-machine validation runbook](../runbooks/m0.md). Before enabling remote execution, callbacks or native pairing, verify on two real nodes that `target_auth_path` injects the bearer for both protocols, including card probes. Prove the forwarding node strips attacker-supplied `X-Peer-Id` values and sets that header from the authenticated mesh identity. The bearer authenticates the local bridge client only. A forged ID behind a valid bearer could impersonate another peer. Keep the services unpublished until these guarantees hold. Missing bearer injection must fail closed even on loopback.
 
+#### Single-host transport observations for #3
+
+On 2026-12-15, two separate `agentmesh-node` processes built from `2cd63a2940231ab78ecb3b906af96bb149bce935` with the [peer-binding patch](#peer-bound-task-credentials) ran on macOS 26.5.1 arm64. They used independent temporary identities, upstream's mock enrollment service and router, a direct loopback peer connection, and the [M0 probe](../runbooks/m0.md) over the caller's Unix socket. This run used node-level authorization.
+
+- All 14 backend requests carried the expected `Authorization` bearer from `target_auth_path`. Four local startup requests had no peer ID, including MCP initialization and Agent Card retrieval.
+- All ten remote requests carried exactly one `X-Peer-Id` matching the caller. The second round supplied the provider ID as a conflicting header on every request. The backend still received the caller ID.
+- Both routes also carried `X-Mesh-Actor-Node`, `X-Mesh-Origin`, `X-Mesh-Principal`, `X-Mesh-Roles`, `X-Forwarded-Host` and `X-Forwarded-Proto`. No dedicated OIDC subject or label header appeared. The observer retained header names only. This does not establish the meaning of principal or role values.
+- Both Agent Cards advertised JSON-RPC 1.0 at the rewritten local mesh path for the provider and service. Both synthetic `GetTask` calls succeeded.
+
+Single observations in milliseconds, including MCP initialization and echo, are shown below. These timings characterize this loopback run only.
+
+| Request | Normal | Conflicting peer ID |
+| --- | ---: | ---: |
+| MCP | 41 | 74 |
+| Agent Card | 21 | 17 |
+| A2A GetTask | 24 | 14 |
+
+The two-host deployment gate remains open. Separate NATs, production enrollment, the selected network path, and a real Paseo workspace listing and prompt through `mcp-stdio` still require verification.
+
 ### 3.3 Read-only MCP inspection (#5)
 
 The plugin serves [stateless Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) at `POST /mcp` on IPv4 loopback. The bridge creates a persistent 32-byte random secret encoded as hex at `$PASEO_HOME/plugins/agentmesh/bridge.token` (default home `~/.paseo`). The [node reads the raw file](https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/internal/node/backend_target.go) and supplies `Authorization: Bearer <token>`. The bridge checks the token before dispatch, including probes. Missing or incorrect credentials return 401. Unsafe files prevent binding. Windows requires an owner-only ACL. Logs use fixed diagnostics and omit SDK payloads and credentials.
