@@ -104,7 +104,7 @@ export class AgentMeshClient {
     return evidence.roles;
   }
 
-  async callMcp(peer: string, service: string, name: string, args: Record<string, unknown>) {
+  async callMcp(peer: string, service: string, name: string, args: Record<string, unknown>, onDispatch?: () => void) {
     const status = this.status();
     if (!status.ready) throw status.error ?? new MeshError("UNREADY", "Wait for mesh discovery.");
     const options = await connect(this.#config);
@@ -113,7 +113,7 @@ export class AgentMeshClient {
     const access = new TaskAccess(peer, "mcp", service, name);
     try {
       const scoped = await access.authorize(options, `/mesh/${peer}/mcp/${service}`);
-      return await callMcp(scoped, peer, service, name, args);
+      return await callMcp(scoped, peer, service, name, args, onDispatch);
     } finally {
       await access.revoke();
     }

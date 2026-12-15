@@ -3,7 +3,7 @@ import { request as httpsRequest, type RequestOptions } from "node:https";
 import { httpError, invalidResponse, MeshError } from "../client/errors.js";
 import { object } from "./inspection.js";
 
-export async function callMcp(options: RequestOptions, peer: string, service: string, name: string, args: Record<string, unknown>) {
+export async function callMcp(options: RequestOptions, peer: string, service: string, name: string, args: Record<string, unknown>, onDispatch?: () => void) {
   if (!/^[\w-]+$/.test(peer) || !/^[\w-][\w.-]*$/.test(service)) invalidResponse();
   const path = `/mesh/${peer}/mcp/${service}`;
   const send = options.socketPath ? httpRequest : httpsRequest;
@@ -51,6 +51,7 @@ export async function callMcp(options: RequestOptions, peer: string, service: st
     if (init?.id !== 1 || !["2025-11-25", "2025-06-18", "2025-03-26"].includes(version)) invalidResponse();
     headers["Mcp-Protocol-Version"] = version;
     await exchange("notifications/initialized", {});
+    onDispatch?.();
     const response = await exchange("tools/call", { name, arguments: args }, 2);
     if (response?.jsonrpc !== "2.0" || response.id !== 2 || response.result?.isError) invalidResponse();
     if (response.error) {

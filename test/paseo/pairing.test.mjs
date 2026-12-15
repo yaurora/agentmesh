@@ -35,7 +35,7 @@ test("two Paseo peers register only fresh approved offers and confirm identity c
       calls.push(patch);
       if (patch.enabled === false) return { ...saved, enabled: false };
       if (!patch.replaceIdentity) return { ...saved, error: { code: "server_id_mismatch" } };
-      return reportedServerId ? { ...saved, serverId: reportedServerId } : saved;
+      return reportedServerId !== undefined ? { ...saved, serverId: reportedServerId } : saved;
     },
     async remove(id) { assert.equal(id, "r1"); saved = undefined; },
   };
@@ -74,9 +74,10 @@ test("two Paseo peers register only fresh approved offers and confirm identity c
   await assert.rejects(local.rpc("mesh.pair", retry), /Refresh/);
   assert.equal(calls.length, count);
 
-  const fresh = await local.rpc("mesh.pair", input);
-  reportedServerId = "unexpected";
-  await assert.rejects(local.rpc("mesh.pair", { ...input, confirmServerId: fresh.serverId,
-    confirmationId: fresh.confirmationId }), /identity/);
-  assert.deepEqual(calls.at(-1), { enabled: false });
+  for (reportedServerId of ["unexpected", null]) {
+    const fresh = await local.rpc("mesh.pair", input);
+    await assert.rejects(local.rpc("mesh.pair", { ...input, confirmServerId: fresh.serverId,
+      confirmationId: fresh.confirmationId }), /identity/);
+    assert.deepEqual(calls.at(-1), { enabled: false });
+  }
 });

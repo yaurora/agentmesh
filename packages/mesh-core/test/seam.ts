@@ -87,7 +87,7 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp", peerI
   const a2a = new Map<string, { port: number; token: string }>();
   const targets = new Map<string, { port: number; token: string }>();
   const scoped: string[] = [];
-  const grants = new Map<string, { service: string; tool?: string }>();
+  const grants = new Map<string, { peer: string; service: string; tool?: string }>();
   const requests: string[] = [];
   const handle: RequestListener = (req, res) => {
     const { pathname, searchParams } = new URL(req.url!, "http://localhost");
@@ -101,8 +101,8 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp", peerI
     const grant = typeof auth === "string" && grants.get(auth);
     if (grant) {
       scoped.push(grant.tool ?? grant.service);
-      const [, protocol, service] = /^\/mesh\/[^/]+\/(mcp|a2a)\/([^/]+)/.exec(pathname) ?? [];
-      if (grant.service !== protocol + "://" + service) return send(403, {});
+      const [, targetPeer, protocol, service] = /^\/mesh\/([^/]+)\/(mcp|a2a)\/([^/]+)/.exec(pathname) ?? [];
+      if (grant.peer !== targetPeer || grant.service !== protocol + "://" + service) return send(403, {});
     } else if (transport === "tcp" ? auth !== `Bearer ${secret}` : auth !== undefined) return send(401, auth);
     const fault = faults.get(pathname);
     if (fault) return send(fault.status, fault.body ?? auth);
@@ -115,12 +115,12 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp", peerI
         if (form.get("grant_type") !== "urn:ietf:params:oauth:grant-type:token-exchange" || form.get("seal") !== "true") return send(400, {});
         const tar = JSON.parse(form.get("options")!);
         const ttl = Date.parse(tar.expire_time) - Date.now();
-        if (!(ttl > 0 && ttl <= 300_000) || tar.rules?.length !== 1) return send(400, {});
+        if (!tar.target_peer_id || !(ttl > 0 && ttl <= 300_000) || tar.rules?.length !== 1) return send(400, {});
         const key = Buffer.from("credential-" + requests.length).toString("base64");
         const [rule] = tar.rules;
-        grants.set("Bearer " + key, { service: rule.allowed_services[0], tool: rule.operation?.allowed_tools?.[0] });
+        grants.set("Bearer " + key, { peer: tar.target_peer_id, service: rule.allowed_services[0], tool: rule.operation?.allowed_tools?.[0] });
         send(200, { token_type: "Bearer", issued_token_type: "urn:agentmesh:params:oauth:token-type:biscuit",
-          access_token: key, expires_in: Math.ceil(ttl / 1000) });
+          target_peer_id: tar.target_peer_id, access_token: key, expires_in: Math.ceil(ttl / 1000) });
       });
       return;
     }

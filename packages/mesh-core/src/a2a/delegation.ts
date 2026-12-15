@@ -58,7 +58,8 @@ export class A2AClient {
       }
     } catch (error) {
       if (this.#shutdown.signal.aborted || this.tasks.store.get(row.meshTaskId)?.state === "canceled") return;
-      if (error instanceof MeshError && (error.code === "UNREACHABLE" || error.code === "UNREADY")) return;
+      if (error instanceof MeshError && (error.code === "UNREACHABLE" || error.code === "UNREADY" ||
+          error.status === 502 || error.status === 503 || error.status === 504)) return;
       await this.#record(row, { state: "failed", remoteTaskId: row.remoteTaskId!, lastSummary: "Check remote A2A access and task status." })
         .catch(() => { /* Leave the durable record pending for reconciliation. */ });
     } finally {

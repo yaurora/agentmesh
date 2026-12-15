@@ -6,7 +6,7 @@ The plugin talks to the local mesh node. The node routes requests to a peer, whe
 
 ## Setup
 
-Use Paseo 0.21.3 or later and an enrolled agentmesh-node on each machine. Choose the projects to share in Mesh settings. The default list is empty. Check the generated service definitions against the node configuration and run Doctor. Keep the bridge token file private.
+Use Paseo 0.21.3 or later and an enrolled agentmesh-node on each machine. Task delegation requires the peer binding extension on the issuing and serving nodes. The repository includes the node patch and build instructions. An incompatible token exchange stops delegation. Choose the projects to share in Mesh settings. The default list is empty. Check the generated service definitions against the node configuration and run Doctor. Keep the bridge token file private.
 
 On macOS and Linux the default connection uses an owner-only Unix socket. Windows uses loopback mutual TLS with a trusted CA, client certificate, private key and api-token file. Restrict those files to the daemon account. The node and plugin must use matching ports.
 

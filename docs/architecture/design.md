@@ -424,7 +424,7 @@ Pairing defaults to `off`. The callee requires a trusted caller ID and refreshes
 
 `mesh.unpair` removes the local host registration. Remove a manual grant separately on the callee to prevent re-pairing.
 
-**Identity pinning invariant:** Subsequent pairing refreshes MUST NOT pass `replaceIdentity: true` automatically. A changed server ID prompts operator verification. The daemon retains the exact offer in memory for 60 seconds. Confirmation requires the server ID and a single-use confirmation ID bound to that peer, service, registration and prior pin. Never fetch another offer during confirmation. If Paseo reports a different server ID after registration, request immediate disablement and fail the operation. The SDK cannot atomically assert the expected server ID during registration.
+**Identity pinning invariant:** Subsequent pairing refreshes MUST NOT pass `replaceIdentity: true` automatically. A changed server ID prompts operator verification. The daemon retains the exact offer in memory for 60 seconds. Confirmation requires the server ID and a single-use confirmation ID bound to that peer, service, registration and prior pin. Never fetch another offer during confirmation. If Paseo reports a different server ID after registration or no server ID after explicit identity replacement, request immediate disablement and fail the operation. The SDK cannot atomically assert the expected server ID during registration.
 
 ---
 
@@ -490,6 +490,9 @@ Every failure boundary is **fail-closed**; silent fallback to local execution or
 
 | Failure Scenario | Detection | Required Behavior |
 | :--- | :--- | :--- |
+| Callback listener startup fails | Task store, token or port unavailable | Return `BRIDGE_UNAVAILABLE` from status and peer queries. Publish task handlers only after a successful bind. Reapply settings or reload after correcting the problem. |
+| Delegation rejected before spawn dispatch | Workspace setup, readiness, token exchange or MCP handshake fails | Mark the outbound record failed and stop polling. Retrying the same idempotency key reuses the record. A lost reply after dispatch leaves the record eligible for reconciliation. |
+| A2A polling interrupted | Node unavailable or gateway returns 502, 503 or 504 | Resume `GetTask` by remote ID on the shared reconciliation timer. Never repeat the original message. |
 | Discovery unavailable | Transport, credentials, probes, catalog or evidence validation failed | Clear peers and return actionable errors from mesh operations. Ordinary local Paseo sessions still open. |
 | Mesh policy denies service call (`401`/`403`) | HTTP status from `/mesh/{peer}/...` | Return explicit policy-denied error naming `peerId` and `type://name`; do not retry blindly. |
 | Callee receives request for non-allowlisted project/path | Inbound adapter check | Reject with `403` (`project_not_allowlisted`); never fall back to arbitrary `cwd`. |
@@ -507,4 +510,22 @@ Every failure boundary is **fail-closed**; silent fallback to local execution or
 3. **No credential leakage in discovery:** Node labels and A2A Agent Cards expose only capability metadata and project slugs — never file paths containing usernames/secrets, API keys, or Paseo pairing offers.
 4. **Prompt-injection containment on inbound tasks:** Inbound mesh tasks run with explicit `toolPolicy` or human approval by default; operators must opt in explicitly before allowing unattended `full-access` execution from remote peers.
 5. **Auditability:** Inbound spawns, permission decisions and pairing grants emit structured `console.info` events with `timestamp`, `callerPeerId`, `meshTaskId`, `projectId` and `outcome`. Pairing uses null task and project IDs. Do not log request bodies, credentials, permission content or offers.
-6. **Task credentials:** For MCP operations carrying `meshTaskId` and outbound A2A exchanges, `TaskAccess` uses form-encoded `POST /oauth/token` to request a sealed Biscuit scoped to the service and MCP tool or A2A GET/POST methods. The client pins the peer in the proxy route, accepts `expires_in` from 1 to 300 seconds and supplies the credential in `X-Mesh-Authentication`. Credentials stay in memory. Request revocation with `POST /oauth/revoke` when finishing, closing a stream or replacing a credential. Issuance failure aborts the operation without retrying under the node token. Later operations may mint fresh credentials. TTL limits each credential's use and does not terminate an already running remote agent.
+6. **Task credentials:** For MCP operations carrying `meshTaskId` and outbound A2A exchanges, `TaskAccess` uses form-encoded `POST /oauth/token` to request a sealed Biscuit scoped to the target peer, service and MCP tool or A2A GET/POST methods. The client also pins the peer in the proxy route, accepts `expires_in` from 1 to 300 seconds and supplies the credential in `X-Mesh-Authentication`. Credentials stay in memory. Request revocation with `POST /oauth/revoke` when finishing, closing a stream or replacing a credential. Issuance failure aborts the operation without retrying under the node token. Later operations may mint fresh credentials. TTL limits each credential's use and does not terminate an already running remote agent.
+
+### Peer-bound task credentials
+
+The [pinned node schema](https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/api/agentmesh.proto#L1133-L1174) has no per-task peer restriction. The [companion patch](../../patches/agentmesh-node-peer-binding.patch) extends the Go node with `TaskAuthorizationRule.target_peer_id` (field 5). This is a local extension. Stock nodes reject unknown token options or unknown fields in received task blocks.
+
+The issuer validates the canonical libp2p ID and seals it into the task block. The client requires the same ID in the local exchange response before using the token. A missing or different ID triggers revocation and aborts the call. Each patched provider checks every bound block against its own libp2p identity, including MCP stream authorization. A missing identity or mismatched peer denies the request even when the service and operation match. Use compatible issuing and serving nodes for all delegated calls, including callbacks. Discovery requires no patch. The extension leaves caller identity forwarding verification (#3) open.
+
+Build from a clean, disposable checkout of the pinned upstream revision with Go and `protoc` available. Set `BRIDGE_ROOT` to the absolute path of this repository. The patch uses zero context and must only be applied at the exact revision below.
+
+```sh
+set -eu
+test "$(git rev-parse HEAD)" = 2cd63a2940231ab78ecb3b906af96bb149bce935
+git apply --index --unidiff-zero --whitespace=error "$BRIDGE_ROOT/patches/agentmesh-node-peer-binding.patch"
+GOBIN="$PWD/bin" go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+PATH="$PWD/bin:$PATH" protoc --go_out=. --go_opt=paths=source_relative api/agentmesh.proto
+go test ./internal/node -run '^TestPeerBoundTaskExchange$'
+go build -o ./bin/agentmesh-node ./cmd/agentmesh-node
+```
