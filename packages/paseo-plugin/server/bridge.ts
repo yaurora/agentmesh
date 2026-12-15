@@ -1,4 +1,4 @@
-import { AgentMeshClient, startInspectionBridge, MeshTaskStore, TaskCoordinator, type MeshTaskRecord } from "@agentmesh/core";
+import { A2AClient, AgentMeshClient, startInspectionBridge, MeshTaskStore, TaskCoordinator, type MeshTaskRecord } from "@agentmesh/core";
 import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/server";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -14,6 +14,7 @@ export function registerBridge(server: PluginServerContext) {
   const host = new PaseoRuntimeAdapter();
   const gateway = new Gateway();
   let values: MeshSettings | undefined;
+  let a2a: A2AClient | undefined;
   let tasks: TaskCoordinator | undefined;
   let store: MeshTaskStore | undefined;
   const listeners = new Set<(record?: MeshTaskRecord) => void>();
@@ -24,6 +25,8 @@ export function registerBridge(server: PluginServerContext) {
 
   function update(state?: PluginSettingsState<typeof meshSettings.schema>) {
     const current = ++generation;
+    a2a?.dispose();
+    a2a = undefined;
     tasks?.stop();
     tasks = undefined;
     for (const listener of listeners) listener();
@@ -61,6 +64,8 @@ export function registerBridge(server: PluginServerContext) {
       if (current !== generation) return;
       tasks = new TaskCoordinator({ client, host, store, allowedProjectIds, serviceName: state.values.mcpServiceName });
       for (const listener of listeners) listener();
+      a2a = new A2AClient(client, tasks);
+      void client.refresh().then(() => a2a?.reconcile()).catch(() => {});
       const next = await startInspectionBridge({ client, host, tasks, dataDir, port: bridgePort, allowedProjectIds });
       if (current === generation) { bridge = next; tasks.start(); }
       else await next.close();
@@ -79,6 +84,7 @@ export function registerBridge(server: PluginServerContext) {
   return {
     host, dataDir, gateway, settingsLoaded,
     get values() { return values; },
+    get a2a() { return a2a; },
     get tasks() { return tasks; },
     subscribeTasks(listener: (record?: MeshTaskRecord) => void) {
       listeners.add(listener);

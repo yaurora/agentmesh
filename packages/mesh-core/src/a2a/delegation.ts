@@ -1,0 +1,79 @@
+import { randomUUID } from "node:crypto";
+import type { AgentMeshClient } from "../client/discovery.js";
+import { MeshError } from "../client/errors.js";
+import type { TaskCoordinator } from "../tasks/coordinator.js";
+import type { MeshTaskRecord } from "../tasks/store.js";
+import type { A2ARequest, A2AUpdate } from "./client.js";
+
+export class A2AClient {
+  readonly #shutdown = new AbortController();
+  readonly #active = new Set<string>();
+
+  constructor(private readonly client: AgentMeshClient, private readonly tasks: TaskCoordinator) {}
+
+  dispose() {
+    this.#shutdown.abort();
+  }
+
+  async call(input: A2ARequest, callerAgentId: string, workspaceId?: string | null) {
+    const status = this.client.status();
+    if (!status.ready || this.#shutdown.signal.aborted) throw new MeshError("UNREADY", "Check mesh readiness.");
+    const updates = this.client.delegateA2A(input, this.#shutdown.signal);
+    const initial = await updates.next();
+    if (initial.done) throw new MeshError("INVALID_RESPONSE", "Expected a remote A2A task or message.");
+    const meshTaskId = randomUUID();
+    const { remoteTaskId } = initial.value;
+    const now = new Date().toISOString();
+    const row: MeshTaskRecord = {
+      meshTaskId, direction: "outbound", protocol: "a2a", projectId: input.projectId ?? input.serviceName,
+      callerPeerId: status.localPeerId, callerAgentId, calleePeerId: input.peerId, calleeServiceName: input.serviceName,
+      ...(workspaceId ? { localWorkspaceId: workspaceId } : {}), remoteTaskId,
+      state: "submitted", lastSeq: 0, createdAt: now, updatedAt: now,
+    };
+    try {
+      await this.tasks.store.put(row);
+      await this.#record(row, initial.value);
+    } catch (error) {
+      await updates.return();
+      throw error;
+    }
+    void this.#watch(row, updates);
+    return { meshTaskId, peerId: input.peerId, protocol: "a2a", remoteTaskId };
+  }
+
+  async #record(row: MeshTaskRecord, update: A2AUpdate) {
+    await this.tasks.callback(row.calleePeerId, {
+      ...update, meshTaskId: row.meshTaskId, seq: ++row.lastSeq,
+      lastSummary: update.lastSummary || "A2A task " + update.state,
+    });
+    row.state = update.state;
+  }
+
+  async #watch(row: MeshTaskRecord, updates: AsyncGenerator<A2AUpdate>) {
+    this.#active.add(row.meshTaskId);
+    try {
+      for await (const update of updates) {
+        if (update.state !== row.state || update.lastSummary) await this.#record(row, update);
+      }
+    } catch (error) {
+      if (this.#shutdown.signal.aborted) return;
+      if (error instanceof MeshError && (error.code === "UNREACHABLE" || error.code === "UNREADY")) return;
+      await this.#record(row, { state: "failed", remoteTaskId: row.remoteTaskId!, lastSummary: "Check remote A2A access and task status." })
+        .catch(() => { /* Leave the durable record pending for reconciliation. */ });
+    } finally {
+      this.#active.delete(row.meshTaskId);
+    }
+  }
+
+  reconcile() {
+    const status = this.client.status();
+    if (!status.ready || this.#shutdown.signal.aborted) return;
+    for (const row of this.tasks.store.list()) {
+      if (row.protocol !== "a2a" || row.direction !== "outbound" || row.callerPeerId !== status.localPeerId ||
+          !row.remoteTaskId || !["working", "submitted"].includes(row.state) || this.#active.has(row.meshTaskId)) continue;
+      void this.#watch(row, this.client.delegateA2A({
+        peerId: row.calleePeerId, serviceName: row.calleeServiceName, taskId: row.remoteTaskId,
+      }, this.#shutdown.signal));
+    }
+  }
+}
