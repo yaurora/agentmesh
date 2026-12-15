@@ -4,14 +4,15 @@ import { test } from "node:test";
 import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
 import { serverHost } from "./host.mjs";
 
-async function pair(t) {
+const git = { branch: "main", headSha: "abcdef123456", dirty: true, diffStat: "1 file changed, 3 insertions(+)" };
+async function pair(t, notify) {
   const wakeups = [], created = [], events = [];
   const commands = [];
   const agent = {
     async refresh() { return { agent: { status: "running", cwd: "/tmp", pendingPermissions: [] } }; },
     async respondToPermission(args) { events.push(args); },
     async archive() { events.push("archive"); },
-    id: "remote",
+    id: "remote", cwd: "/tmp",
     async send(...args) { wakeups.push(args); },
     timeline: { async refetch(options) {
       events.push(options);
@@ -34,8 +35,10 @@ async function pair(t) {
   async function host(id) {
     const node = await startNode(t, "tcp", id);
     const server = await serverHost(t, node.dataDir, {
+      notify,
       async execCommand(command, args) {
         commands.push([command, ...args]);
+        if (args[0] === "diff") return { stdout: " 1 file changed, 3 insertions(+)\n" };
         return { stdout: "# branch.oid abcdef123456\n# branch.head main\n? change\n" };
       },
       paseo, settings: { paseoPath: "/bin/paseo", nodeTransport: "tcp", nodePort: node.server.address().port,
@@ -86,6 +89,7 @@ test("live task subscribers share transitions, release independently and notify 
   const before = a.node.requests.length;
   await b.server.hook("agent.turn.after", { agent, turnId: "chosen", outcome: { kind: "completed" } });
   await t.waitFor(() => assert.equal(right.at(-1).tasks[0].state, "completed"));
+  assert.deepEqual(right.at(-1).tasks[0].git, git);
   assert.equal(left.length, 1);
   assert.equal(a.node.requests.length, before);
   assert.equal(a.server.alerts.length, 1);
@@ -100,7 +104,7 @@ test("task controls inspect live Git state, preserve prompt behavior and stop wi
   assert.equal((await execute("mesh_send_task", { meshTaskId, prompt: "next", behavior: "steer" })).isError, false);
   assert.deepEqual(wakeups[0], ["next", { activeTurnBehavior: "steer" }]);
   const result = await execute("mesh_task_status", { meshTaskId });
-  assert.deepEqual(result.structuredContent.task.git, { branch: "main", headSha: "abcdef123456", dirty: true });
+  assert.deepEqual(result.structuredContent.task.git, git);
   assert.equal((await execute("mesh_cancel_task", { meshTaskId })).isError, false);
   assert.deepEqual(commands.at(-1), ["/bin/paseo", "agent", "stop", "remote"]);
   assert.ok(!events.includes("archive"));
@@ -126,4 +130,46 @@ test("Paseo permission hooks and the host RPC relay all five kinds and reject re
     await b.server.hook("agent.permission.after", { agent, requestId: request.id });
     assert.equal((await a.server.rpc("mesh.respond-permission", args)).code, "FORBIDDEN");
   }
+});
+
+test("mesh.task-action shows only the delegated activity and cancels without archiving", async t => {
+  const { a, b, commands, meshTaskId, events } = await pair(t);
+  const action = (server, action) => server.rpc("mesh.task-action", { meshTaskId, action });
+  assert.deepEqual(await action(a.server, "activity"), { entries: ["done", "wrong turn"] });
+  for (const host of [a, b]) {
+    const snapshots = [];
+    const remove = await host.server.subscribe("mesh.events", ({ tasks }) => snapshots.push(tasks));
+    assert.deepEqual(snapshots[0][0].git, git);
+    await remove();
+  }
+  await assert.rejects(action(b.server, "cancel"), /outbound/i);
+  assert.deepEqual(await action(a.server, "cancel"), { entries: [] });
+  assert.deepEqual(commands.at(-1), ["/bin/paseo", "agent", "stop", "remote"]);
+  await assert.rejects(action(a.server, "cancel"));
+  assert.ok(!events.includes("archive"));
+});
+
+test("all four notification outcomes preserve task access and Git refresh never repeats a permission alert", async t => {
+  const outcomes = [
+    { status: "sent", notificationId: "sent" }, { status: "suppressed", reason: "focused" },
+    { status: "deduplicated" }, { status: "rate_limited" },
+  ];
+  const warnings = [];
+  t.mock.method(console, "warn", message => warnings.push(message));
+  const { a, b, agent, meshTaskId, wakeups } = await pair(t, () => outcomes.shift());
+  for (let i = 0; i < 4; i++) {
+    const request = { kind: "tool", id: "req-" + i, name: "tool", title: "Private prompt" };
+    await b.server.hook("agent.permission.before", { agent, request });
+    await t.waitFor(() => assert.equal(a.server.alerts.length, i + 1));
+    await a.server.rpc("mesh.task-action", { meshTaskId, action: "activity" });
+    assert.equal(a.server.alerts.length, i + 1);
+    assert.equal(wakeups.length, i + 1);
+    assert.doesNotMatch(JSON.stringify(a.server.alerts.at(-1)), /Private prompt/);
+    assert.deepEqual(await a.server.rpc("mesh.respond-permission", {
+      meshTaskId, permissionId: request.id, decision: "deny",
+    }), { ok: true });
+  }
+  assert.deepEqual(outcomes, []);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /notification limit/);
 });

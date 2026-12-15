@@ -1,6 +1,6 @@
 import type { MeshTaskRecord } from "@agentmesh/core";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { events, type Task } from "../shared/events";
+import { actionRpc, events, type Task } from "../shared/events";
 import type { registerBridge } from "./bridge";
 
 function view(record: MeshTaskRecord): Task {
@@ -46,6 +46,27 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
       for (const publish of subscribers) publish(tasks);
     }
     if (record) void notify(server, record).catch(() => console.warn("Mesh notification delivery failed."));
+  });
+  server.handle(actionRpc, async ({ meshTaskId, action }, { paseo }) => {
+    runtime.host.capture(paseo);
+    const { tasks } = runtime;
+    const record = tasks?.store.get(meshTaskId);
+    if (!tasks || record?.direction !== "outbound" || record.protocol !== "mcp") {
+      throw new Error("Choose an outbound MCP task.");
+    }
+    if (action === "cancel") {
+      if (!["working", "input_required"].includes(record.state)) throw new Error("Task is not active.");
+      await tasks.cancel(meshTaskId);
+      return { entries: [] };
+    }
+    const { entries } = await tasks.status(meshTaskId);
+    const lines = entries.slice(-20).flatMap(entry => {
+      if (typeof entry === "string") return [entry.slice(0, 2000)];
+      if (!entry || typeof entry !== "object") return [];
+      if ("text" in entry && typeof entry.text === "string") return [entry.text.slice(0, 2000)];
+      return "type" in entry && typeof entry.type === "string" ? [entry.type.slice(0, 100)] : [];
+    });
+    return { entries: lines };
   });
   server.handle(events, async (_, { push, paseo, signal }) => {
     runtime.host.capture(paseo);

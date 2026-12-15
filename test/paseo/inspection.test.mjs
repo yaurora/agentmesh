@@ -65,11 +65,13 @@ test("hook-supplied API serves only allowed projects and live changes revoke acc
   await host.open();
   await t.waitFor(async () => assert.deepEqual(await ready(host), []), { timeout: 2000 });
   assert.equal((await inspect(host, "mesh_list_workspaces", { projectId: "repo" })).status, 403);
+  assert.equal((await inspect(host, "mesh_node_info")).data.supportsNativePairing, false);
   const port = await freePort();
-  await host.update({ ...network, bridgePort: port, allowedProjectIds: ["repo"] });
+  await host.update({ ...network, bridgePort: port, allowedProjectIds: ["repo"], pairing: { mode: "manual-approval" } });
   await assert.rejects(ready(host), /fetch failed/);
   await t.waitFor(async () => assert.deepEqual(await ready(host, port), [{ name: "shared", projectId: "repo" }]));
   const info = await inspect(host, "mesh_node_info", {}, port);
+  assert.equal(info.data.supportsNativePairing, true);
   assert.deepEqual(info.data.profiles, [{ id: "review" }]);
   assert.deepEqual(info.data.providers, ["codex"]);
   assert.doesNotMatch(JSON.stringify(info.body), /secret|private|hidden/);

@@ -60,7 +60,10 @@ export function registerBridge(server: PluginServerContext) {
       host.policy = state.values;
       if (!store) {
         store = await MeshTaskStore.open(dataDir);
-        store.subscribe(row => { for (const listener of listeners) listener(row); });
+        store.subscribe((row, previousSeq) => {
+          // Git-only refreshes update subscribers without issuing another task notification.
+          for (const listener of listeners) listener(row.lastSeq === previousSeq ? undefined : row);
+        });
       }
       if (current !== generation) return;
       tasks = new TaskCoordinator({ client, host, store, allowedProjectIds, serviceName: state.values.mcpServiceName });

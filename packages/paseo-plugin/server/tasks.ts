@@ -104,7 +104,7 @@ export function registerTasks(server: PluginServerContext, runtime: ReturnType<t
           if (entry.turnId === turnId && entry.item.type === "assistant_message") summary = entry.item.text;
         }
       }
-      await coordinator.settle(agent.id, outcome.kind, summary);
+      await coordinator.settle(agent.id, outcome.kind, summary, await runtime.host.gitStatus(agent.cwd));
     }),
   ];
   return { tools, async dispose() { for (const remove of removers) await remove(); } };

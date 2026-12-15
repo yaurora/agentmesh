@@ -10,7 +10,7 @@ export interface PendingPermission {
   title?: string;
   description?: string;
 }
-export interface GitStatus { branch?: string; headSha?: string; dirty?: boolean }
+export interface GitStatus { branch?: string; headSha?: string; dirty?: boolean; diffStat?: string }
 
 export const states = ["submitted", "working", "input_required", "completed", "failed", "canceled"] as const;
 export interface MeshTaskRecord {
@@ -48,7 +48,7 @@ function valid(row: unknown): row is MeshTaskRecord {
 // One writer per plugin. Publish the new snapshot only after the atomic rename.
 export class MeshTaskStore {
   readonly #records = new Map<string, MeshTaskRecord>();
-  readonly #listeners = new Set<(record: MeshTaskRecord) => void>();
+  readonly #listeners = new Set<(record: MeshTaskRecord, previousSeq?: number) => void>();
   #writes = Promise.resolve();
 
   private constructor(private readonly path: string) {}
@@ -68,7 +68,7 @@ export class MeshTaskStore {
 
   list() { return structuredClone([...this.#records.values()]); }
   get(id: string) { return structuredClone(this.#records.get(id)); }
-  subscribe(listener: (record: MeshTaskRecord) => void) {
+  subscribe(listener: (record: MeshTaskRecord, previousSeq?: number) => void) {
     this.#listeners.add(listener);
     return () => { this.#listeners.delete(listener); };
   }
@@ -86,8 +86,9 @@ export class MeshTaskStore {
         await rm(tmp, { force: true });
         throw error;
       }
+      const previousSeq = this.#records.get(row.meshTaskId)?.lastSeq;
       this.#records.set(row.meshTaskId, row);
-      for (const listener of this.#listeners) listener(structuredClone(row));
+      for (const listener of this.#listeners) listener(structuredClone(row), previousSeq);
     });
     this.#writes = write.catch(() => {});
     return write;
