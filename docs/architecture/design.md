@@ -79,7 +79,6 @@ agentmesh/
 │   │   │   ├── mcp/               # Inbound Streamable HTTP MCP bridge + outbound MCP caller
 │   │   │   ├── a2a/               # Inbound A2A 1.0 server (card, tasks, SSE) + outbound A2A client
 │   │   │   ├── tasks/             # Durable MeshTaskStore + callback delivery + reconciliation loop
-│   │   │   ├── pairing/           # Policy-gated hybrid pairing protocol schemas
 │   │   │   └── config/            # agentmesh-node.yaml generator + doctor checks
 │   │   └── test/                  # Contract tests with mock HostRuntimeAdapter
 │   ├── paseo-plugin/              # @agentmesh/paseo (Paseo >=0.21.3 trusted plugin)
@@ -96,6 +95,7 @@ agentmesh/
 **Strict dependency & Paseo packaging rules:**
 - `packages/mesh-core` MUST NEVER import `@getpaseo/plugin`, React Native, or Orca APIs. Adapters depend inward on `packages/mesh-core`.
 - Inside `packages/paseo-plugin/`, Paseo enforces hard runtime bundle isolation: `client/` compiles only into the app bundle (importing strictly host-provided modules: `@getpaseo/plugin`, `/client`, `/client/ui`, `@tanstack/react-query`, `react`, `react/jsx-runtime`, `react-native`, `zod`; no `node:*` or DOM lib outside `client/web.ts`), `server/` compiles only into the daemon bundle, `shared/` contains only Zod contracts and plain values, and **no code modules may live at the plugin root** outside `index.client.tsx` and `index.server.ts`.
+- `npm run package:paseo` stages `dist/paseo/` with a server entry re-exporting `server/agentmesh.js`, a bundled core and runtime dependencies, host-provided SDK modules, client/shared sources and `npm-shrinkwrap.json`. Install the staged package independently with `npm ci --omit=dev --ignore-scripts`.
 - Because Paseo ignores monorepo workspace aliases outside the plugin folder on standalone Git (`git:owner/repo:packages/paseo-plugin`) or npm installs, release distributions MUST ship `@agentmesh/core` either as a locked production dependency (`npm-shrinkwrap.json` for npm; committed `package-lock.json` + manifest `"build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]]` for Git) or bundled into `packages/paseo-plugin/server/`.
 
 ---
@@ -120,9 +120,9 @@ The client reads four operator-provisioned files from `dataDir` on each TCP refr
 | `ready: true`, `localPeerId`, `peers` | `mesh.peers` and `mesh_discover_peers` return the same filtered data. Each peer carries `peerId`, `labels` and services with `type` and `name`. Zero matches is a successful result. |
 | `ready: false`, structured error, no peers | Clear prior results. Surface the error code, safe message and HTTP status when present. Never substitute an empty success or run a mesh request locally. |
 
-The server owns a single polling client and stops it on disposal. `agent.open.before` and `mesh.status` call `client.status()` to read cached readiness and identity without copying the peer list. Local sessions can open in all three states. Only a complete successful refresh restores readiness.
+The server owns a single polling client and stops it on disposal. `agent.open.before` and `mesh.status` call `client.status()` to read cached readiness and identity without copying the peer list. Ordinary unwrapped sessions can open in all three states. Only a complete successful refresh restores readiness.
 
-**Paseo discovery (#4).** The server resolves `AGENTMESH_DATA_DIR` or the [node's default user configuration directory](https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/internal/node/store.go). The server maps initial startup to the wire error code `STARTING`. `mesh.status` takes an empty object and returns readiness plus the local peer ID or a safe error. `mesh.peers` and `mesh_discover_peers` accept optional `type` and `labels` and include a peer list. The tool sets `isError` when discovery is unavailable. The Mesh screen queries the daemon cache by host ID. Only the core performs network discovery.
+**Paseo discovery (#4).** The server resolves `AGENTMESH_DATA_DIR` or the [node's default user configuration directory](https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/internal/node/store.go). The server maps initial startup to the wire error code `STARTING`. `mesh.status` takes an empty object and returns readiness plus the local peer ID or a safe error. Once ready, the RPC separately queries the gateway for `zone`. A 404 omits the mode. Other gateway errors surface as `zoneError`. The open hook never waits on this query. `mesh.peers` and `mesh_discover_peers` accept optional `type` and `labels` and include a peer list. The tool sets `isError` when discovery is unavailable. The Mesh screen queries the daemon cache by host ID. Only the core performs network discovery.
 
 **Setup and recovery (#6).** Doctor uses the same core checks and identifies the failing step, including credential access, certificate trust or expiry, bearer rejection, readiness and peer evidence. Show file names and remediation without exposing file contents. After an operator rotates credentials, the next refresh reads the replacement files. Keep the plugin bridge's inbound `bridge.token` separate from the node's `api-token`.
 
@@ -143,7 +143,7 @@ Verified `agentmesh-node` HTTP endpoints used by `@agentmesh/core`:
 
 Because `google/agentmesh` forbids runtime service registration by security design, each Paseo node runs a single local plugin HTTP server bound strictly to `127.0.0.1:<port>` (default `127.0.0.1:6780`) with a randomly generated per-install secret saved with mode `0600` at `<paseo-home>/plugins/agentmesh/bridge.token`.
 
-The node's `agentmesh-node.yaml` exposes two static services pointing at that loopback bridge:
+The node's `agentmesh-node.yaml` exposes two static services pointing at that loopback bridge. [One service name can serve only one type](https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/reference/node-config.md#services). The generator uses distinct defaults `mcpServiceName: "paseo"` and `a2aServiceName: "paseo-a2a"`. Copy the generated services into the existing node config, preserving other services and policies. Set `nodeConfigPath` to the absolute path for Doctor if the config is outside the plugin process's working directory. The default is `./agentmesh-node.yaml`. Doctor compares each name, type, target and token path without echoing unrelated YAML.
 
 ```yaml
 version: "v1alpha1"
@@ -164,13 +164,13 @@ services:
     target_auth_path: "/home/user/.paseo/plugins/agentmesh/bridge.token"
 
   - type: a2a
-    name: paseo
+    name: paseo-a2a
     description: "Paseo A2A 1.0 coding-agent endpoint"
     target_url: "http://127.0.0.1:6780/a2a"
     target_auth_path: "/home/user/.paseo/plugins/agentmesh/bridge.token"
 ```
 
-> **M0 Verification Item:** Confirm during M0 whether `agentmesh-node` forwards caller identity headers (peer ID, OIDC subject, roles, labels) to `target_url` backends, and whether `target_auth_path` applies to `type: a2a` identically to `type: mcp` / `inference`. If `a2a` does not inject `target_auth_path`, protect `/a2a` via loopback-only binding + optional shared mesh policy / local socket proxy and update this section before M1 implementation.
+> **Deployment gate (#3)** — Before enabling remote execution, callbacks or native pairing, verify on two real nodes that `target_auth_path` injects the bearer for both protocols, including card probes. Prove the forwarding node strips attacker-supplied `X-Peer-Id` values and sets that header from the authenticated mesh identity. The bearer authenticates the local bridge client only. A forged ID behind a valid bearer could impersonate another peer. Keep the services unpublished until these guarantees hold. Missing bearer injection must fail closed even on loopback.
 
 ### 3.3 Read-only MCP inspection (#5)
 
@@ -178,19 +178,23 @@ The plugin serves [stateless Streamable HTTP](https://modelcontextprotocol.io/sp
 
 Host settings `mesh` v1 default to `nodeTransport: "auto"` (platform default), `nodeDataDir: null` (use the node directory from §3.1), `nodePort: 8080` (TCP), `bridgePort: 6780`, `paseoPort: null` (resolve the local listener using the CLI) and `allowedProjectIds: []`. Supply an absolute path to override the node directory. Settings changes retire the previous listener and refresh discovery. Invalid settings close the listener and surface `INVALID_SETTINGS`. Changing the bridge port also requires updating the node's static target.
 
+The Agent Mesh settings screen saves non-secret host settings with revision checks. Use absolute paths for `nodePath` and `paseoPath` overrides. Inbound tasks default to provider `codex`, `defaultModel: null` and `toolPolicy: { preapproved: [], unmatched: "ask" }`. Operators may list exact tool or MCP server/tool pairs for preapproval and select `deny` for unmatched requests. Gateway wrapping, raw mesh MCP injection and pairing all default off.
+
 The server supports initialization, notifications, ping and tool listing without opening a Paseo client. Inspection requires a ready discovery snapshot. Host or node unavailability returns 503. The plugin always connects its owned client to `127.0.0.1`, even when the CLI reports a wildcard listener. The first callback supplies the shared host API for subsequent calls. Cleanup closes only the owned client.
 
 - `mesh_node_info({})` returns the peer ID, adapter runtime and version, available provider and profile IDs, pairing support and allowed projects. Discover verified labels through peer evidence.
 - `mesh_list_projects({})` returns allowed project IDs and names.
 - `mesh_list_workspaces({ projectId })` requires one allowed ID. Results include workspace ID, project ID, name and optional branch. The bridge filters host results independently and omits paths, remotes and raw config.
 
-Path arguments and out-of-scope projects return 403. The parser treats `X-Peer-Id` as an optional, untrusted hint pending #3. Malformed hints are rejected. No header or argument grants project access. Execution and callbacks remain outside #5.
+Path arguments and out-of-scope projects return 403. Read-only inspection can omit `X-Peer-Id`. Malformed values are rejected. MCP task operations, callbacks, pairing and A2A task requests require the trusted peer ID from §3.2 and reject a missing ID with 403. Project access remains limited by the host allowlist.
 
 ---
 
 ## 4. Core Interface Contracts (`@agentmesh/core`)
 
 ### 4.1 `HostRuntimeAdapter`
+
+The following interface is the target capability model. The current implementation separates discovery and inspection in [`HostRuntimeAdapter`](../../packages/mesh-core/src/adapter/host-runtime.ts) from execution in [`TaskHost`](../../packages/mesh-core/src/tasks/coordinator.ts). Native pairing uses the Paseo adapter.
 
 ```ts
 export interface HostProject {
@@ -292,13 +296,16 @@ export interface HostRuntimeAdapter {
 
 ### 4.2 Durable Task Correlation (`MeshTaskRecord`)
 
-Both caller and callee persist task records (SQLite WAL or atomic JSONL under `<plugin-data-dir>/tasks.db`) so reloads and daemon restarts never drop active work:
+Both caller and callee persist task correlations in `$PASEO_HOME/plugins/agentmesh/tasks.json`. [MeshTaskStore](../../packages/mesh-core/src/tasks/store.ts) serializes writes from a single plugin process, writes a full JSON array to an exclusive sibling file (Unix mode `0600`), renames it atomically and only then notifies subscribers. A missing file starts empty. A malformed store prevents startup. The store uses Node filesystem APIs without a native database dependency. Reconciliation uses persisted peer, task and sequence identifiers after a restart.
+
+The following sketch summarizes the record. The linked store defines the exact schema. MCP callbacks check the callee peer and sequence number before queuing wakeups. Reconciliation polls existing tasks to recover missed updates.
 
 ```ts
 export interface MeshTaskRecord {
-  meshTaskId: string;               // UUID generated by caller (or callee for external A2A)
+  meshTaskId: string;               // caller UUID or peer/message-derived ID for inbound A2A
   direction: "outbound" | "inbound";
   protocol: "mcp" | "a2a";
+  projectId: string;
   callerPeerId: string;
   callerServiceName?: string;       // e.g. "paseo" for push callback routing
   callerAgentId?: string;           // local agent to wake via deliverWakeup()
@@ -310,7 +317,8 @@ export interface MeshTaskRecord {
   state: "submitted" | "working" | "input_required" | "completed" | "failed" | "canceled";
   lastSeq: number;                  // monotonic sequence for idempotent callbacks
   lastSummary?: string;
-  artifacts?: MeshTaskArtifact[];   // git branch/SHA, diff summary, text output
+  pendingPermission?: PendingPermission;
+  git?: GitStatus;                  // branch, head SHA and dirty state
   createdAt: string;
   updatedAt: string;
 }
@@ -320,12 +328,13 @@ export interface MeshTaskRecord {
 
 ## 5. Dual-Protocol Design (A2A 1.0 + MCP)
 
-### 5.1 Inbound & Outbound A2A 1.0 (`a2a://paseo`)
+### 5.1 Inbound & Outbound A2A 1.0 (`a2a://paseo-a2a`)
 
 `google/agentmesh` fetches `/.well-known/agent-card.json` from `target_url` and rewrites interface URLs to `/mesh/<peer-id>/a2a/<name>/...`. The bridge serves an A2A 1.0–compliant server with:
 
 - **Agent Card (`GET /a2a/.well-known/agent-card.json`):**
-  - Advertises A2A 1.0 format, node identity/label summary, capabilities (`streaming: true`, `pushNotifications: false` in M1 / optional in M3), and skills derived from allowlisted projects (e.g., `code-task`, `code-review`, `run-checks`) without exposing local filesystem paths or secrets.
+  - Advertises a 1.0 `JSONRPC` interface, `streaming: true`, `pushNotifications: false` and `code-task:<projectId>` skills derived from allowlisted projects. Requests select a project via `metadata.projectId`.
+- **Inbound JSON-RPC (`POST /a2a`)** supports `SendMessage`, `SendStreamingMessage`, `GetTask`, `SubscribeToTask` and `CancelTask`. The table below uses normalized state names. JSON task states use the `TASK_STATE_*` enum.
 - **Task State Mapping:**
 
 | Paseo / Host Agent State | A2A 1.0 Task State | Notes |
@@ -337,7 +346,8 @@ export interface MeshTaskRecord {
 | Turn failed or process crashed | `failed` | Includes sanitized error diagnostics |
 | Canceled by caller or operator | `canceled` | Triggers `cancelAgent()` on callee |
 
-- **Outbound A2A 1.0 client:** Allows local Paseo agents to invoke *any* `type: a2a` service on the mesh (another Paseo daemon, an `a2a-serve` ops expert, or a future Orca node) through the same async delegation + wakeup loop.
+- **Outbound A2A 1.0** accepts rewritten `JSONRPC` and `HTTP+JSON` interfaces. The client validates the path under the selected peer and service, ignores the card's authority and connects only through the local node. It streams when advertised and uses bounded polling for non-streaming tasks or interrupted streams with a known task ID.
+- **Git artifacts** require an allowlisted workspace sharing the project's real Git common directory. `git diff HEAD` captures tracked changes only. Hidden, credential-like and binary paths are skipped. The patch includes at most 100 eligible paths and 32 KiB of text, with truncation indicated. Secret-pattern filtering is best effort. Only allow projects whose changes may be shared with the caller.
 
 ### 5.2 Inbound & Outbound MCP (`mcp://paseo`)
 
@@ -360,7 +370,7 @@ sequenceDiagram
 
   UserA->>PluginA: mesh_spawn_task(peer=B, project="billing", worktree=true, prompt)
   PluginA->>PluginA: Persist MeshTaskRecord (state=submitted)
-  PluginA->>Mesh: POST /mesh/peerB/mcp/paseo (mesh_spawn_agent + callerPeerId + meshTaskId)
+  PluginA->>Mesh: POST /mesh/peerB/mcp/paseo (mesh_spawn_agent + meshTaskId)
   Mesh->>PluginB: Authenticated request over Noise libp2p
   PluginB->>PluginB: Validate project allowlist + policy
   PluginB->>AgentB: Create git worktree + spawn agent
@@ -410,6 +420,10 @@ sequenceDiagram
   PluginA-->>Op: Peer B now available as native Paseo Connected Host
 ```
 
+Pairing defaults to `off`. The callee requires a trusted caller ID and refreshes peer evidence. In `manual-approval`, explicit entries in `approvedPeerIds` remain authorized until removed. A configured Tailscale URL has priority. With no such URL, explicit `relay: true` permits a fresh relay offer. Running `paseo daemon pair --relay --json` can enable relay on the daemon. The plugin provides no expiry guarantee for the offer. Keep it secret. In `tailscale-trusted-roles`, require an evidence role in `trustedRoles` and a configured Tailscale URL. This mode cannot grant a relay offer.
+
+`mesh.unpair` removes the local host registration. Remove a manual grant separately on the callee to prevent re-pairing.
+
 **Identity pinning invariant:** Subsequent pairing refreshes MUST NOT pass `replaceIdentity: true` automatically; if Peer B's Paseo `serverId` changed unexpectedly, surface a security warning requiring explicit operator confirmation.
 
 ---
@@ -421,24 +435,24 @@ Verified against Paseo `0.21.3` (`@getpaseo/plugin@0.21.3`, `@getpaseo/client@0.
 ### 7.1 Server Entry (`index.server.ts`)
 - **Startup & `PaseoApi` lifecycle:**
   - Load non-secret host-scoped settings via `server.registerSettings(meshSettings)` (`scope: "host"`, `version: 1`, complete defaults on `{}`). Keep `bridge.token` strictly in a `0600` daemon-local file outside `defineSettings` (Paseo settings are plain host JSON, not a secret vault).
-  - Resolve and cache the absolute path of `agentmesh-node` (explicit setting override or startup `PATH` lookup) and `paseo` CLI binary path.
+  - Resolve and cache the absolute path of `agentmesh-node` (explicit setting override or `PATH` lookup). Use `paseoPath` or the daemon's `PATH` for the `paseo` CLI.
   - Initialize `AgentMeshClient` + `MeshTaskStore`, start the loopback bridge HTTP server (`127.0.0.1:<port>` with bearer token validation), and start the low-frequency background peer-cache refresh & task reconciliation loop.
   - **Headless cold-start `PaseoApi` strategy:** Because `PluginServerContext` in Paseo `0.21.3` does not expose `server.paseo` at `contribute(server)` startup (`paseo` is supplied inside hooks, RPCs, subscriptions, and agent tools), `PaseoRuntimeAdapter` captures the subprocess's shared `PaseoApi` on the first callback and lazily connects a dedicated `@getpaseo/client` instance to the local daemon (resolved via `paseo daemon status --json` or configured loopback endpoint) if an inbound mesh HTTP request arrives before any Paseo callback fires. Both the bridge server and any lazy client are disposed in the async cleanup function returned by `contribute(server)`.
 - **Hook — `agent.open.before` (waiting, 30 s hard ceiling, `< 250 ms` p95 target):**
   - Read cached `agentmesh-node` readiness and cached provider `launchWrap` flags (never block session open on network discovery or `paseo.providers.snapshot()`).
   - Never `await` writes to the opening agent (`setMetadata`, `setLabels`, etc.) inside `agent.open.before` (would deadlock until the 30 s hook timeout).
-  - **Optional `wrap` (applies to `interactive` and `history` opens):** If `enableGatewayWrap` is enabled (globally or via `request.metadata["agentmesh.wrap"] === true`), verify the resolved `agentmesh-node` path is an **absolute path** on the daemon host, verify the provider's cached snapshot reports `launchWrap: true`, and verify no conflicting `request.wrap` is already set before returning `wrap: [absAgentMeshNodePath, "wrap", "--"]`. Never return a bare binary name or set `wrap` on a provider with `launchWrap !== true` (both fail the open). Document `paseo plugin require <id>` for operators needing fail-closed wrap enforcement across crashes.
+  - **Optional `wrap` (applies to `interactive` and `history` opens):** If `enableGatewayWrap` is enabled (globally or via `request.metadata["agentmesh.wrap"] === true`), verify the resolved `agentmesh-node` path is an **absolute path** on the daemon host, verify the provider's cached snapshot reports `launchWrap: true`, and verify no conflicting `request.wrap` is already set before returning `wrap: [absAgentMeshNodePath, "wrap", "--"]`. Never return a bare binary name or set `wrap` on a provider with `launchWrap !== true` (both fail the open). A cold or unsupported provider cache and existing wrappers reject the requested wrap. Use `paseo plugin require agentmesh` for fail-closed enforcement across plugin crashes.
   - **Interactive-only injections:** Skip tools, MCP servers, and system prompts when `request.purpose === "history"` or `request.background` (when opted out):
     - If `request.capabilities.tools`: attach `defineAgentTool` tools (`mesh_discover_peers`, `mesh_spawn_task`, `mesh_send_task`, `mesh_task_status`, `mesh_cancel_task`, `mesh_call_a2a`), respecting `request.capabilities.disabledTools` and Paseo's `/^[a-z][a-z0-9_]*$/` (`<= 64` chars) naming rule.
     - If `request.capabilities.mcpServers` and `exposeRawMeshMcp` is enabled: inject `agentmesh: { type: "stdio", command: absAgentMeshNodePath, args: ["mcp-stdio"] }` (only when no name collision exists; returning `mcpServers` when `!request.capabilities.mcpServers` fails the open).
-    - If `request.capabilities.appendSystemPrompt`: append concise mesh routing guidance (current peer ID, trust-zone mode, label-based peer selection).
+    - If `request.capabilities.appendSystemPrompt`: append concise mesh routing guidance (current peer ID or unready status, label-based peer selection, no local substitution).
 - **Observation hooks (non-waiting):**
   - `agent.turn.after`: Ignore deprecated `event.timeline` (`[]`); fetch the settled turn via `paseo.agents.ref(event.agent.id).timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true })`, filter entries where `entry.turnId === event.turnId`, extract final assistant summary + Git status, and emit completion into `@agentmesh/core`.
   - `agent.permission.before` / `agent.permission.after`: Forward pending permissions across all five Paseo kinds (`tool`, `plan`, `question`, `mode`, `other`), leveraging Paseo's ~20 s parent-notification grace period; resolve via `paseo.agents.ref(agentId).respondToPermission({ requestId, response })`.
   - `agent.close.after` / `agent.archive.after`: Reconcile unexpected termination and notify callers.
 - **Agent cancellation (`cancelAgent`):** Because `PaseoAgentHandle` in `@getpaseo/client@0.21.3` does not expose `cancel()`, `PaseoRuntimeAdapter.cancelAgent` runs `execCommand(absPaseoPath, ["agent", "stop", agentId, ...])` to interrupt a running turn cleanly without deleting history/worktrees (and calls `paseo.agents.ref(agentId).archive()` only when `archive: true` is requested), failing closed on error.
 - **Wakeups & notifications:** Always wake calling agents with `paseo.agents.ref(callerAgentId).send(summary, { activeTurnBehavior: "queue" })` (non-agent callers default to `"interrupt"`). Handle all four `server.notifications.send(...)` outcomes (`sent`, `suppressed` with `reason: "focused"`, `deduplicated`, `rate_limited`) and stay within 1,024 UTF-8 bytes each for `open` and `data`.
-- **RPC & Subscriptions (`defineRpc` / `defineSubscription`):** Share one namespace (`mesh.status`, `mesh.peers`, `mesh.tasks`, `mesh.pairNativeHost`, `mesh.unpairNativeHost`, `mesh.doctor`, `mesh.generateNodeConfig`, and subscription `mesh.events`). Async subscription handlers MUST return a cleanup function (returning `undefined` closes immediately) and fan out from a single shared internal event bus rather than creating per-subscriber pollers.
+- **RPC & Subscriptions (`defineRpc` / `defineSubscription`):** Use one lowercase namespace (`mesh.status`, `mesh.peers`, `mesh.task-action`, `mesh.respond-permission`, `mesh.pair`, `mesh.paired`, `mesh.unpair`, `mesh.doctor`, `mesh.generate-node-config`, and subscription `mesh.events`). Async subscription handlers MUST return a cleanup function (returning `undefined` closes immediately) and fan out from a single shared internal event bus rather than creating per-subscriber pollers.
 
 ### 7.2 Client Entry (`index.client.tsx`)
 All components use React Native primitives + Paseo UI kit (`@getpaseo/plugin/client/ui`) + theme tokens (`theme.colors.*`, `theme.fontSize?.<token> ?? <fallback>`, `layout.compact`) with zero DOM globals outside `client/web.ts` and only Paseo's allowlisted client modules. All contribution IDs match `/^[a-z][a-z0-9-]*$/`:
@@ -479,7 +493,7 @@ Every failure boundary is **fail-closed**; silent fallback to local execution or
 | Discovery unavailable | Transport, credentials, probes, catalog or evidence validation failed | Clear peers and return actionable errors from mesh operations. Ordinary local Paseo sessions still open. |
 | Mesh policy denies service call (`401`/`403`) | HTTP status from `/mesh/{peer}/...` | Return explicit policy-denied error naming `peerId` and `type://name`; do not retry blindly. |
 | Callee receives request for non-allowlisted project/path | Inbound adapter check | Reject with `403` (`project_not_allowlisted`); never fall back to arbitrary `cwd`. |
-| Caller laptop sleeps or disconnects during a 10-minute remote task | Callee callback push fails | Callee retries callback with exponential backoff and retains terminal task state in `MeshTaskStore`. On reconnect, caller's reconciliation loop polls `mesh_get_task_status` / A2A `tasks/get` and delivers the missed wakeup idempotently (deduplicated by `lastSeq`). |
+| Caller laptop sleeps or disconnects during a 10-minute remote task | Callee callback push fails | Callee retries callback with exponential backoff and retains terminal task state in `MeshTaskStore`. On reconnect, caller's reconciliation loop polls `mesh_get_task_status` / A2A `GetTask` and delivers the missed wakeup idempotently (deduplicated by `lastSeq`). |
 | Callee Paseo daemon restarts mid-task | Startup reconciliation | Callee marks interrupted agents accurately via `getAgentStatus()`, transitions affected tasks to `failed` (or resumes if still active), and notifies caller — never silently re-spawning a duplicate agent. |
 | `agentmesh-node.yaml` out of sync with plugin loopback port/token | Startup + Doctor check | Doctor flags exact diff; loopback bridge refuses requests without matching bearer token. |
 | Hybrid pairing returns a changed Paseo `serverId` for an existing `sourceKey` | `paseo.hosts` identity pin check | Refuse update automatically and alert the operator to verify identity before allowing `replaceIdentity`. |
@@ -492,4 +506,5 @@ Every failure boundary is **fail-closed**; silent fallback to local execution or
 2. **Defense-in-depth authorization:** Access requires **both** `google/agentmesh` control-plane Datalog policy grants (and optional local node `attenuation` + `require_task_scope`) **and** plugin-level project/provider/pairing allowlists.
 3. **No credential leakage in discovery:** Node labels and A2A Agent Cards expose only capability metadata and project slugs — never file paths containing usernames/secrets, API keys, or Paseo pairing offers.
 4. **Prompt-injection containment on inbound tasks:** Inbound mesh tasks run with explicit `toolPolicy` or human approval by default; operators must opt in explicitly before allowing unattended `full-access` execution from remote peers.
-5. **Auditability:** Every inbound task spawn, permission decision, and hybrid pairing grant writes a redacted structured audit log entry (`timestamp`, `callerPeerId`, `meshTaskId`, `projectId`, `outcome`).
+5. **Auditability:** Inbound spawns, permission decisions and pairing grants emit structured `console.info` events with `timestamp`, `callerPeerId`, `meshTaskId`, `projectId` and `outcome`. Pairing uses null task and project IDs. Do not log request bodies, credentials, permission content or offers.
+6. **Task credentials:** For MCP operations carrying `meshTaskId` and outbound A2A exchanges, `TaskAccess` uses form-encoded `POST /oauth/token` to request a sealed Biscuit scoped to the service and MCP tool or A2A GET/POST methods. The client pins the peer in the proxy route, accepts `expires_in` from 1 to 300 seconds and supplies the credential in `X-Mesh-Authentication`. Credentials stay in memory. Request revocation with `POST /oauth/revoke` when finishing, closing a stream or replacing a credential. Issuance failure aborts the operation without retrying under the node token. Later operations may mint fresh credentials. TTL limits each credential's use and does not terminate an already running remote agent.
