@@ -41,7 +41,7 @@ async function pair(t, notify) {
         if (args[0] === "diff") return { stdout: " 1 file changed, 3 insertions(+)\n" };
         return { stdout: "# branch.oid abcdef123456\n# branch.head main\n? change\n" };
       },
-      paseo, settings: { paseoPath: "/bin/paseo", nodeTransport: "tcp", nodePort: node.server.address().port,
+      paseo, settings: { paseoPath: process.execPath, nodeTransport: "tcp", nodePort: node.server.address().port,
         allowedProjectIds: ["repo"], defaultProvider: "codex", defaultModel: "test" },
     });
     await t.waitFor(async () => {
@@ -106,7 +106,7 @@ test("task controls inspect live Git state, preserve prompt behavior and stop wi
   const result = await execute("mesh_task_status", { meshTaskId });
   assert.deepEqual(result.structuredContent.task.git, git);
   assert.equal((await execute("mesh_cancel_task", { meshTaskId })).isError, false);
-  assert.deepEqual(commands.at(-1), ["/bin/paseo", "agent", "stop", "remote"]);
+  assert.deepEqual(commands.at(-1), [process.execPath, "agent", "stop", "remote"]);
   assert.ok(!events.includes("archive"));
 });
 
@@ -144,7 +144,7 @@ test("mesh.task-action shows only the delegated activity and cancels without arc
   }
   await assert.rejects(action(b.server, "cancel"), /outbound/i);
   assert.deepEqual(await action(a.server, "cancel"), { entries: [] });
-  assert.deepEqual(commands.at(-1), ["/bin/paseo", "agent", "stop", "remote"]);
+  assert.deepEqual(commands.at(-1), [process.execPath, "agent", "stop", "remote"]);
   await assert.rejects(action(a.server, "cancel"));
   assert.ok(!events.includes("archive"));
 });

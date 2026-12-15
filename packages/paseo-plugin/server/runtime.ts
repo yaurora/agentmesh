@@ -1,6 +1,5 @@
-import { delimiter, isAbsolute, join } from "node:path";
-import { access } from "node:fs/promises";
-import { constants } from "node:fs";
+import { isAbsolute } from "node:path";
+import { executable } from "./executable";
 import { meshSettings } from "../shared/settings";
 import type { TaskHost, HostWorkspace, Worktree, GitStatus } from "@agentmesh/core";
 import { createPaseoClient, type PaseoApi, type PaseoClient } from "@getpaseo/client";
@@ -146,20 +145,8 @@ export class PaseoRuntimeAdapter implements TaskHost {
   }
 
   async cancelAgent(agentId: string, { archive }: { archive: boolean }) {
-    let path = this.policy.paseoPath;
-    if (!path) {
-      const names = process.platform === "win32" ? ["paseo.exe", "paseo.cmd", "paseo.bat"] : ["paseo"];
-      search: for (const dir of (process.env.PATH ?? "").split(delimiter)) {
-        if (!isAbsolute(dir)) continue;
-        for (const name of names) {
-          const candidate = join(dir, name);
-          try { await access(candidate, constants.X_OK); } catch { continue; }
-          path = candidate;
-          break search;
-        }
-      }
-    }
-    if (!path || !isAbsolute(path)) throw new Error("Configure the absolute Paseo executable.");
+    const path = await executable("paseo", this.policy.paseoPath);
+    if (!path) throw new Error("Configure the absolute Paseo executable.");
     await execCommand(path, ["agent", "stop", agentId], { timeout: 15000 });
     if (archive) await (await this.#api()).agents.ref(agentId).archive();
   }
