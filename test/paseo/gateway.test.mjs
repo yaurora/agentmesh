@@ -70,6 +70,17 @@ test("mesh.status surfaces the live gateway mode and redacts untrusted session p
   node.faults.set(route, { status: 200, body: { mode: "GATEWAY_MODE_BOTH", biscuit: "secret" } });
   await t.waitFor(async () => assert.equal((await host.rpc("mesh.status")).ready, true));
   assert.deepEqual(await host.rpc("mesh.status"), { ready: true, localPeerId: "local", zone: "both" });
+  node.faults.set(route, { status: 200, body: {
+    mode: "GATEWAY_MODE_MESH", org_locked: true, mesh_model_count: 3,
+    providers: [{ name: "private", models: ["sensitive"] }], sessions: [{ cwd: "/private" }], ui_url: "secret",
+  } });
+  assert.deepEqual(await host.rpc("mesh.status"), {
+    ready: true, localPeerId: "local", zone: "mesh", orgLocked: true, providerCount: 1, meshModelCount: 3,
+  });
+  node.faults.set(route, { status: 200, body: { mode: "offline", mesh_model_count: 3 } });
+  assert.deepEqual(await host.rpc("mesh.status"), { ready: true, localPeerId: "local", zone: "offline" });
+  node.faults.set(route, { status: 200, body: { mode: "mesh", org_locked: "false" } });
+  assert.equal((await host.rpc("mesh.status")).zoneError.code, "INVALID_RESPONSE");
   node.faults.set(route, { status: 403, body: "secret" });
   const denied = await host.rpc("mesh.status");
   assert.equal(denied.zone, undefined);

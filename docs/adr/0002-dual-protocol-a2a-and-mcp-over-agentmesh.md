@@ -6,7 +6,7 @@
 
 ## Context
 
-`google/agentmesh` natively routes four service types across Noise-encrypted libp2p streams: `mcp`, `a2a`, `acp`, and `inference`. Paseo ships a built-in Streamable HTTP MCP server. [M0 testing](../architecture/design.md#two-mac-relay-validation) confirmed the authenticated route on 0.21.3 is `/mcp/agents`. We considered three ways to expose each Paseo node onto the mesh:
+`google/agentmesh` supports five discoverable service types (`mcp`, `a2a`, `acp`, `inference` and `egress`). This decision covers the two protocols published by the Paseo bridge. Paseo ships a built-in Streamable HTTP MCP server. [M0 testing](../architecture/design.md#two-mac-relay-validation) confirmed the authenticated route on 0.21.3 is `/mcp/agents`. We considered three ways to expose each Paseo node onto the mesh:
 1. **Option A (Paseo MCP only):** Point `agentmesh-node.yaml` directly at Paseo's built-in MCP endpoint with zero custom server.
 2. **Option B (A2A 1.0 only):** Expose only an A2A 1.0 endpoint.
 3. **Option C (Dual-protocol plugin bridge: A2A 1.0 + MCP):** Run a plugin-owned loopback HTTP bridge serving both `a2a://paseo-a2a` (A2A 1.0) and `mcp://paseo` (Streamable HTTP MCP), while keeping Option A documented as the M0 zero-code smoke test.

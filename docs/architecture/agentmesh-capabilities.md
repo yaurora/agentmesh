@@ -1,0 +1,90 @@
+# Using Google Agent Mesh from Paseo
+
+This integration review covers [google/agentmesh at 2cd63a2][upstream] on 2026-12-15. **Current** describes this checkout. **Proposed** identifies experiments, without changing release gates or the approved [team graph](../specs/live-agent-team-graph.md) and [recovery](../specs/interrupted-task-recovery.md) specs.
+
+## What a team lead can see
+
+A Codex lead wants Antigravity to implement a change on a devbox and Pi to verify it on a separate machine. The lead needs three different kinds of evidence.
+
+- **Where work could run.** The [catalog][catalog] identifies providers and services. Peer evidence supplies labels. A peer can advertise several services and host several agents. Catalog fan-out can omit a peer that failed to respond. Even a successful refresh cannot establish that a missing worker has stopped.
+- **Who took the work.** The destination must confirm the provider, peer, project and attempt. Keep the team role, requested provider, confirmed runtime and machine separate. A model listed by a gateway does not identify a running coding agent.
+- **What happened.** Task events, approvals, verified results and checkpoints belong to the run. Discovery streams end when the query finishes. They cannot supply a live progress feed. Keep last-known assignments visible with their freshness and show unknown progress when the worker supplies no measure.
+
+## What works in this checkout
+
+The [node API][api] is the integration boundary. The plugin consumes all five [service types][types] and publishes two bridge protocols under [ADR-0002](../adr/0002-dual-protocol-a2a-and-mcp-over-agentmesh.md).
+
+| Service | Current in Paseo | Proposed use and first proof |
+| --- | --- | --- |
+| `mcp://` | Inspect permitted projects and worktrees, delegate, answer permissions and receive callbacks. Optional raw `mcp-stdio` has broader reach. | Feed authenticated task and Git updates into the graph. Deliver the same callback twice and show one update. |
+| `a2a://` | Exchange tasks with remote agents using the Agent Card and track remote task IDs. | Include external workers with explicitly reported capabilities. Reconnect to the same task after a lost response without resending the prompt. |
+| `acp://` | Discover supervisors. The plugin cannot yet attach to one. | Attach to one authorized existing session, disconnect while a permission is pending, replay events and resolve it once. |
+| `inference://` | Discover private model services. Opt-in wrapping sends supported launches through the local gateway. | Show actual served model and cost only with verified session attribution. Run two concurrent agents and check for cross-session leakage. |
+| `egress://` | Discover destination hostnames and verified provider labels. No destination calls. | Read one pull request through a policy-assigned broker. Prove that the wrong peer, repository, method and path are denied before reaching a stub upstream. |
+
+Use `mesh_discover_peers` or `mesh.peers` with `{"type":"egress","labels":{"team":"ops"}}` to find advertised destinations on matching hosts. The Mesh screen also lists them. A valid empty catalog is ordinary. A rejected type query, malformed destination or failed evidence check clears the entire snapshot. This requires a compatible node on each Paseo host. Discovery never probes a destination or receives its credential.
+
+On a ready host, `mesh.status` reads [scoped gateway status][scoped]. The Mesh screen shows the mode, any reported organization restriction, visible provider count and, in private-capable modes, mesh model count. Missing fields stay absent. This is host visibility. It cannot prove an individual request's route, model health or spend. A standalone gateway can continue to serve local clients while mesh identity is unavailable.
+
+## Recommended order
+
+### 1. Build the team graph on existing task records (#18)
+
+Start with two Paseo workers and the existing MCP and A2A paths. Show delegation and prerequisite edges separately. Pi can be assigned QA through a host that confirms support. Block QA until the implementation result is verified. On disconnect, preserve the current owner and last confirmed event. Use the same accessible list on narrow screens.
+
+Use the [router][router] for private reachability, NAT traversal, relays and the service directory. Keep the mesh peer ID as the machine identity across route changes. Use the control plane for enrollment, signed labels, roles and revocation. Local policy can still veto a request. A label match narrows discovery. At dispatch, enforce required labels through node policy or `X-Mesh-Required-Labels` on supported routes and recheck authorization for the selected destination.
+
+The current [task credential exchange](design.md#peer-bound-task-credentials) requires the peer-binding patch and seals a short-lived credential for a target peer, service and MCP tool or A2A methods. [Upstream attenuation][tar] supports at most eight appended blocks. A sealed credential cannot be extended. For nested work, require explicit delegation authority and intersect child scope with parent limits and local policy. Refuse a child if those limits cannot be enforced. Never pass the lead's token to the worker.
+
+### 2. Recover work safely (#19), then add ACP as another source of events
+
+Keep checkpoint, attempt and approval history in the existing task model. For a devbox without Paseo, evaluate a separate [ACP supervisor][acp] connection within the private mesh. Require an authorized principal, pinned workspace root and the supervisor's pairing policy. ACP pairing and native Paseo host pairing grant different access. Keep supervisor startup and pairing codes out of agent tools. Upstream detects Antigravity, Claude, Codex and Gemini. Verify a compatible adapter before offering Pi over ACP.
+
+| Observation | Safe action |
+| --- | --- |
+| The client slept and the same supervisor session is live | Reattach with the last applied sequence (`sessionId`, `afterSeq`). Deduplicate replay by session and sequence. Reconcile a held prompt against current state before allowing an answer. |
+| Only discovery or transport was lost | Show stale state and query the original owner. Block replacement while the old writer may still be active. |
+| The supervisor restarted | Its [store marks prior active sessions exited][store] and retains history. Review the checkpoint, verify the old writer has stopped or been fenced, reconcile uncertain external actions and require confirmation for a new attempt. |
+| The only copy of the work is on a lost machine | Show the last verified portable copy, if any. Without one, report what cannot be recovered. Never claim that event replay restored project files. |
+
+### 3. Give agents narrow access to external systems
+
+Start with a named, read-only operation against a test repository. The [control plane assigns egress destinations][egress]. The serving node holds the secret or obtains short-lived cloud credentials from a configured broker. Keep this out of generated bridge YAML. Bind the task to the exact broker peer, destination, method and permitted resource. Reject caller-selected URLs, credentials and redirects. Record a sanitized decision and operation ID. A failed policy check ends the operation without a direct internet retry.
+
+Keep named TCP forwarding and opaque CONNECT tunnels separate. HTTP path restrictions require visibility into the HTTP request. Operators can add inspection via external processors or cloud policy where supported. The plugin should never expose a general tunnel as a substitute for a scoped operation.
+
+### 4. Explain model choices and spend
+
+Leave OpenAI Chat and Responses, Anthropic Messages and Gemini translation to the [gateway][gateway]. Private mode uses mesh models, hybrid mode allows private, public and local providers, public mode allows public and local providers, and offline mode selects on-device models. Gateway modes govern gateway traffic. General network isolation needs a separate sandbox.
+
+Use the host's tray or dashboard for provider pins, route changes and aggregate usage. Preserve the [Codex routing requirement](design.md#codex-gateway-routing) and organization locks. Before adding per-task spend, prove a mapping from attempt to wrapped session and validate requested versus served model, translation and remapping. Without that mapping, label totals as host-wide or leave them out. Never read the node's SQLite files directly or expose raw session metadata.
+
+## Where the rest of the toolkit fits
+
+| Operator or platform capability | Integration boundary |
+| --- | --- |
+| Node, control plane, router, console and [all-in-one deployment][one] | Reuse existing services. Operators choose interactive OIDC, workload identity, metadata or bootstrap enrollment and manage trust and revocation. Use disposable deployments for integration tests. Keep infrastructure provisioning, public tunnels and enrollment secrets outside Paseo. |
+| [Native SDKs][sdks] | Prefer the installed node for Paseo so it retains the enrolled identity and operator policy. Evaluate TypeScript or Python for independent client tools and Go for an embedded service. A second embedded peer would require its own identity and lifecycle. |
+| [Enterprise policy][policy] and [node APIs][api] | Envoy authorization and body inspection, Istio, agentgateway, kgateway, OAuth exchange and revocation belong at managed enforcement points. Exercise the same denial cases when deploying on Kubernetes, Cloud Run or Codespaces. |
+| Audit and diagnostics | Correlate sanitized task and attempt IDs with mesh audit records. Protect Prometheus, debug routes and evidence documents on the operator side. Send only allowlisted fields to Paseo. Never include raw tokens, prompts or workspace paths in telemetry. |
+| [Preview integrations][preview] | Evaluate network-isolated Kubernetes, OpenShell or Docker workers separately. Test browser peers through Agent Mesh Connect and Android clients with disposable identities. Existing Paseo mobile users can follow their host without enrolling a browser peer. |
+
+## Evidence and limits
+
+Project tests use the in-process node and Paseo harness for discovery, status filtering and compact and wide rendering. Targeted upstream Go tests exercised service parsing, ACP replay and permissions, egress assignment, credential injection and disconnected gateway denial. The supervisor restart behavior comes from source inspection. Live ACP attachment, external API access, enterprise deployments and preview clients remain unverified in Paseo. See [release evidence](design.md#two-mac-release-checks-for-17) for the separate two-machine checks.
+
+[upstream]: https://github.com/google/agentmesh/tree/2cd63a2940231ab78ecb3b906af96bb149bce935
+[catalog]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/internal/node/node.go#L3043-L3104
+[api]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/reference/node-api.md
+[types]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/api/network.go#L386-L414
+[scoped]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/internal/node/gateway_runtime.go#L1695-L1754
+[router]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/reference/router.md
+[tar]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/api/tar.go#L35-L37
+[acp]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/guides/acp.md
+[store]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/internal/acp/store.go#L310-L329
+[egress]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/guides/egress-destinations.md
+[gateway]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/guides/llm-gateway.md
+[one]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/reference/agentmesh-one.md
+[sdks]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/guides/native-sdks.md
+[policy]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/reference/policy.md
+[preview]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/preview/_index.md

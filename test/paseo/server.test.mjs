@@ -23,6 +23,14 @@ test("tool and RPC share the latest filtered snapshot without fetching during op
   });
   assert.deepEqual(await host.rpc("mesh.peers", filter), result.structuredContent);
   assert.deepEqual((await host.rpc("mesh.peers", { type: "acp", labels: { team: "dev" } })).peers, []);
+  const egress = { type: "egress", labels: { team: "ops" } };
+  const destinations = await host.rpc("mesh.peers", egress);
+  assert.deepEqual(destinations.peers, [{
+    peerId: "ops", labels: { os: "linux", team: "ops" },
+    services: [{ type: "egress", name: "api.example.org" }],
+  }]);
+  assert.deepEqual((await host.execute(tool, egress)).structuredContent, destinations);
+  assert.deepEqual((await host.rpc("mesh.peers", { type: "egress", labels: { team: "dev" } })).peers, []);
   assert.throws(() => host.execute(tool, { type: "shell" }));
   await assert.rejects(host.rpc("mesh.peers", { labels: { team: 1 } }));
   assert.equal(node.requests.length, count);
