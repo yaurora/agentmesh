@@ -269,3 +269,46 @@ test("a ready snapshot cannot mask a node readiness drop during A2A polling", as
   assert.deepEqual([...new Set(node.scoped)], ["a2a://coding"]);
   assert.equal(node.grants.size, 0);
 });
+
+test("an A2A token for a different provider is revoked before fetching the card", async t => {
+  const node = await startNode(t, "tcp");
+  await node.client.refresh();
+  node.faults.set("/oauth/token", { status: 200, body: {
+    issued_token_type: "urn:agentmesh:params:oauth:token-type:biscuit", token_type: "Bearer",
+    access_token: "c2VjcmV0", expires_in: 120, target_peer_id: "other",
+  } });
+  node.faults.set("/oauth/revoke", { status: 200 });
+  const updates = node.client.delegateA2A(input, new AbortController().signal);
+  await assert.rejects(updates.next(), /target peer/i);
+  assert.equal(node.requests.at(-1), "/oauth/revoke");
+  assert.ok(!node.requests.some(path => path.includes("/a2a/")));
+});
+
+test("a temporary A2A gateway outage resumes GetTask without another submission", async t => {
+  const methods: string[] = [];
+  const node = await external(t, async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { method, id } = JSON.parse(body);
+    methods.push(method);
+    if (methods.length === 2) return res.writeHead(503).end();
+    const task = { id: "existing", status: { state: methods.length === 1 ? "TASK_STATE_WORKING" : "TASK_STATE_COMPLETED" } };
+    res.end(JSON.stringify({ jsonrpc: "2.0", id, result: method === "SendMessage" ? { task } : task }));
+  });
+  const store = await MeshTaskStore.open(node.dataDir);
+  const host = new MemoryHost();
+  const tasks = new TaskCoordinator({ store, host, client: node.client, allowedProjectIds: [], serviceName: "coding" });
+  const outbound = new A2AClient(node.client, tasks);
+  t.after(() => { outbound.dispose(); tasks.stop(); });
+  const { meshTaskId } = await outbound.call(input, "local-agent");
+  await t.waitFor(() => {
+    assert.equal(methods.length, 2);
+    assert.equal(node.grants.size, 0);
+  });
+  await t.waitFor(() => {
+    outbound.reconcile();
+    assert.equal(store.get(meshTaskId)?.state, "completed");
+  });
+  assert.deepEqual(methods, ["SendMessage", "GetTask", "GetTask"]);
+  assert.equal(host.wakeups.length, 1);
+});

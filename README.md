@@ -4,6 +4,8 @@ Zero-trust, multi-machine agent orchestration for **Paseo** (with a reusable mes
 
 > **Development status** — The workspace includes discovery, MCP and A2A delegation, task tracking, permission forwarding, gateway wrapping, native pairing and standalone packaging. Local contract tests use simulated hosts. Two-machine validation (#3), release verification (#17) and live Windows ACL checks remain open.
 >
+> **Task delegation requires the [peer-binding patch](docs/architecture/design.md#peer-bound-task-credentials)** on the issuing and serving nodes. Stock discovery remains available. The pinned stock node rejects the new task token request, so delegated MCP and A2A calls stop before dispatch.
+>
 > **Before exposing remote execution or pairing**, verify on a real mesh that the node authenticates both backend routes, strips any caller-supplied `X-Peer-Id` and forwards only the authenticated peer ID. The backend bearer proves access to the local bridge. It cannot identify an individual remote peer. Until verified, keep the bridge unpublished, project access empty and pairing off.
 
 ## Local development

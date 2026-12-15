@@ -174,11 +174,14 @@ export class TaskCoordinator {
       await this.store.put(row);
       const args = { meshTaskId, projectId, callerServiceName: this.config.serviceName };
       const call = async (tool: string, input: object) => {
+        let spawnDispatched = false;
         try {
-          return await this.config.client.callMcp(calleePeerId, calleeServiceName, tool, { ...args, ...input });
+          return await this.config.client.callMcp(calleePeerId, calleeServiceName, tool, { ...args, ...input }, () => {
+            spawnDispatched = tool === "mesh_spawn_agent";
+          });
         } catch (error) {
-          // Keep ambiguous transport failures available for reconciliation by task ID.
-          if (error instanceof MeshError && ["UNAUTHORIZED", "FORBIDDEN", "UNREADY", "INVALID_TOKEN", "PERMISSIONS"].includes(error.code)) {
+          // A lost reply after dispatch may still correspond to a running agent.
+          if (!spawnDispatched || (error instanceof MeshError && (error.status === 401 || error.status === 403))) {
             await this.store.put({ ...row, state: "failed", updatedAt: new Date().toISOString() });
           }
           throw error;

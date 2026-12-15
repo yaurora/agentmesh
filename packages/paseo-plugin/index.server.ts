@@ -17,7 +17,7 @@ export default function contribute(server: PluginServerContext) {
     runtime.host.capture(paseo);
     runtime.gateway.warm(paseo);
     const { client } = runtime;
-    const status = discoveryStatus(client);
+    const status = discoveryStatus(runtime.discoveryClient);
     if (!client || !status.ready) return status;
     try {
       return { ...status, zone: await client.gatewayZone() };
@@ -31,7 +31,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(peersRpc, (filter, { paseo }) => {
     runtime.host.capture(paseo);
     runtime.gateway.warm(paseo);
-    return discovery(runtime.client, filter);
+    return discovery(runtime.discoveryClient, filter);
   });
   const tool = defineAgentTool({
     name: "mesh_discover_peers",
@@ -40,7 +40,7 @@ export default function contribute(server: PluginServerContext) {
     execute(filter, { paseo }) {
       runtime.host.capture(paseo);
       runtime.gateway.warm(paseo);
-      const result = discovery(runtime.client, filter);
+      const result = discovery(runtime.discoveryClient, filter);
       return {
         isError: !result.ready,
         text: result.ready ? JSON.stringify(result) : result.error.message,
@@ -61,7 +61,7 @@ export default function contribute(server: PluginServerContext) {
     if (!additions.length) return opened === request ? undefined : opened;
     const launch = { ...opened, tools: [...request.tools, ...additions] };
     if (capabilities.appendSystemPrompt && additions.includes(tool)) {
-      const snapshot = discoveryStatus(runtime.client);
+      const snapshot = discoveryStatus(runtime.discoveryClient);
       const node = snapshot.ready ? `Local mesh peer: ${snapshot.localPeerId}.` : "Mesh discovery is not ready yet.";
       launch.appendSystemPrompt = [...(request.appendSystemPrompt ?? []),
         `${node} Use mesh_discover_peers to select services by verified labels. Never substitute local execution.`];

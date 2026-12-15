@@ -215,3 +215,27 @@ test("settings changes revoke callbacks for an old project or local peer", async
   }
   assert.equal(a.host.wakeups.length, 0);
 });
+
+test("pre-dispatch rejection and unconfirmed peer binding never leave a task active", async t => {
+  const { a, b } = await taskPair(t);
+  const token = { issued_token_type: "urn:agentmesh:params:oauth:token-type:biscuit",
+    token_type: "Bearer", expires_in: 180, access_token: "c2VjcmV0" };
+  a.node.faults.set("/oauth/revoke", { status: 200 });
+  for (const fault of [
+    { status: 400 }, { status: 503 }, { status: 200, body: token },
+    { status: 200, body: { ...token, target_peer_id: "another" } },
+  ]) {
+    a.node.faults.set("/oauth/token", fault);
+    await assert.rejects(a.tasks.spawn("caller", spawn));
+    assert.equal(a.store.list()[0]?.state, "failed");
+    const count = a.node.requests.length;
+    await a.tasks.reconcile();
+    assert.equal(a.node.requests.length, count);
+  }
+  assert.equal(b.host.spawns.length, 0);
+  assert.ok(!a.node.requests.includes("/mesh/b/mcp/paseo"));
+  assert.equal(a.node.requests.filter(path => path === "/oauth/revoke").length, 2);
+  a.node.faults.clear();
+  await a.tasks.spawn("caller", spawn);
+  assert.deepEqual(a.store.list().map(task => task.state), ["working"]);
+});

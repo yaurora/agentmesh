@@ -94,7 +94,7 @@ export function registerPairing(server: PluginServerContext, runtime: ReturnType
       if ((error as { code?: string })?.code === "server_id_mismatch") return mismatch();
       throw new Error("Native host registration failed. Check Paseo host access.");
     }
-    if (host.serverId !== null && host.serverId !== serverId) {
+    if ((confirm || host.serverId !== null) && host.serverId !== serverId) {
       // The SDK accepts a connection but has no expected-server-ID parameter.
       try {
         const disabled = await paseo.hosts.update(host.registrationId, { enabled: false });

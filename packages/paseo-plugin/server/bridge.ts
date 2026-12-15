@@ -20,11 +20,13 @@ export function registerBridge(server: PluginServerContext) {
   const listeners = new Set<(record?: MeshTaskRecord) => void>();
   let client: AgentMeshClient | null | undefined;
   let bridge: Awaited<ReturnType<typeof startInspectionBridge>> | undefined;
+  let bridgeFailed = false;
   let generation = 0;
   let pending = Promise.resolve();
 
   function update(state?: PluginSettingsState<typeof meshSettings.schema>) {
     const current = ++generation;
+    bridgeFailed = false;
     a2a?.dispose();
     a2a = undefined;
     tasks?.stop();
@@ -55,7 +57,6 @@ export function registerBridge(server: PluginServerContext) {
       client = new AgentMeshClient(tcp
         ? { dataDir: dir, transport: "tcp", port: nodePort }
         : { dataDir: dir, transport: "unix" });
-      client.start();
       host.policy = state.values;
       if (!store) {
         store = await MeshTaskStore.open(dataDir);
@@ -71,12 +72,17 @@ export function registerBridge(server: PluginServerContext) {
       });
       if (current !== generation) return next.close();
       bridge = next;
+      client.start();
       tasks = coordinator;
       const outbound = new A2AClient(client, tasks);
       a2a = outbound;
       tasks.start(() => outbound.reconcile());
       for (const listener of listeners) listener();
     }).catch(() => {
+      if (current !== generation) return;
+      bridgeFailed = true;
+      client?.stop();
+      client = undefined;
       console.error({ component: "agentmesh", message: "Check host settings, bridge.token permissions and bridge port." });
     });
     return pending;
@@ -98,6 +104,7 @@ export function registerBridge(server: PluginServerContext) {
       return () => { listeners.delete(listener); };
     },
     get client() { return client; },
+    get discoveryClient() { return bridgeFailed ? "BRIDGE_UNAVAILABLE" as const : client; },
     async dispose() {
       gateway.dispose();
       await unsubscribe();

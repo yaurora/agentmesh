@@ -20,9 +20,13 @@ function unavailable(cause: MeshError | null) {
   return status === undefined ? { code, message } : { code, message, status };
 }
 
-type CurrentClient = AgentMeshClient | undefined | null;
+type Pending = undefined | null | "BRIDGE_UNAVAILABLE";
+type CurrentClient = AgentMeshClient | Pending;
 
-function pending(client: undefined | null) {
+function pending(client: Pending) {
+  if (client === "BRIDGE_UNAVAILABLE") return { ready: false as const, error: {
+    code: client, message: "Check the task store, bridge.token permissions and bridge port, then reload the plugin.",
+  } };
   const error = client === null
     ? { code: "INVALID_SETTINGS", message: "Check mesh host settings and the absolute node data directory." }
     : unavailable(null);
@@ -30,13 +34,13 @@ function pending(client: undefined | null) {
 }
 
 export function discoveryStatus(client: CurrentClient) {
-  if (!client) return pending(client);
+  if (!client || client === "BRIDGE_UNAVAILABLE") return pending(client);
   const status = client.status();
   return status.ready ? status : { ...status, error: unavailable(status.error) };
 }
 
 export function discovery(client: CurrentClient, filter: DiscoveryFilter) {
-  if (!client) return { ...pending(client), peers: [] as [] };
+  if (!client || client === "BRIDGE_UNAVAILABLE") return { ...pending(client), peers: [] as [] };
   const snapshot = client.snapshot(filter);
   return snapshot.ready ? snapshot : { ...snapshot, error: unavailable(snapshot.error) };
 }

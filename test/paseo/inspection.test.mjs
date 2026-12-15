@@ -162,6 +162,11 @@ test("a failed bridge bind blocks delegation until the listener can be restored"
   const network = { nodeTransport: "tcp", nodePort: node.server.address().port };
   const host = await serverHost(t, node.dataDir, { settings: network });
   await host.update({ ...network, bridgePort: network.nodePort });
+  const failed = await host.rpc("mesh.status");
+  assert.equal(failed.ready, false);
+  assert.equal(failed.error.code, "BRIDGE_UNAVAILABLE");
+  assert.match(failed.error.message, /bridge.token/);
+  assert.equal((await host.rpc("mesh.peers")).error.code, failed.error.code);
   const launch = await host.open();
   const tool = launch.tools.find(item => item.name === "mesh_spawn_task");
   const reply = await host.execute(tool, {
