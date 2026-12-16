@@ -36,10 +36,6 @@ export function registerRecovery(server: PluginServerContext, runtime: ReturnTyp
           return { status: "blocked" as const, reason: "Review current checkpoint access." };
         return { status: "inspected" as const, ...copy };
       }
-      const disconnected = row.stale && row.state === "working";
-      if ((row.state !== "failed" && !disconnected) || !row.checkpoint) {
-        return { status: "blocked" as const, reason: "Waiting for stop confirmation and a verified checkpoint." };
-      }
       const { destination } = input;
       const binding = JSON.stringify([runId, revision, taskId, meshTaskId, destination]);
       if (input.action === "prepare") {
@@ -58,7 +54,8 @@ export function registerRecovery(server: PluginServerContext, runtime: ReturnTyp
       return { status: "started" as const, meshTaskId: next.meshTaskId };
     } catch (error) {
       // Do not forward backend paths, credential material or checkpoint contents.
-      if (error instanceof MeshError && error.message === "Waiting for stop confirmation.")
+      if (error instanceof MeshError && (error.message === "Waiting for stop confirmation." ||
+          error.message === "Waiting for stop confirmation and a verified checkpoint."))
         return { status: "blocked" as const, reason: error.message };
       if (input.action === "inspect")
         return { status: "blocked" as const, reason: "Check permission and the integrity of the saved copy." };

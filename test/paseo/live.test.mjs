@@ -252,11 +252,12 @@ for (const compact of [true, false]) test("recovery evidence requires an indepen
   assert.doesNotMatch(text(view), /Verified off machine|Verified portable copy/);
   await render({ checkpoint: { ...checkpoint, availability: "local" } });
   assert.match(text(view), /Local only/);
-  await render({ checkpoint: { ...checkpoint, acknowledgedAt: new Date().toISOString() }, workAtRisk: true });
+  await render({ checkpoint: { ...checkpoint, acknowledgedAt: new Date().toISOString() }, workAtRisk: true, checkpointIssue: "denied" });
   assert.match(text(view), /Verified off machine/);
   assert.match(text(view), /5 min ago/);
   assert.match(text(view), /Excluded · Build output/);
   assert.match(text(view), /Newer work at risk/);
+  assert.match(text(view), /Check mesh credentials and checkpoint access/);
   assert.match(text(view), /Resume requires/);
   await press(view, "Inspect saved brief");
   assert.match(text(view), /Saved brief · Untrusted notes/);

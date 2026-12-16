@@ -104,8 +104,15 @@ test("a handoff waits for safe capture and preserves the last acknowledged tree 
   await lead.tasks.reconcile();
   assert.equal((await lead.tasks.inspectCheckpoint(id)).tree, expectedTree);
   assert.ok(lead.tasks.teams()[0]?.tasks[0]?.workAtRisk);
+  for (const status of [401, 403]) {
+    lead.node.faults.set("/mesh/worker/mcp/paseo", { status });
+    await lead.tasks.reconcile();
+    assert.match(JSON.stringify(lead.tasks.teams()), /"checkpointIssue":"denied"/);
+    assert.equal((await lead.tasks.inspectCheckpoint(id)).digest, first.digest);
+  }
   lead.node.faults.clear();
   await lead.tasks.reconcile();
+  assert.doesNotMatch(JSON.stringify(lead.tasks.teams()), /checkpointIssue/);
   const next = await lead.tasks.inspectCheckpoint(id);
   assert.notEqual(next.tree, expectedTree);
   assert.ok(next.acknowledgedAt);

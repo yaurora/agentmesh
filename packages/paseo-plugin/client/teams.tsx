@@ -248,7 +248,10 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
         <Text style={muted}>Captured {age(task.checkpoint.capturedAt)} · {new Date(task.checkpoint.capturedAt).toLocaleString()}</Text>}
       {task.checkpoint && <Text style={muted}>Excluded · {task.checkpoint.omissions?.join(", ") ||
         (task.checkpoint.omissions ? "None reported" : "Unknown")}</Text>}
-      {task.workAtRisk && <Text style={{ ...normal, color: colors.statusWarning }}>Newer work at risk · Waiting for a safe checkpoint</Text>}
+      {task.workAtRisk && <Text style={{ ...normal, color: colors.statusWarning }}>Newer work at risk · {task.checkpointIssue === "denied"
+        ? "Check mesh credentials and checkpoint access on both hosts"
+        : task.checkpointIssue === "unavailable" ? "Check the worker connection and checkpoint storage"
+        : "Waiting for a safe checkpoint"}</Text>}
       <Text style={muted}>Resume requires a compatible host, fresh grants and proof the previous worker cannot write.</Text>
     </View>}
     {!stale && task.progress && <View style={{ gap: 7 }}>

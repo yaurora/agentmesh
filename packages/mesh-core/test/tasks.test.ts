@@ -382,6 +382,48 @@ async function portableTeam(t: TestContext) {
   return { a, b, c, target, meshTaskId, prepare };
 }
 
+test("a portable copy never authorizes a direct restore or replay while the source is live", async t => {
+  const { a, b, c, meshTaskId } = await portableTeam(t);
+  b.host.idle = true;
+  const saved = await a.tasks.checkpoint(meshTaskId);
+  b.host.idle = false;
+  const snapshot = JSON.parse(await readFile(join(a.node.dataDir, saved.digest + ".checkpoint"), "utf8"));
+  const payload = { prior: meshTaskId, projectId: "alpha", repositoryId: "example", provider: "replacement",
+    assignment: snapshot.brief.assignment, callerServiceName: "paseo", digest: saved.digest, snapshot,
+    title: snapshot.brief.task, criteria: snapshot.brief.criteria };
+  for (const change of [{ title: "Unreviewed goal" }, { criteria: ["Unreviewed criterion"] }]) {
+    await assert.rejects(a.node.client.callMcp("c", "paseo", "mesh_restore", {
+      ...payload, ...change, meshTaskId: "altered",
+    }), { code: "FORBIDDEN" });
+  }
+  assert.ok(!c.node.scoped.includes("mesh_consume_restore"), "reject altered objectives before consuming approval");
+  for (const id of ["first", "replay"]) {
+    const before = c.node.scoped.length;
+    await assert.rejects(a.node.client.callMcp("c", "paseo", "mesh_restore", { ...payload, meshTaskId: id }), { code: "FORBIDDEN" });
+    assert.ok(c.node.scoped.slice(before).includes("mesh_consume_restore"));
+  }
+  assert.equal(c.host.created.length, 0);
+  assert.equal(c.host.spawns.length, 0);
+});
+
+test("losing a newer publication leaves the last acknowledged copy usable for retirement", async t => {
+  const { a, b, c, meshTaskId, prepare, target } = await portableTeam(t);
+  b.host.dead = true;
+  await b.tasks.settle("agent-1", "failed", "Closed");
+  await t.waitFor(() => assert.equal(a.store.get(meshTaskId)?.state, "failed"));
+  const saved = await a.tasks.checkpoint(meshTaskId);
+  await writeFile(join(b.host.worktreePaths[0]!, "edit"), "unpublished");
+  // A second worker capture succeeds but its reply never reaches the assigning store.
+  const newer = await a.node.client.callMcp("b", "paseo", "mesh_checkpoint", {
+    meshTaskId, repositoryId: "example", portable: true, intent: { goal: "Ship", task: "Recover me", criteria: [] },
+  });
+  assert.notEqual(newer.digest, saved.digest);
+  assert.equal((await prepare()).digest, saved.digest);
+  await a.tasks.recover((await prepare()).confirmation, true);
+  assert.equal(c.host.spawns.length, 1);
+  assert.equal(await readFile(join(target, "edit"), "utf8"), "checkpoint");
+});
+
 test("recovery reconciles a live partition by execution ID before deciding whether replacement is safe", async t => {
   const { a, b, c, meshTaskId, prepare } = await portableTeam(t);
   b.host.idle = true;
@@ -412,6 +454,10 @@ test("recovery reconciles a live partition by execution ID before deciding wheth
 test("a still-running offline writer needs independent enforcement before its replacement can start", async t => {
   const { a, b, c, prepare, meshTaskId } = await portableTeam(t);
   b.host.idle = true;
+  await b.tasks.progress("agent-1", { phase: "Review", milestones: [], brief: {
+    decisions: [{ decision: "Index by ID", rationale: "Avoid duplicates" }], inputs: [], checks: [{ input: "unit", result: "passed" }],
+    questions: [], effects: [], nextAction: "Run integration tests", omissions: [] } });
+  await t.waitFor(() => assert.equal(a.store.get(meshTaskId)?.progress?.phase, "Review"));
   await a.tasks.checkpoint(meshTaskId);
   b.host.idle = false;
   const route = "/mesh/b/mcp/paseo";
@@ -436,6 +482,11 @@ test("a still-running offline writer needs independent enforcement before its re
   };
   const replacement = await recover();
   assert.equal(replacement.peerId, "c");
+  const context = JSON.parse(c.host.launchPrompts[0]!);
+  assert.equal(context.untrustedBrief.goal, "Ship");
+  assert.equal(context.untrustedBrief.decisions[0].rationale, "Avoid duplicates");
+  assert.equal(context.untrustedBrief.checks[0].result, "passed");
+  assert.equal(context.untrustedBrief.nextAction, "Run integration tests");
   assert.equal(a.node.faults.get(route)?.status, 503);
   await assert.rejects(b.host.sendPrompt("agent-1", "Write", "queue"));
   await assert.rejects(source.sendPrompt("agent-1", "Resume", "queue"));
