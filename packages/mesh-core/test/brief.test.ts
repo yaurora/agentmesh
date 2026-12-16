@@ -89,6 +89,21 @@ test("a local-only milestone retains private notes through repeated status polls
   assert.doesNotMatch(JSON.stringify(task), /Worker-only/);
 });
 
+test("a manual checkpoint denial is visible before polling and clears when the worker is busy", async t => {
+  const { lead, worker, id } = await assignment(t);
+  worker.host.dead = true;
+  const first = await lead.tasks.checkpoint(id);
+  lead.node.faults.set("/mesh/worker/mcp/paseo", { status: 401 });
+  await assert.rejects(lead.tasks.checkpoint(id), { code: "UNAUTHORIZED" });
+  assert.equal(lead.tasks.teams()[0]?.tasks[0]?.checkpointIssue, "denied");
+  assert.equal((await lead.tasks.inspectCheckpoint(id)).digest, first.digest);
+  lead.node.faults.clear();
+  worker.host.dead = false;
+  await lead.tasks.reconcile();
+  assert.equal(lead.tasks.teams()[0]?.tasks[0]?.checkpointIssue, undefined);
+  assert.equal(lead.tasks.teams()[0]?.tasks[0]?.workAtRisk, true);
+});
+
 test("a handoff waits for safe capture and preserves the last acknowledged tree across interruption", async t => {
   const { lead, worker, id, cwd, expectedTree } = await assignment(t);
   worker.host.dead = true;

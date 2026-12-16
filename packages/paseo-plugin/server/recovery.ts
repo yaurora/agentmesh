@@ -59,6 +59,9 @@ export function registerRecovery(server: PluginServerContext, runtime: ReturnTyp
         return { status: "blocked" as const, reason: error.message };
       if (input.action === "inspect")
         return { status: "blocked" as const, reason: "Check permission and the integrity of the saved copy." };
+      if (input.action === "capture" && error instanceof MeshError &&
+          (error.code === "UNAUTHORIZED" || error.code === "FORBIDDEN"))
+        return { status: "blocked" as const, reason: "Check mesh credentials and checkpoint access on both hosts." };
       const reason = error instanceof MeshError && error.code === "FORBIDDEN"
         ? "Check recovery policy, peer and project mappings on both hosts."
         : input.action === "capture" ? "Wait for a safe point and check the workspace and checkpoint limits."

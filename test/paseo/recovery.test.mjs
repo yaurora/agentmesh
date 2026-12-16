@@ -183,6 +183,15 @@ async function recoverWorker(t, mode) {
   await b.server.hook("agent.close.after", { agent: agents[0] });
   await t.waitFor(async () => assert.equal((await execute("mesh_run_status", { runId })).tasks[0].state, "failed"));
   const recover = input => a.server.rpc("mesh.recovery", { ...assignment, meshTaskId, ...input });
+  if (portable) {
+    for (const status of [401, 403]) {
+      lead.faults.set("/mesh/builder/mcp/paseo", { status });
+      const denied = await recover({ action: "capture" });
+      assert.equal(denied.status, "blocked");
+      assert.match(denied.reason, /Check mesh credentials and checkpoint access/);
+    }
+    lead.faults.clear();
+  }
   const saved = await recover({ action: "capture" });
   assert.equal(saved.availability, mode, saved.reason);
   const destination = { peerId: "replacement", projectId: "alpha", provider: "codex" };

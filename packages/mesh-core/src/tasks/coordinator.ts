@@ -183,7 +183,26 @@ export class TaskCoordinator {
   }
 
   checkpoint(id: string) {
-    return this.#exclusive(id, () => this.#recovery.checkpoint(id));
+    return this.#exclusive(id, async () => {
+      try {
+        return await this.#recovery.checkpoint(id);
+      } catch (error) {
+        await this.#recordCheckpointFailure(id, error);
+        throw error;
+      }
+    });
+  }
+
+  async #recordCheckpointFailure(id: string, error: unknown) {
+    const row = this.store.get(id);
+    if (!row?.checkpointPending || row.retired || row.direction !== "outbound") return;
+    const code = error instanceof MeshError ? error.code : undefined;
+    const issue = code === "FORBIDDEN" || code === "UNAUTHORIZED" ? "denied"
+      : code === "UNREADY" ? undefined : "unavailable";
+    if (row.checkpointIssue === issue) return;
+    if (issue) row.checkpointIssue = issue;
+    else delete row.checkpointIssue;
+    await this.store.put(row);
   }
 
   inspectCheckpoint(id: string) {
@@ -526,13 +545,7 @@ export class TaskCoordinator {
           try {
             await this.#recovery.checkpoint(row.meshTaskId);
           } catch (error) {
-            const code = error instanceof MeshError ? error.code : undefined;
-            const issue = code === "FORBIDDEN" || code === "UNAUTHORIZED" ? "denied"
-              : code === "UNREADY" ? undefined : "unavailable";
-            if (current.checkpointIssue === issue) return;
-            if (issue) current.checkpointIssue = issue;
-            else delete current.checkpointIssue;
-            await this.store.put(current);
+            await this.#recordCheckpointFailure(row.meshTaskId, error);
           }
         });
       }
