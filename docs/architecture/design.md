@@ -228,6 +228,16 @@ On 2026-12-16, two Macs on one LAN ran the packaged plugin from `1b72aef` in iso
 
 This check required the source Mac to remain available. It did not exercise recovery on another host, automatic failover, independent QA, visual rendering or release automation. The remaining milestone was a commit. The sample edit stayed uncommitted, so task completion alone does not establish release readiness.
 
+#### Portable recovery and team display checks
+
+On 2026-12-16, the [Paseo recovery tests](../../test/paseo/recovery.test.mjs) exercised three peer identities with the real plugin server, simulated Agent Mesh nodes and Paseo hosts, and disposable Git repositories. The local-only checkpoint could not move to another peer. The portable case also ran across two Macs on one LAN, with the replacement on the second Mac and mutual TLS between test harnesses.
+
+- A simulated 503 from the source during retirement blocked confirmation. No replacement started. After the source became available and confirmed retirement, one replacement restored the exact uncommitted file in a separate clone. Replaying confirmation failed. The lead counted one completed task across two attempts.
+- The replacement committed the restored file. The lead could not verify ancestry until the test supplied the Git objects separately. The release preview stayed blocked until a manual criterion passed. The evidence service rejected reuse of the same revision. A dirty completed worktree remained ineligible for inspection. No external CI, publication or deployment ran.
+- The packaged client ran in an isolated Paseo 0.21.3 Web session with a fixture subscription. Wide and compact layouts were checked in light and dark themes. A sample Codex, Antigravity and Pi team showed a waiting prerequisite becoming satisfied and updated milestones. Replaying the cross-Mac result exposed an incorrect original-machine label in Team. The corrected list groups tasks by current machine and the attempt history identifies each machine and agent.
+
+These checks do not establish end-to-end portable recovery with live Agent Mesh nodes and coding agents, recovery while the source remains unreachable, live mixed-provider execution or native desktop and mobile sign-off.
+
 #### Codex gateway routing
 
 On 2026-12-15, Codex 0.177.4 selected its built-in `openai` provider when the wrapper supplied only environment variables. An isolated `codex app-server` with no account credentials and an outbound HTTPS proxy rejecting connections reached the turn deadline with zero inference requests recorded by the gateway. An explicit Responses provider sent the same public-model request to the gateway and received HTTP 403 in offline mode.

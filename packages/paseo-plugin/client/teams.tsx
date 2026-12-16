@@ -43,7 +43,13 @@ function RunView(props: Props & { run: Run }) {
   const groups = mode === "Machines" ? peers.map(peerId => ({
     id: peerId, title: peerId, tasks: run.tasks.filter(t => currentPeer(t) === peerId),
   })) : mode === "Dependencies" ? [{ id: "dependencies", title: "Prerequisites", tasks: run.tasks }]
-    : run.members.map(m => ({ id: m.id, title: m.role + " · " + m.peerId, tasks: run.tasks.filter(t => t.memberId === m.id) }));
+    : run.members.flatMap(m => {
+      const tasks = run.tasks.filter(t => t.memberId === m.id);
+      const hosts = tasks.length ? new Set(tasks.map(currentPeer)) : [m.peerId];
+      return [...hosts].map(peer => ({
+        id: m.id + ":" + peer, title: m.role + " · " + peer, tasks: tasks.filter(t => currentPeer(t) === peer),
+      }));
+    });
   return <View style={{ gap: 12, borderRadius: 12, padding: 14, backgroundColor: colors.surface1, borderColor: colors.border, borderWidth: 1 }}>
     <Text style={{ ...normal, fontWeight: "600" }}>{run.title} · {run.completed} of {run.total} completed</Text>
     <Text style={muted}>Lead · {run.lead} on {run.owner}</Text>
@@ -83,7 +89,7 @@ function RunView(props: Props & { run: Run }) {
         {active.progress && <Text style={normal}>Reported · {active.progress.phase}</Text>}
         {active.progress?.milestones.map(m => <Text key={m.id} style={muted}>{m.done ? "Done" : "Pending"} · {m.id}</Text>)}
         {active.attempts.map((attempt, i) => <Text key={attempt.meshTaskId} style={muted}>
-          Attempt {i + 1} · {attempt.agentId ?? attempt.peerId} · {attempt.state}
+          Attempt {i + 1} · {attempt.peerId}{attempt.agentId && " · " + attempt.agentId} · {attempt.state}
         </Text>)}
         {active.protocol === "a2a" ? <Text style={muted}>A2A service · {member(active.memberId)?.service} · Status only</Text>
           : <Recovery {...props} task={active} />}

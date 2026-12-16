@@ -87,3 +87,23 @@ test("machine and prerequisite links preserve selected node and update after the
   await graph.push([]);
   assert.doesNotMatch(graph.text(), /Team lead/);
 });
+
+test("a recovered task follows the replacement in Team while its history retains both machines", async t => {
+  const graph = await panel(t);
+  await graph.render(true);
+  await graph.push([run]);
+  await graph.select("Define API");
+  const moved = { ...api, currentPeer: "backup", agentId: "agent7", state: "completed", attempts: [
+    { meshTaskId: "first", state: "failed", peerId: "build", agentId: "agent6" },
+    { meshTaskId: "next", state: "completed", peerId: "backup", agentId: "agent7" },
+  ] };
+  await graph.push([{ ...run, revision: 2, tasks: [moved, qa] }]);
+  assert.doesNotMatch(graph.text(), /Developer · build/);
+  assert.match(graph.text(), /Developer · backup Define API · completed/);
+  assert.match(graph.text(), /Attempt 1 · build · agent6 · failed/);
+  assert.match(graph.text(), /Attempt 2 · backup · agent7 · completed/);
+  await graph.render(false);
+  assert.match(graph.text(), /Developer · backup Define API · completed/);
+  await graph.select("Machines");
+  assert.match(graph.text(), /Hosted on backup/);
+});

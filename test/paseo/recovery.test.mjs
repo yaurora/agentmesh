@@ -102,50 +102,66 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-test("Paseo restores a closed worker's files once and counts the completed recovery", async t => {
+for (const mode of ["local", "portable"]) {
+  test(mode === "local" ? "Paseo restores a closed worker's files once and counts the completed recovery"
+    : "portable recovery waits for retirement and requires verified Git output on the replacement peer", t => recoverWorker(t, mode));
+}
+
+async function recoverWorker(t, mode) {
+  const portable = mode === "portable";
   const lead = await startNode(t, "tcp", "lead");
   const worker = await startNode(t, "tcp", "builder");
+  const replacement = portable ? await startNode(t, "tcp", "replacement") : worker;
   const repo = join(worker.dataDir, "repo");
-  const fresh = join(worker.dataDir, "fresh");
+  const fresh = join(replacement.dataDir, "fresh");
   const git = (...args) => promisify(execFile)("git", args);
   await git("init", "-q", "--template=", repo);
   await git("-C", repo, "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "base", "--allow-empty");
-  await git("-C", repo, "worktree", "add", "-q", "--detach", fresh, "HEAD");
-  const agents = [], workspaces = [];
-  const paseo = {
-    agents: { ref: id => agents.find(item => item.id === id) ?? { async send() {} } },
-    providers: { async listAvailable() { return { providers: [{ provider: "codex", available: true }] }; } },
-    projects: { async list() { return { projects: [{ projectId: "alpha", projectRootPath: repo }] }; } },
-    workspaces: {
-      async create() {
-        const directory = workspaces.length ? fresh : repo;
-        const workspace = { id: "ws-" + workspaces.length, directory, projectId: "alpha", workspaceDirectory: directory,
-          agents: { async create() {
-            const agent = { id: "worker-" + agents.length, cwd: directory, status: "running",
-              current: () => ({ provider: "codex" }), async refresh() { return { agent }; } };
-            agents.push(agent);
-            return agent;
-          } } };
-        workspaces.push(workspace);
-        return workspace;
+  const base = (await git("-C", repo, "rev-parse", "HEAD")).stdout.trim();
+  if (portable) await git("clone", "-q", "--no-local", repo, fresh);
+  else await git("-C", repo, "worktree", "add", "-q", "--detach", fresh, "HEAD");
+  const agents = [];
+  async function connect(node, directory, ...peers) {
+    const workspaces = [];
+    const paseo = {
+      agents: { ref: id => agents.find(item => item.id === id) ?? { async send() {} } },
+      providers: { async listAvailable() { return { providers: [{ provider: "codex", available: true }] }; } },
+      projects: { async list() { return { projects: [{ projectId: "alpha", projectRootPath: directory }] }; } },
+      workspaces: {
+        async create() {
+          const cwd = workspaces.length ? fresh : directory;
+          const workspace = { id: "ws-" + workspaces.length, directory: cwd, projectId: "alpha", workspaceDirectory: cwd,
+            agents: { async create() {
+              const agent = { id: "worker-" + agents.length, cwd, status: "running",
+                current: () => ({ provider: "codex" }), async refresh() { return { agent }; } };
+              agents.push(agent);
+              return agent;
+            } } };
+          workspaces.push(workspace);
+          return workspace;
+        },
+        ref: id => workspaces.find(item => item.id === id),
+        async list() { return { entries: workspaces, pageInfo: { hasMore: false } }; },
       },
-      ref: id => workspaces.find(item => item.id === id),
-      async list() { return { entries: workspaces, pageInfo: { hasMore: false } }; },
-    },
-  };
-  async function connect(node, peerId) {
+    };
     const server = await serverHost(t, node.dataDir, { paseo, async execCommand(command, args, { cwd }) {
       assert.equal(command, "git");
-      assert.equal(cwd, fresh);
+      assert.ok(cwd === directory || workspaces.some(workspace => workspace.directory === cwd));
       return git("-C", cwd, ...args);
     }, settings: {
       nodeTransport: "tcp", nodePort: node.server.address().port, allowedProjectIds: ["alpha"], defaultModel: "test",
-      recovery: [{ peerId, projectId: "alpha", repositoryId: "example", mode: "local" }],
+      recovery: peers.map(peerId => ({ peerId, projectId: "alpha", repositoryId: "example", mode })),
     } });
     await t.waitFor(async () => assert.equal((await server.rpc("mesh.status")).ready, true));
     return { server, target: { port: server.bridgePort, token: await readFile(server.tokenFile, "utf8") } };
   }
-  const a = await connect(lead, "builder"), b = await connect(worker, "lead");
+  const a = await connect(lead, repo, "builder", "replacement");
+  const b = await connect(worker, repo, "lead");
+  const c = portable ? await connect(replacement, fresh, "lead") : b;
+  if (portable) {
+    lead.targets.set("/mesh/replacement/mcp/paseo", c.target);
+    replacement.targets.set("/mesh/lead/mcp/paseo", a.target);
+  }
   lead.targets.set("/mesh/builder/mcp/paseo", b.target);
   worker.targets.set("/mesh/lead/mcp/paseo", a.target);
   const { tools } = await a.server.open();
@@ -156,7 +172,7 @@ test("Paseo restores a closed worker's files once and counts the completed recov
   }
   const { id: runId, revision } = await execute("mesh_plan_run", {
     title: "Ship", members: [{ id: "dev", role: "Developer", peerId: "builder" }],
-    tasks: [{ id: "fix", title: "Fix", projectId: "alpha", memberId: "dev" }],
+    tasks: [{ id: "fix", title: "Fix", projectId: "alpha", memberId: "dev", baseCommit: base, criteria: ["Work preserved"] }],
   });
   const assignment = { runId, revision, taskId: "fix" };
   const { meshTaskId } = await execute("mesh_spawn_task", { peerId: "builder", projectId: "alpha", assignment,
@@ -167,8 +183,20 @@ test("Paseo restores a closed worker's files once and counts the completed recov
   await t.waitFor(async () => assert.equal((await execute("mesh_run_status", { runId })).tasks[0].state, "failed"));
   const recover = input => a.server.rpc("mesh.recovery", { ...assignment, meshTaskId, ...input });
   const saved = await recover({ action: "capture" });
-  assert.equal(saved.availability, "local", saved.reason);
-  const destination = { peerId: "builder", projectId: "alpha", provider: "codex" };
+  assert.equal(saved.availability, mode, saved.reason);
+  const destination = { peerId: "replacement", projectId: "alpha", provider: "codex" };
+  if (portable) {
+    const first = await recover({ action: "prepare", destination });
+    lead.faults.set("/mesh/builder/mcp/paseo", { status: 503, body: {} });
+    const blocked = await recover({ action: "confirm", destination, planId: first.planId, effectsResolved: true });
+    assert.equal(blocked.status, "blocked");
+    assert.equal(agents.length, 1);
+    assert.ok(!lead.scoped.includes("mesh_restore"));
+    lead.faults.clear();
+  } else {
+    assert.equal((await recover({ action: "prepare", destination })).status, "blocked");
+    destination.peerId = "builder";
+  }
   const review = await recover({ action: "prepare", destination });
   assert.equal(review.status, "prepared", review.reason);
   const confirm = { action: "confirm", destination, planId: review.planId, effectsResolved: true };
@@ -177,8 +205,31 @@ test("Paseo restores a closed worker's files once and counts the completed recov
   await assert.rejects(recover(confirm));
   assert.equal(agents.length, 2);
   assert.equal(await readFile(join(fresh, "work"), "utf8"), "saved work");
-  await b.server.hook("agent.turn.after", { agent: agents[1], outcome: { kind: "completed" } });
+  if (portable) {
+    await git("-C", fresh, "add", "work");
+    await git("-C", fresh, "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "restored");
+  }
+  await c.server.hook("agent.turn.after", { agent: agents[1], outcome: { kind: "completed" } });
   await t.waitFor(async () => assert.equal((await execute("mesh_run_status", { runId })).completed, 1));
   const result = await a.server.rpc("mesh.knowledge", { action: "inspect", projectId: "alpha", runId });
   assert.equal(result.metrics.find(metric => metric.id === "recovery").value, 1);
-});
+  const task = (await execute("mesh_run_status", { runId })).tasks[0];
+  assert.equal(task.currentPeer, destination.peerId);
+  assert.deepEqual(task.attempts.map(a => a.state), ["failed", "completed"]);
+  const inspect = () => a.server.rpc("mesh.quality", { action: "inspect", runId });
+  const preview = () => a.server.rpc("mesh.release-preview", { runId, revision });
+  assert.equal((await preview()).status, "unverified");
+  const missing = await inspect();
+  assert.equal(missing.ready, false);
+  if (!portable) return assert.match(missing.reason, /clean/);
+  assert.match(missing.reason, /ancestry/);
+  await git("-C", repo, "fetch", "-q", fresh, "HEAD");
+  const evidence = await inspect();
+  assert.equal(evidence.ready, false);
+  assert.equal((await preview()).status, "blocked");
+  const verdict = { action: "passed", runId, candidateDigest: evidence.candidateDigest,
+    revision: evidence.revision, criterionId: evidence.criteria[0].id };
+  assert.equal((await a.server.rpc("mesh.quality", verdict)).ready, true);
+  await assert.rejects(a.server.rpc("mesh.quality", verdict));
+  assert.equal((await preview()).status, "verified");
+}
