@@ -3,11 +3,13 @@
 - **Status:** Target architecture for M1–M4. The local discovery contract is accepted in [ADR-0004](../adr/0004-cross-platform-discovery.md).
 - **Canonical PRD:** [docs/product/prd.md](../product/prd.md)
 - **Key Decisions:** [ADR-0001](../adr/0001-reusable-mesh-core-and-adapter-boundary.md), [ADR-0002](../adr/0002-dual-protocol-a2a-and-mcp-over-agentmesh.md), [ADR-0003](../adr/0003-hybrid-paseo-host-pairing-over-tailscale-and-relay.md), [ADR-0004](../adr/0004-cross-platform-discovery.md)
-- **Last Updated:** 2026-12-15
+- **Last Updated:** 2026-12-16
 
 ---
 
 ## 1. High-Level Topology
+
+The [product redesign](../specs/mesh-team-redesign.md) introduces a [continuity target](#44-continuity-across-machines) above this transport. A working route between hosts does not establish that a task, its context or its coordinator can move.
 
 Each machine runs its local coding-agent IDE daemon (v1: **Paseo**) alongside a local `agentmesh-node` connected to a `google/agentmesh` control plane and router (`agentmesh-one`, or dedicated `agentmesh-control-plane` + `agentmesh-router`).
 
@@ -477,6 +479,24 @@ Use the existing single-writer atomic persistence model for versioned records an
 
 The core owns validation, coordination, integrity and decisions. Host capabilities supply facts and execute approved operations. Use existing authenticated mesh operations with explicit capability negotiation and owner-checked Paseo actions. An unavailable capability blocks its dependent operation. Native pairing remains optional. Secrets stay at the enforcement point. No new transport, node administration API or standing external write grant is required.
 
+### 4.4 Continuity across machines
+
+**Current boundary.** The assigning host serializes dispatch and recovery for its scope, including each nested assignment. Local persistence supports reopening that host. A portable task checkpoint on the assigning host can protect against losing the worker, but does not protect against losing the only copy of the run. Stock Paseo lacks independent worker isolation evidence. The [live recovery check](#installed-plugin-and-live-portable-recovery) required the original worker host to reconnect.
+
+**Target boundary.** For the [redesign](../specs/mesh-team-redesign.md), separate three responsibilities even when one machine performs all of them.
+
+| Responsibility | Durable information needed elsewhere | Condition to resume |
+| --- | --- | --- |
+| Lead agent | Approved goal and revision, decisions, open questions, artifact references and current assignments | Authorize a new lead and reconstruct the brief. Keep existing attempts. |
+| Worker | Verified checkpoint and bounded handoff for the exact task and attempt | Prove retirement or independent isolation, reconcile effects, confirm the destination and grant new credentials. |
+| Coordinator | Authorized scope, run revision, assignments, active claims, reservations, pending operations, receipts and deduplication history | Establish exclusive succession, reconcile with the receiving hosts and invalidate the old owner's authority before accepting new decisions. |
+
+A protected run needs independently verified state outside the machine whose failure it claims to tolerate. Before initiating a protected operation, make its intent and correlation key recoverable outside the coordinator. Record confirmed outcomes separately. A surviving host must distinguish an operation never sent from an operation whose outcome is unknown. If it cannot, reconcile before retrying. Never infer exclusivity from a copied file, a timeout, a new lead or possession of an old credential.
+
+The core evaluates admission, plan revisions, checkpoint integrity, current ownership and idempotency. Host adapters provide independently verifiable evidence and enforce local controls. A destination must reject superseded decisions even after a restart or partition. Revocation and residency apply to replicas, handoffs and views. A host with only a historical copy has no execution rights. Native pairing stays optional under [ADR-0003](../adr/0003-hybrid-paseo-host-pairing-over-tailscale-and-relay.md). Discovery stays subject to [ADR-0004](../adr/0004-cross-platform-discovery.md).
+
+**Decision still required before implementation.** Specify how authorized replicas acknowledge durable state, how a successor proves the prior coordinator cannot act, and how receiving hosts verify that proof while disconnected. Require evidence that conflicting decisions cannot both be accepted. Until that mechanism is supported, retain the single assigning host and display **Waiting for coordinator** for affected recovery. No new wire operation or distributed storage technology is selected here.
+
 ---
 
 ## 5. Dual-Protocol Design (A2A 1.0 + MCP)
@@ -651,6 +671,8 @@ Every failure boundary is **fail-closed**; silent fallback to local execution or
 | Mesh policy denies service call (`401`/`403`) | HTTP status from `/mesh/{peer}/...` | Return explicit policy-denied error naming `peerId` and `type://name`; do not retry blindly. |
 | Callee receives request for non-allowlisted project/path | Inbound adapter check | Reject with `403` (`project_not_allowlisted`); never fall back to arbitrary `cwd`. |
 | Caller laptop sleeps or disconnects during a 10-minute remote task | Callee callback push fails | Callee retries callback with exponential backoff and retains terminal task state in `MeshTaskStore`. On reconnect, caller's reconciliation loop polls `mesh_get_task_status` / A2A `GetTask` and delivers the missed wakeup idempotently (deduplicated by `lastSeq`). |
+| Worker disappears with a checkpoint | Source status unknown | Reconcile the existing attempt. Require retirement or independent isolation and confirmed recovery before another writer. The checkpoint alone cannot authorize dispatch. |
+| Coordinator becomes unreachable | No authoritative new decisions for the affected scope | Preserve existing claims. Under the current contract wait for that host. The [succession target](#44-continuity-across-machines) requires a separate proof of ownership. |
 | Callee Paseo daemon restarts mid-task | Startup reconciliation | Callee marks interrupted agents accurately via `getAgentStatus()`, transitions affected tasks to `failed` (or resumes if still active), and notifies caller — never silently re-spawning a duplicate agent. |
 | `agentmesh-node.yaml` out of sync with plugin loopback port/token | Startup + Doctor check | Doctor flags exact diff; loopback bridge refuses requests without matching bearer token. |
 | Hybrid pairing returns a changed Paseo `serverId` for an existing `sourceKey` | `paseo.hosts` identity pin check | Refuse update automatically and alert the operator to verify identity before allowing `replaceIdentity`. |
