@@ -39,7 +39,7 @@ test("operator combines two reviewed commits and inspects both criteria on the s
     await mkdir(join(repo, id));
     await writeFile(join(repo, id, "change"), id + "\nAuthorization: Bearer redacted-example\n");
     await writeFile(join(repo, id, ".env"), "hidden-example");
-    if (id === "client") await writeFile(join(repo, id, "notes"), "checkout\n".repeat(5000));
+    if (id === "client") await writeFile(join(repo, id, "notes"), "token\n".repeat(3200));
     git("add", id);
     git("commit", "-qm", id);
     const headSha = git("rev-parse", "HEAD");

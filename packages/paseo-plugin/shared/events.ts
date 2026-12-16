@@ -103,12 +103,14 @@ export const planRpc = defineRpc({
   input: z.strictObject({ runId: z.uuid(), revision: z.int().positive(), action: z.enum(["approve", "pause", "release", "cancel"]) }),
   output: z.object({ ok: z.boolean(), message: z.string() }),
 });
+export const activityLimit = 20;
+export const messageLimit = 2000;
 export const actionRpc = defineRpc({
   name: "mesh.task-action",
   input: z.strictObject({ meshTaskId: z.string(), action: z.enum(["activity", "cancel"]) }),
   output: z.object({ entries: z.array(z.string()), conversation: z.object({
     meshTaskId: z.string(), worker: z.string(), peerId: z.string(), lead: z.string(), revision: z.int().positive(),
-    messages: z.array(z.object({ text: z.string().max(2000), at: z.iso.datetime({ offset: true }).optional() })).max(20),
+    messages: z.array(z.object({ text: z.string().max(messageLimit), at: z.iso.datetime({ offset: true }).optional() })).max(activityLimit),
   }).optional() }),
 });
 

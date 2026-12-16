@@ -8,7 +8,7 @@ export { MeshTaskStore, type MeshTaskRecord, type PendingPermission, type GitSta
 export { TaskCoordinator, type SpawnRequest, type TaskHost, type Worktree } from "./tasks/coordinator.js";
 export { generateNodeConfig, diagnoseNode, type Diagnostic } from "./config/node.js";
 export { A2AClient } from "./a2a/delegation.js";
-export { artifactFiles, safeText } from "./a2a/artifacts.js";
+export { artifactFiles, boundedText } from "./a2a/artifacts.js";
 export { teamPlan, type TeamPlan, type TeamRun } from "./tasks/runs.js";
 export { assignmentSchema, progressSchema } from "./tasks/runs.js";
 export * from "./delivery/knowledge.js";

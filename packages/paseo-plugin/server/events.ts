@@ -4,11 +4,11 @@ import { authorityRpc } from "../shared/events";
 import type { MeshTaskRecord } from "@agentmesh/core";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerWorkerInspection } from "./placement";
-import { coordinateRpc, createRunRpc, dispatchRpc, planRpc, replanRpc, actionRpc, events, type Task } from "../shared/events";
+import { coordinateRpc, createRunRpc, dispatchRpc, planRpc, replanRpc, actionRpc, activityLimit, messageLimit, events, type Task } from "../shared/events";
 import type { registerBridge } from "./bridge";
 
 const activityMessage = z.object({
-  type: z.literal("assistant_message"), text: z.string(), timestamp: z.iso.datetime({ offset: true }).optional(),
+  type: z.literal("assistant_message"), text: z.string(), timestamp: z.iso.datetime({ offset: true }).optional().catch(undefined),
 });
 
 function view(record: MeshTaskRecord): Task {
@@ -188,19 +188,20 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
     const lead = currentLead();
     const { entries } = await tasks.status(meshTaskId);
     if (runtime.tasks !== tasks || currentLead() !== lead) throw new Error("Refresh the active mesh host.");
+    const recent = entries.slice(-activityLimit);
     if (assignment && lead) {
       if (!record.remoteAgentId) throw new Error("Check the remote worker identity.");
-      const messages = entries.slice(-20).flatMap(entry => {
+      const messages = recent.flatMap(entry => {
         const parsed = activityMessage.safeParse(entry);
-        return parsed.success ? [{ text: parsed.data.text.slice(0, 2000), at: parsed.data.timestamp }] : [];
+        return parsed.success ? [{ text: parsed.data.text.slice(0, messageLimit), ...(parsed.data.timestamp && { at: parsed.data.timestamp }) }] : [];
       });
       return { entries: messages.map(m => m.text), conversation: { meshTaskId, worker: record.remoteAgentId,
         peerId: record.calleePeerId, lead, revision: assignment.revision, messages } };
     }
-    const lines = entries.slice(-20).flatMap(entry => {
-      if (typeof entry === "string") return [entry.slice(0, 2000)];
+    const lines = recent.flatMap(entry => {
+      if (typeof entry === "string") return [entry.slice(0, messageLimit)];
       if (!entry || typeof entry !== "object") return [];
-      if ("text" in entry && typeof entry.text === "string") return [entry.text.slice(0, 2000)];
+      if ("text" in entry && typeof entry.text === "string") return [entry.text.slice(0, messageLimit)];
       return "type" in entry && typeof entry.type === "string" ? [entry.type.slice(0, 100)] : [];
     });
     return { entries: lines };

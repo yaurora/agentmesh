@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { MeshError, QualityGates, artifactFiles, safeText, type QualityCandidate } from "@agentmesh/core";
+import { MeshError, QualityGates, artifactFiles, boundedText, type QualityCandidate } from "@agentmesh/core";
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import type { registerBridge } from "./bridge";
-import { acceptOutputRpc, changesRpc, combineRpc, inspectionCell, qualityRpc, resultRpc, type QualityRequest } from "../shared/quality";
+import { acceptOutputRpc, changesRpc, previewBytes, previewFiles, combineRpc, inspectionCell, qualityRpc, resultRpc, type QualityRequest } from "../shared/quality";
 
 const commit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 function criterionId(taskId: string, index: number, title: string) {
@@ -23,7 +23,7 @@ function gitOptions(cwd: string) {
   } };
 }
 
-async function preview(cwd: string, base: string, head: string, scopes: string[][]) {
+async function preview(cwd: string, base: string, head: string, pathsAllowed: string[]) {
   const options = gitOptions(cwd);
   const diff = async (format: string[], paths: string[]) => (await execCommand("git", [
     "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=", "diff",
@@ -31,13 +31,13 @@ async function preview(cwd: string, base: string, head: string, scopes: string[]
     ...format, base, head, "--", ...paths,
   ], options)).stdout;
   const entries = (await diff(["--numstat", "-z"], ["."])).split("\0").filter(Boolean);
-  const paths = artifactFiles(entries).map(file => file.path).filter(path => scopes.some(scope =>
-    !scope.length || scope.some(p => path === p || path.startsWith(p + "/"))));
-  const selected = paths.slice(0, 100);
+  const paths = artifactFiles(entries).map(file => file.path).filter(path => pathsAllowed.some(p =>
+    path === p || path.startsWith(p + "/")));
+  const selected = paths.slice(0, previewFiles);
   const raw = selected.length ? await diff(["--unified=0"], selected) : "";
-  const patch = safeText(raw, 32768);
-  return { base, head, files: selected.length, patch, omitted: entries.length > paths.length || patch.includes("[redacted]"),
-    truncated: paths.length > selected.length || Buffer.byteLength(raw) > 32768 };
+  const result = boundedText(raw, previewBytes);
+  return { base, head, files: selected.length, patch: result.text, omitted: entries.length > paths.length || result.redacted,
+    truncated: paths.length > selected.length || result.truncated };
 }
 
 export function registerQuality(server: PluginServerContext, runtime: ReturnType<typeof registerBridge>) {
@@ -207,7 +207,9 @@ export function registerQuality(server: PluginServerContext, runtime: ReturnType
       const repo = snapshot?.repositories.find(r => r.projectId === projectId);
       if (!tasks || runtime.tasks !== tasks || run?.revision !== revision || !repo ||
           snapshot?.candidateDigest !== candidateDigest || snapshot.criteria.some(c => c.status === "stale")) denied();
-      return { ...repo, scopes: run.tasks.filter(t => t.projectId === projectId).map(t => t.writes ?? []) };
+      const scopes = run.tasks.filter(t => t.projectId === projectId).flatMap(t => t.writes ?? []);
+      if (!scopes.length) denied();
+      return { ...repo, scopes };
     }
     const { base, head, scopes } = current();
     runtime.host.capture(paseo);
