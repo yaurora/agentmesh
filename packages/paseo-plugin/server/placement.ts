@@ -13,8 +13,15 @@ export function placementTool(runtime: ReturnType<typeof registerBridge>) {
       const client = runtime.client;
       try {
         if (!client) throw new MeshError("UNREADY", "Check mesh bridge readiness.");
-        const structuredContent = await recommendWorkers(client, input);
+        const result = await recommendWorkers(client, input);
         if (client !== runtime.client) throw new MeshError("UNREADY", "Mesh host changed. Request fresh recommendations.");
+        const excluded = result.excluded.map(entry => {
+          if (entry.reason !== "FORBIDDEN" && entry.reason !== "UNAUTHORIZED") return entry;
+          const check = entry.reason === "FORBIDDEN" ? "Check mesh policy for this caller and service."
+            : "Check the configured mesh credentials.";
+          return { ...entry, guidance: `Worker inspection denied for mcp://${result.service}. ${check} Project access and worker availability are unverified.` };
+        });
+        const structuredContent = { ...result, excluded };
         return { isError: false, structuredContent, text: JSON.stringify(structuredContent) };
       } catch (error) {
         return { isError: true, text: error instanceof MeshError ? error.message : "Check worker discovery and host access." };
