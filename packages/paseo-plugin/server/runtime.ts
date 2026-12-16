@@ -2,6 +2,7 @@ import { isAbsolute } from "node:path";
 import { executable } from "./executable";
 import { meshSettings } from "../shared/settings";
 import { offer } from "../shared/pairing";
+import { launchRequest, workerReport } from "../shared/routing";
 import { MeshError, type TaskHost, type HostWorkspace, type Worktree, type GitStatus } from "@agentmesh/core";
 import { createPaseoClient, type PaseoApi, type PaseoClient } from "@getpaseo/client";
 import { execCommand } from "@getpaseo/plugin/server";
@@ -128,14 +129,25 @@ export class PaseoRuntimeAdapter implements TaskHost {
   async spawnAgent(request: { workspaceId: string; title: string; prompt: string; idempotencyKey: string }) {
     const { workspaceId, ...options } = request;
     const api = await this.#api();
-    const { defaultProvider, defaultModel, toolPolicy } = this.policy;
+    const { defaultProvider, defaultModel, toolPolicy, enableGatewayWrap } = this.policy;
     const model = defaultModel ?? (await api.providers.listModels(defaultProvider)).models?.find(row => row.isDefault && row.isSelectable !== false)?.id;
     if (!model) throw new MeshError("SPAWN_REJECTED", "Configure an inbound model.");
     const agent = await api.workspaces.ref(workspaceId).agents.create({
       ...options, config: { provider: defaultProvider + "/" + model, toolPolicy },
     });
     const provider = agent.current?.()?.provider;
-    return { agentId: agent.id, workspaceId, ...(provider ? { provider } : {}) };
+    const launch = launchRequest.safeParse({ provider: defaultProvider, model, gateway: enableGatewayWrap });
+    return { agentId: agent.id, workspaceId, ...(provider ? { provider } : {}),
+      ...(launch.success && { launchRequest: launch.data }) };
+  }
+
+  async getAgentRouting(agentId: string, workspaceId: string) {
+    const api = await this.#api();
+    const snapshot = (await api.agents.ref(agentId).refresh())?.agent;
+    if (!snapshot || snapshot.id !== agentId || snapshot.workspaceId !== workspaceId || snapshot.archivedAt)
+      throw new MeshError("FORBIDDEN", "Check the worker session and workspace.", 403);
+    // Provider reports may include account data. Only return bounded per-session fields.
+    return workerReport.parse({ provider: snapshot.provider, model: snapshot.model ?? undefined, usage: snapshot.lastUsage });
   }
 
   async respondPermission(agentId: string, permissionId: string, decision: "allow" | "deny", reason?: string) {

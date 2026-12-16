@@ -42,6 +42,7 @@ export function TaskStatus({ task, theme: { colors } }: { task: Task; theme: The
 }
 
 type Props = PluginSurfaceProps & {
+  machineNames?: ReadonlyMap<string, string>;
   run: Run; stale: boolean; mode: ViewMode; filter: Filter; selection: string; select: (id: string) => void; narrow: boolean; inlineDetails?: React.ReactNode;
 };
 
@@ -58,7 +59,7 @@ function stages(tasks: Task[]) {
   return groups;
 }
 
-export function TeamGraph({ run, stale, theme, layout, mode, filter, selection, select, narrow, navigation, inlineDetails }: Props) {
+export function TeamGraph({ run, machineNames, stale, theme, layout, mode, filter, selection, select, narrow, navigation, inlineDetails }: Props) {
   const { colors } = theme;
   const lead = useAgent(run.lead, agent => agent.title);
   const detail = { fontSize: theme.fontSize?.sm ?? 12, color: colors.foregroundMuted };
@@ -66,6 +67,7 @@ export function TeamGraph({ run, stale, theme, layout, mode, filter, selection, 
   const members = new Map(run.members.map(m => [m.id, m]));
   const byId = new Map(run.tasks.map(t => [t.id, t]));
   const name = (id: string) => byId.get(id)?.title ?? id;
+  const display = (id?: string) => id && (machineNames?.get(id) ?? (id.length > 24 ? id.slice(0, 8) + "…" + id.slice(-6) : id));
   const machine = (t: Task) => t.currentPeer ?? members.get(t.memberId)?.peerId;
   const visible = run.tasks.filter(t => matches(t, filter));
   const idle = filter === "All" ? run.members.filter(m => !run.tasks.some(t => t.memberId === m.id)) : [];
@@ -76,7 +78,7 @@ export function TeamGraph({ run, stale, theme, layout, mode, filter, selection, 
   function card(task: Task) {
     const member = members.get(task.memberId);
     const active = task.id === selection;
-    const peer = machine(task);
+    const peer = display(machine(task));
     const provider = task.confirmedProvider ?? member?.provider;
     const saved = coverage(task);
     const milestones = stale ? [] : task.progress?.milestones ?? [];
@@ -100,12 +102,12 @@ export function TeamGraph({ run, stale, theme, layout, mode, filter, selection, 
           </View>
           <View style={{ flexShrink: 1, gap: 2 }}>
             <Text style={title}>{member?.role}</Text>
-            <Text style={detail} numberOfLines={1}>{task.confirmedProvider ?? (provider ? "Requested · " + provider : "Host default")}</Text>
+            <Text style={detail}>{task.confirmedProvider ?? (provider ? "Requested · " + provider : "Host default")}</Text>
           </View>
         </View>
         <TaskStatus task={task} theme={theme} />
       </View>
-      <Text style={{ ...title, fontWeight: "500", lineHeight: 20 }}>{task.title}</Text>
+      <Text style={{ ...title, fontWeight: "500" }}>{task.title}</Text>
       {!stale && task.progress && <Text style={detail} numberOfLines={2}>{task.progress.phase}</Text>}
       {!!milestones.length && <View style={{ gap: 4 }}>
         <View style={{ backgroundColor: colors.border, height: 4, borderRadius: 2 }}>
@@ -118,7 +120,7 @@ export function TeamGraph({ run, stale, theme, layout, mode, filter, selection, 
         <Text style={{ ...detail, color: colors.statusWarning }}>Waiting for {task.waiting.map(name).join(", ")}</Text>}
       {task.stale && <Text style={detail}>Last confirmed · {task.state.replaceAll("_", " ")} {task.updatedAt && new Date(task.updatedAt).toLocaleString()}</Text>}
       {task.meshTaskId && !stale && <Text style={detail}>
-        {saved}{saved === "Verified off machine" && " · " + run.owner}{task.workAtRisk && " · Newer work at risk"}
+        {saved}{saved === "Verified off machine" && " · " + display(run.owner)}{task.workAtRisk && " · Newer work at risk"}
       </Text>}
       {!stale && task.relayed && <Text style={detail}>Relayed · {task.relayed.role} on {task.relayed.peerId} · {task.relayed.phase} · {task.relayed.asOf}</Text>}
       {mode !== "Machines" && <View style={stack}>
@@ -133,14 +135,14 @@ export function TeamGraph({ run, stale, theme, layout, mode, filter, selection, 
   const idleRow = (member: Run["members"][number]) => <View key={member.id} style={{ ...stack, padding: 10 }}>
     <Icon name="Moon" size={14} color={detail.color} />
     <Text style={detail}>{member.role} · Idle</Text>
-    {mode === "Team" && <Text style={detail}>{member.peerId}</Text>}
+    {mode === "Team" && <Text style={{ ...detail, flexShrink: 1 }}>{display(member.peerId)}</Text>}
   </View>;
   if (mode === "Machines") {
     const peers = new Set([...visible.map(machine), ...idle.map(m => m.peerId)]);
-    return <View style={grid}>{[...peers].map(peer => <View key={peer} style={{ flexGrow: 1, flexBasis: 260, gap: 10 }}>
+    return <View style={grid}>{[...peers].map(peer => <View key={peer} style={{ flexGrow: 1, flexShrink: 1, flexBasis: narrow ? "100%" : 260, gap: 10 }}>
       <View style={{ ...stack, paddingVertical: 6 }}>
         <Icon name="Monitor" size={16} color={colors.foreground} />
-        <Text style={{ ...title, flexShrink: 1 }}>Machine · {peer}</Text>
+        <Text style={{ ...title, flexShrink: 1 }}>Machine · {display(peer)}</Text>
       </View>
       {visible.filter(t => machine(t) === peer).map(card)}
       {idle.filter(m => m.peerId === peer).map(idleRow)}
@@ -154,7 +156,7 @@ export function TeamGraph({ run, stale, theme, layout, mode, filter, selection, 
           <Icon name={index ? "CornerDownRight" : "GitBranch"} color={detail.color} size={16} />
           <Text style={title}>{index ? "Stage " + (index + 1) : "No prerequisites"}</Text>
         </View>
-        <View style={grid}>{tasks.map(t => <View key={t.id} style={{ flexBasis: 240, flexGrow: 1 }}>{card(t)}</View>)}</View>
+        <View style={grid}>{tasks.map(t => <View key={t.id} style={{ flexBasis: narrow ? "100%" : 240, flexGrow: 1, flexShrink: 1 }}>{card(t)}</View>)}</View>
       </View> : null;
     })}
   </View>;
@@ -175,7 +177,10 @@ export function TeamGraph({ run, stale, theme, layout, mode, filter, selection, 
   }
   function branches(reports: Task[], depth: number) {
     if (!reports.length) return null;
-    return <View style={{ marginLeft: depth < 3 ? 14 : 0 }}>
+    if (narrow && depth >= 1) return <View style={{ gap: 10, paddingTop: 10 }}>
+      {reports.map(child => branch(child, depth + 1))}
+    </View>;
+    return <View style={{ marginLeft: narrow ? 0 : depth < 3 ? 14 : 0 }}>
         {reports.map((child, i) => <View key={child.id} style={{ flexDirection: "row" }}>
           <View style={{ width: 16 }}>
             <View style={{ borderLeftWidth: 2, borderBottomWidth: 2, height: 39, borderBottomLeftRadius: 8, borderColor: colors.border }} />
@@ -195,7 +200,7 @@ export function TeamGraph({ run, stale, theme, layout, mode, filter, selection, 
       </View>
       <View style={{ flexShrink: 1, gap: 3 }}>
         <Text style={title} numberOfLines={1}>Team lead · {lead || run.lead}</Text>
-        <Text style={detail} numberOfLines={1}>{run.owner}</Text>
+        <Text style={detail} numberOfLines={1}>{display(run.owner)}</Text>
       </View>
       {!stale && navigation && <Pressable accessibilityRole="button" accessibilityLabel="Open lead conversation"
         onPress={() => navigation.openAgent({ agentId: run.lead })} style={{ padding: 7 }}>

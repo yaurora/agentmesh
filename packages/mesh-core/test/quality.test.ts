@@ -98,6 +98,9 @@ test("forged or corrupt artifacts cannot authorize delivery, and pending checks 
   const next = await gates.begin(candidate);
   assert.notEqual(next.candidateDigest, candidateDigest);
   assert.equal(next.ready, false);
+  assert.equal(next.criteria[0]?.invalidated, true);
+  assert.equal(next.criteria[0]?.cells[0]?.result, undefined);
+  assert.equal((await QualityGates.open(node.dataDir, host)).snapshot("sign-in")?.criteria[0]?.invalidated, true);
   await assert.rejects(gates.record("ops", result), { code: "FORBIDDEN" });
 });
 

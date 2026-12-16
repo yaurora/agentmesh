@@ -2,6 +2,7 @@ import { MeshError, placementRequest, recommendWorkers } from "@agentmesh/core";
 import { matchWorkersRpc, remoteInfo, workerRpc } from "../shared/discovery";
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
 import type { registerBridge } from "./bridge";
+import { routingRpc } from "../shared/routing";
 
 export function placementTool(runtime: ReturnType<typeof registerBridge>) {
   return defineAgentTool({
@@ -31,6 +32,26 @@ export function placementTool(runtime: ReturnType<typeof registerBridge>) {
 }
 
 export function registerWorkerInspection(server: PluginServerContext, runtime: ReturnType<typeof registerBridge>) {
+  server.handle(routingRpc, async ({ runId, revision, taskId, meshTaskId }) => {
+    const { tasks, client } = runtime;
+    const current = () => {
+      const run = tasks?.teams().find(r => r.id === runId && r.revision === revision);
+      const task = run?.tasks.find(t => t.id === taskId && t.meshTaskId === meshTaskId);
+      const row = tasks?.store.get(meshTaskId);
+      if (!client || client !== runtime.client || tasks !== runtime.tasks || !task || task.stale ||
+          !row || row.retired || row.protocol !== "mcp" || row.direction !== "outbound" ||
+          !row.remoteAgentId || !runtime.values?.allowedProjectIds.includes(row.projectId))
+        throw new Error("Check the active attempt and project access.");
+      return row;
+    };
+    const worker = current();
+    const report = await client!.callMcp(worker.calleePeerId, worker.calleeServiceName, "mesh_get_task_status",
+      { meshTaskId, executionId: worker.remoteAgentId, routing: true });
+    const row = current();
+    if (report.meshTaskId !== meshTaskId || report.calleePeerId !== row.calleePeerId ||
+        report.localAgentId !== row.remoteAgentId) throw new Error("Check the current worker identity.");
+    return routingRpc.output.parse(report);
+  });
   async function worker(peerId: string, service: string, includeBases = false) {
     const { client } = runtime;
     if (!client) throw new Error("Wait for discovery.");

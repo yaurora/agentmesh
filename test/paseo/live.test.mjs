@@ -16,7 +16,7 @@ const task = {
 const colors = { surface0: "#111", surface1: "#222", surface2: "#333", foreground: "#eee",
   foregroundMuted: "#aaa", accent: "#abc", statusDanger: "#f88", statusWarning: "#fc7", statusSuccess: "#7ec", border: "#444" };
 
-function install(t, authorityStatus) {
+function install(t, authorityStatus, peers = []) {
   const parts = new Map();
   const calls = [];
   let notify, push, root, wrapped = false, status = "live";
@@ -68,7 +68,7 @@ function install(t, authorityStatus) {
             nextAction: "Prove atomicity", effects: [], omissions: [] },
         });
         if (contract.name === "mesh.peers") return { ready: true, localPeerId: "local", peers: input.type === "mcp"
-          ? [{ peerId: "builder", labels: {}, services: [{ type: "mcp", name: "paseo" }] }] : [] };
+          ? [{ peerId: "builder", labels: {}, services: [{ type: "mcp", name: "paseo" }] }] : peers };
         if (contract.name === "mesh.worker") return contract.output.parse({ peerId: "builder", runtime: "paseo",
           allowlistedProjects: [{ projectId: "repo", name: "Repo" }], supportsNativePairing: false,
           placement: { bases: { repo: "a".repeat(40) }, providers: [{ id: "codex", freeSlots: 1 }] } });
@@ -315,6 +315,9 @@ for (const compact of [true, false]) test("recovery evidence requires an indepen
   assert.match(text(view), /Newer work at risk/);
   assert.match(text(view), /Check mesh credentials and checkpoint access/);
   assert.match(text(view), /Resume requires/);
+  assert.doesNotMatch(text(view), /c{64}/);
+  await press(view, "Checkpoint details");
+  assert.match(text(view), /c{64}/);
   await press(view, "Inspect saved brief");
   assert.match(text(view), /Saved brief · Untrusted notes/);
   assert.match(text(view), /Unique key · Prevent duplicates/);
@@ -382,6 +385,12 @@ test("a stale worker cannot approve a pending request but an independently saved
   assert.match(text(view), /Waiting for stop confirmation/);
   assert.ok(button(view, "Review recovery"));
   assert.ok(!button(view, "Confirm recovery"));
+  assert.match(text(view), /Independent isolation required if the worker stays offline/);
+  await ui.send([], [{ ...decisionRun, tasks: [{ ...decisionRun.tasks[1], state: "failed", checkpoint: copy,
+    pendingEffect: { operationId: "a".repeat(64), kind: "push", owner: "operator", projectId: "repo" } }] }]);
+  assert.match(text(view), /Recovery paused/);
+  assert.ok(!button(view, "Review recovery"));
+  assert.ok(!button(view, "Request checkpoint"));
 });
 
 test("Overview and workspace panel resolve the same run and decision", async t => {
@@ -510,4 +519,38 @@ test("the plan shows the exact integration inputs and binds approval to their di
   for (const input of inputs) assert.ok(text(view).includes(input.head));
   await press(view, "Combine reviewed outputs");
   assert.deepEqual(ui.calls.at(-1), ["mesh.combine", { runId: decisionRun.id, revision: 1, digest }]);
+});
+
+for (const compact of [true, false]) test("Plan, Live and Result retain the selected worker without exposing inactive controls · " + compact, async t => {
+  const ui = install(t);
+  const view = await ui.show("mesh-tasks", compact);
+  await ui.send([task], [decisionRun]);
+  await press(view, "Review input · Guard retries");
+  assert.ok(button(view, "Allow"));
+  assert.equal(button(view, "Live").props.accessibilityState.selected, true);
+  await press(view, "Plan · Review assignments");
+  assert.match(text(view), /Manual assignments/);
+  assert.match(text(view), /Requires · Guard retries/);
+  assert.ok(!button(view, "Allow"));
+  await press(view, "Result · Protect checkout");
+  assert.ok(!button(view, "Allow"));
+  await press(view, "Live");
+  assert.match(text(view), /Confirmed · pi/);
+  assert.ok(button(view, "Allow"));
+});
+
+for (const compact of [true, false]) test("named machines and the selected attempt survive returning to Teams · " + compact, async t => {
+  const ui = install(t, undefined, [{ peerId: "builder", labels: { host: "Studio" }, services: [{ type: "mcp", name: "paseo" }] }]);
+  const view = await ui.show("mesh", compact);
+  await ui.send([task], [decisionRun]);
+  await press(view, "Teams");
+  assert.match(text(view), /Single-machine dependency · Studio/);
+  await press(view, "Review input · Guard retries");
+  assert.match(text(view), /Developer · Studio/);
+  assert.match(text(view), /Attempt 2 · Studio/);
+  await press(view, "Overview");
+  await press(view, "Teams");
+  assert.match(text(view), /Confirmed · pi/);
+  await press(view, "Machine identity");
+  assert.match(text(view), /Peer ID · builder/);
 });

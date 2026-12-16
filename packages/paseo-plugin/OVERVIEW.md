@@ -6,7 +6,7 @@ The plugin talks to the local mesh node. The node routes requests to a peer, whe
 
 The Mesh screen lists egress destinations for discovery only. Seeing a hostname grants no access. When the gateway reports them, the screen shows organization restrictions and counts of visible providers and mesh models. These describe the host and cannot confirm which model handled an agent's request.
 
-Team runs show roles, machines, dependencies and reported progress. Review scheduled plans before releasing ready tasks. Manual evidence and project lessons stay local. Release previews publish nothing.
+Teams keeps Plan, Live and Result together. Review scheduled plans before releasing ready tasks. In Live, select a worker to inspect reported progress, recent shared replies, requests and available model usage. In Result, review the checks and authorized committed changes for the exact candidate. Manual evidence and project lessons stay local. Release previews publish nothing.
 
 Checkpoint recovery is off by default. A portable mapping allows source files to leave the worker. Configure matching grants only for trusted peers and repositories. Confirm a replacement only after checking that the original worker stopped and reconciling any external actions.
 

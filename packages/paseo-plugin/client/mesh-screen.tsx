@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
@@ -7,7 +7,7 @@ import { TaskCard, useTasks } from "./tasks";
 import { CoordinationCard, needsReview } from "./coordination";
 import { RunResult } from "./result";
 import { Teams } from "./teams";
-import { ConnectGuide, MachineCard } from "./machines";
+import { ConnectGuide, MachineCard, machineName } from "./machines";
 import { MeshSettingsScreen } from "./settings";
 import { RunEditor, type Target } from "./run-editor";
 import { peersRpc, statusRpc } from "../shared/discovery";
@@ -24,10 +24,12 @@ function Dashboard(props: PluginScreenProps) {
   const route = props.params;
   const linked = !!(route?.runId && route.taskId && route.meshTaskId);
   const [tab, switchTo] = useState<Tab>(linked ? "Teams" : "Overview");
+  const [details, expand] = useState(false);
   const [guide, showGuide] = useState(false);
   const [editor, plan] = useState<Target>();
   const [focus, select] = useState<{ run?: string; task?: string; attempt?: string }>(linked
     ? { run: route.runId, task: route.taskId, attempt: route.meshTaskId } : {});
+  const lastTeam = useRef(focus);
   const live = useTasks(host.id);
   const current = live.runs.find(run => run.id === focus.run)?.tasks.find(task => task.id === focus.task);
   const unavailable = focus.attempt && current?.meshTaskId !== focus.attempt;
@@ -41,7 +43,9 @@ function Dashboard(props: PluginScreenProps) {
     },
   });
   const ready = !isError && data?.ready;
-  const peers = ready ? data.peers : [];
+  const peers = ready ? data.peers.filter(peer => peer.peerId !== data.localPeerId) : [];
+  const names = new Map(peers.map(peer => [peer.peerId, machineName(peer)]));
+  if (ready && host.label) names.set(data.localPeerId, host.label);
   const readStatus = useRpc(statusRpc);
   const { data: status } = useQuery({
     queryKey: ["agentmesh", host.id, statusRpc.name], queryFn: () => readStatus({}),
@@ -54,16 +58,19 @@ function Dashboard(props: PluginScreenProps) {
   const section = { ...title, fontSize: fontSize?.xl ?? 20 };
   const card = { backgroundColor: colors.surface1, borderRadius: 12, padding: 16, gap: 8 };
   const row = { flexDirection: "row" as const, flexWrap: "wrap" as const, gap: 8, alignItems: "center" as const };
-  const button = (label: string, press: () => void, active = false) =>
+  const button = (label: string, press: () => void, active = false, tabButton = false) =>
     <Pressable key={label} accessibilityRole="button" accessibilityLabel={label} onPress={press}
-      accessibilityState={{ selected: active }} style={{ paddingVertical: 10, paddingHorizontal: 10,
-        borderRadius: 8, backgroundColor: active ? colors.accent : colors.surface2 }}>
+      accessibilityState={{ selected: active }} style={{ paddingVertical: 10, paddingHorizontal: layout.compact && tabButton ? 3 : 12,
+        minHeight: 44, justifyContent: "center", alignItems: "center", flexShrink: 1,
+        ...(layout.compact && tabButton && { flexGrow: 1, flexBasis: 66 }),
+        borderRadius: 10, backgroundColor: active ? colors.accent : tabButton ? colors.surface0 : colors.surface2 }}>
       <Text style={{ ...title, fontSize: layout.compact ? 12 : 14, color: active ? colors.accentForeground ?? colors.surface0 : colors.foreground }}>
         {label}
       </Text>
     </Pressable>;
   function openTeam(run?: string, task?: string) {
-    select({ run, task });
+    lastTeam.current = { run, task };
+    select(lastTeam.current);
     plan(undefined);
     switchTo("Teams");
   }
@@ -77,8 +84,11 @@ function Dashboard(props: PluginScreenProps) {
   const issues = live.runs.flatMap(run => run.tasks.filter(t => t.pendingEffect || t.workBlocked || t.stale || t.waiting.length ||
     ["failed", "input_required", "interrupted"].includes(t.state)).map(task => ({ task, run })));
   return <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
-    <View style={{ ...row, gap: 4, paddingHorizontal: padding, paddingVertical: 10 }}>
-      {tabs.map(name => button(name, () => switchTo(name), tab === name))}
+    <View style={{ ...row, gap: 4, paddingHorizontal: padding, paddingVertical: 8, borderBottomWidth: 1, borderColor: colors.border }}>
+      {tabs.map(name => button(name, () => {
+        if (name === "Teams" && tab !== "Teams") select(lastTeam.current);
+        switchTo(name);
+      }, tab === name, true))}
     </View>
     {editor && <ScrollView style={{ flex: 1, display: tab === "Teams" ? "flex" : "none" }}
       contentContainerStyle={{ padding, gap: 14 }}>
@@ -86,15 +96,26 @@ function Dashboard(props: PluginScreenProps) {
     </ScrollView>}
     {tab === "Settings" ? <MeshSettingsScreen {...props} /> : tab === "Teams" && editor ? null :
     <ScrollView key={tab} style={{ flex: 1 }} contentContainerStyle={{ padding, gap: 14 }}>
-      {tab !== "Teams" && <View style={card}>
-        <Text accessibilityRole="header" style={{ ...title, color: failed ? colors.statusDanger : colors.foreground }}>
-          {ready ? host.label + " · Connected" : failed ? "Mesh unavailable" : "Discovering peers"}
-        </Text>
+      {tab === "Overview" && <View style={{ ...row, justifyContent: "space-between" }}>
+        <Text accessibilityRole="header" style={{ ...section, flexShrink: 1 }}>Team overview</Text>
+        {ready && button("Plan from a goal", () => {
+          plan({ peerId: "", service: "paseo", proposal: true });
+          switchTo("Teams");
+        }, true)}
+      </View>}
+      {tab !== "Teams" && <View style={{ ...card, gap: 10 }}>
+        <View style={row}>
+          <View style={{ width: 9, height: 9, borderRadius: 5,
+            backgroundColor: ready ? colors.statusSuccess : failed ? colors.statusDanger : colors.foregroundMuted }} />
+          <Text accessibilityRole="header" style={{ ...title, flexGrow: 1, flexShrink: 1, flexBasis: 150 }}>
+            {ready ? (host.label || "This machine") + " · Connected" : failed ? "Mesh unavailable" : "Discovering peers"}
+          </Text>
+          {ready && status?.ready && status.zone && <Text style={detail}>Trust zone · {status.zone}</Text>}
+        </View>
         {ready ? <>
-          <Text style={detail} selectable>Local peer · {data.localPeerId}</Text>
           <Text style={detail}>{peers.length ? peers.length + (peers.length === 1 ? " machine advertising services" : " machines advertising services") : "No peers are advertising services."}</Text>
-          {status?.ready && status.zone && <>
-            <Text style={detail}>Trust zone · {status.zone}</Text>
+          {details && <Text style={detail} selectable>Local peer · {data.localPeerId}</Text>}
+          {details && status?.ready && status.zone && <>
             {status.orgLocked && <Text style={detail}>Organization policy enforced</Text>}
             {status.providerCount !== undefined && <Text style={detail}>Visible providers · {status.providerCount}</Text>}
             {status.meshModelCount !== undefined && <Text style={detail}>Mesh models · {status.meshModelCount}</Text>}
@@ -107,7 +128,8 @@ function Dashboard(props: PluginScreenProps) {
           </Text>}
         </>}
         <View style={row}>
-          {button(guide ? "Close guide" : "Connect a machine", () => showGuide(!guide))}
+          {ready && button(details ? "Hide connection details" : "Connection details", () => expand(!details))}
+          {(tab === "Machines" || !peers.length) && button(guide ? "Close guide" : "Connect a machine", () => showGuide(!guide))}
           {button(isFetching ? "Refreshing…" : "Refresh", () => void refetch())}
           {tab === "Overview" && !!peers.length && button("View machines", () => switchTo("Machines"))}
         </View>
@@ -131,7 +153,7 @@ function Dashboard(props: PluginScreenProps) {
       </>}
       {tab === "Machines" && <>
         <Text accessibilityRole="header" style={section}>Machines</Text>
-        {ready && peers.filter(peer => peer.peerId !== data.localPeerId).map(peer =>
+        {ready && peers.map(peer =>
           <MachineCard {...props} key={data.localPeerId + ":" + peer.peerId} peer={peer} peers={peers} caller={data.localPeerId}
             delegate={target => { plan(target); switchTo("Teams"); }} />)}
       </>}
@@ -162,10 +184,6 @@ function Dashboard(props: PluginScreenProps) {
           </Pressable>)}
         <View style={row}>
           <Text accessibilityRole="header" style={{ ...section, flexGrow: 1 }}>Team runs</Text>
-          {ready && button("Plan from a goal", () => {
-            plan({ peerId: "", service: "paseo", proposal: true });
-            switchTo("Teams");
-          }, true)}
           {button("Open Teams", () => openTeam())}
         </View>
         {!live.runs.length && <Text style={detail}>Plan a run in Teams to follow assignments and dependencies.</Text>}
@@ -186,6 +204,7 @@ function Dashboard(props: PluginScreenProps) {
           {current && button("View current assignment", () => openTeam(focus.run, focus.task))}
           {button("Open Teams", () => openTeam())}
         </View> : <Teams key={JSON.stringify(focus)} create={() => plan({ peerId: "", service: "" })} {...props} runs={live.runs} stale={live.status !== "live" || !ready}
+          machineNames={names} remember={(run, task) => { lastTeam.current = { run, task }; }}
           initialRun={focus.run} initialTask={focus.task} renderTask={id => {
             const task = live.tasks.find(t => t.meshTaskId === id);
             return task && <TaskCard key={id} {...props} task={task} />;

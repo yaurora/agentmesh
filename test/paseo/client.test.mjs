@@ -130,6 +130,7 @@ test("wide and compact Mesh screens show the local ID, verified labels and adver
     await expectText(t, view, /builder/);
     if (!visible(view).includes("team=dev")) await press(view, "Services and access");
     await expectText(t, view, /Trust zone · mesh/);
+    if (!visible(view).includes("local-id")) await press(view, "Connection details");
     assert.match(visible(view), /Organization policy enforced/);
     assert.match(visible(view), /Visible providers · 2/);
     assert.match(visible(view), /Mesh models · 3/);

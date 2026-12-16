@@ -150,6 +150,8 @@ test("wide and compact team panels disclose evidence details and bind the action
   const calls = [], panels = new Map();
   let push, root;
   const digest = "a".repeat(64), criterion = "b".repeat(64);
+  const project = { projectId: "app", base: "a".repeat(40), head: "b".repeat(40) };
+  let denied;
   const register = entry("index.client.tsx", {
     "@tanstack/react-query": query,
     "react-native": { Text: "Text", Pressable: "Pressable", View: "View" },
@@ -159,8 +161,13 @@ test("wide and compact team panels disclose evidence details and bind the action
       useSubscription: (_, input, onEvent) => { push = onEvent; return { status: "live" }; },
       useRpc: contract => async input => {
         calls.push([contract.name, contract.input.parse(input)]);
-        return contract.output.parse({ candidateDigest: digest, ready: false, revision: 3, repositories: [],
-          criteria: [{ id: criterion, title: "Login works", status: "untested",
+        if (contract.name === "mesh.review-changes") {
+          if (denied) throw new Error("denied");
+          return contract.output.parse({ ...project, patch: "diff --git a/login b/login\n+return success",
+            files: 1, omitted: true, truncated: true });
+        }
+        return contract.output.parse({ candidateDigest: digest, ready: false, revision: 3, repositories: [project],
+          criteria: [{ id: criterion, title: "Login works", status: "untested", invalidated: true,
             cells: [{ id: "inspection", checkId: "feature", peerId: "local", status: "untested" }] }] });
       },
     },
@@ -172,6 +179,7 @@ test("wide and compact team panels disclose evidence details and bind the action
   t.after(async () => { await act(async () => root?.unmount()); cleanup(); client.clear(); });
   const colors = { accent: "blue", foreground: "black", foregroundMuted: "gray" };
   for (const compact of [false, true]) {
+    denied = false;
     calls.length = 0;
     const child = h(panels.get("mesh-tasks"), {
       host: { id: "host" }, theme: { colors }, layout: { compact }, workspaceId: "ws",
@@ -186,6 +194,22 @@ test("wide and compact team panels disclose evidence details and bind the action
     await choose("Run tools");
     await choose("Evidence");
     await choose("Login works · untested");
+    const text = () => root.root.findAllByType("Text").map(n => n.children.join("")).join("\n");
+    assert.match(text(), /Earlier evidence/);
+    assert.ok(!calls.some(([name]) => name === "mesh.review-changes"));
+    await choose("View changes · app");
+    assert.deepEqual(calls.at(-1), ["mesh.review-changes", {
+      runId: run.id, revision: run.revision, candidateDigest: digest, projectId: "app",
+    }]);
+    assert.match(text(), /return success/);
+    assert.match(text(), /truncated/i);
+    assert.match(text(), /omitted/i);
+    await choose("Hide changes · app");
+    assert.doesNotMatch(text(), /return success/);
+    denied = true;
+    await choose("View changes · app");
+    assert.doesNotMatch(text(), /return success/);
+    assert.match(text(), /Preview unavailable/);
     await choose("Mark inspection passed");
     assert.deepEqual(calls.filter(([_, input]) => input.action === "passed"), [["mesh.quality", {
       action: "passed", runId: run.id, candidateDigest: digest, revision: 3, criterionId: criterion,

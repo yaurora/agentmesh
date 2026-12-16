@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { Run } from "../shared/events";
 import { resultRpc } from "../shared/quality";
+import { CandidateChanges } from "./changes";
 
 type Props = PluginSurfaceProps & { run: Run };
 
@@ -16,11 +17,11 @@ export function RunResult(props: Props) {
       style={{ paddingHorizontal: 12, paddingVertical: 12, borderRadius: 10, backgroundColor: colors.surface2 }}>
       <Text style={{ color: colors.foreground, fontWeight: "600" }}>{open ? "Hide result" : "Result · Review checks and handoffs"}</Text>
     </Pressable>
-    {open && <Report {...props} />}
+    {open && <ResultReport {...props} />}
   </View>;
 }
 
-function Report({ host, run, theme: { colors } }: Props) {
+export function ResultReport({ host, run, theme: { colors } }: Props) {
   const inspect = useRpc(resultRpc);
   const { data, isError, isFetching } = useQuery({
     queryKey: ["agentmesh", host.id, resultRpc.name, run.id, run.revision, run.lead,
@@ -39,12 +40,21 @@ function Report({ host, run, theme: { colors } }: Props) {
     <Text style={detail}>Lead · {data.lead} · Plan {data.revision}</Text>
     <Text style={label}>{data.next} · {data.owner}</Text>
     {data.candidateDigest && <Text selectable style={detail}>Candidate · {data.candidateDigest}</Text>}
+    {data.candidateDigest && data.criteria.map((item, index) => item.head && item.base &&
+      data.criteria.findIndex(row => row.projectId === item.projectId) === index &&
+      <CandidateChanges key={data.candidateDigest + item.projectId} hostId={host.id} colors={colors} run={run}
+        candidateDigest={data.candidateDigest!} project={{ projectId: item.projectId, base: item.base, head: item.head }} />)}
     {data.criteria.map((item, index) => <View key={index} style={{ gap: 4, padding: 10, borderRadius: 8, backgroundColor: colors.surface2 }}>
       <Text style={label}>{item.title} · {item.verdict}</Text>
+      {item.invalidated && <Text style={{ color: colors.statusWarning }}>Earlier evidence no longer applies. Recheck this revision.</Text>}
       <Text selectable style={detail}>{item.projectId} · {item.taskId} · {item.attempt ?? "No attempt"}</Text>
-      {item.head && <Text selectable style={detail}>{item.base} → {item.head}</Text>}
+      {item.head && <Text selectable style={detail}>Revision · {item.head.slice(0, 10)}</Text>}
       {item.receipt && <Text selectable style={detail}>Inspection · {item.receipt}</Text>}
-      {item.artifacts.map(a => <Text key={a.id} selectable style={detail}>{a.kind} · {a.id} · {a.digest}</Text>)}
+      <Text style={detail}>{item.artifacts.length ? "Authorized artifacts" : "No artifact attached"}</Text>
+      {item.artifacts.map(a => <View key={a.id} style={{ gap: 2 }}>
+        <Text selectable style={detail}>{a.kind} · {a.id}{a.size !== undefined ? " · " + a.size + " bytes" : ""}</Text>
+        <Text selectable style={detail}>SHA-256 · {a.digest}</Text>
+      </View>)}
     </View>)}
     {data.risks.map((item, i) => <Text key={i} style={{ color: colors.statusWarning }}>{item}</Text>)}
     {data.decisions.map((item, i) => <Text key={i} style={detail}>{item}</Text>)}

@@ -45,6 +45,10 @@ export interface TaskHost extends HostRuntimeAdapter {
   sendPrompt(agentId: string, prompt: string, behavior: "queue" | "steer" | "interrupt"): Promise<void>;
   getAgentStatus(agentId: string): Promise<{ state: "running" | "idle" | "closed" | "failed"; git?: GitStatus; summary?: string }>;
   getAgentActivity(agentId: string, limit: number): Promise<{ entries: unknown[] }>;
+  getAgentRouting?(agentId: string, workspaceId: string): Promise<{
+    provider: string; model?: string | undefined;
+    usage?: { inputTokens?: number; cachedInputTokens?: number; outputTokens?: number; totalCostUsd?: number } | undefined;
+  }>;
   cancelAgent(agentId: string, options: { archive: boolean }): Promise<void>;
   deliverWakeup(agentId: string, summary: string): Promise<void>;
   createWorkspace(request: Worktree & { projectId: string }): Promise<HostWorkspace>;
@@ -58,7 +62,9 @@ export interface TaskHost extends HostRuntimeAdapter {
   }): Promise<unknown>;
   verifyBase?(workspace: HostWorkspace, base: string): Promise<boolean>;
   acceptsProvider?(provider: string): Promise<boolean>;
-  spawnAgent(request: { workspaceId: string; title: string; prompt: string; idempotencyKey: string }): Promise<{ agentId: string; workspaceId: string; provider?: string }>;
+  spawnAgent(request: { workspaceId: string; title: string; prompt: string; idempotencyKey: string }): Promise<{
+    agentId: string; workspaceId: string; provider?: string; launchRequest?: MeshTaskRecord["launchRequest"];
+  }>;
 }
 
 interface Config {
@@ -393,6 +399,7 @@ export class TaskCoordinator {
           workAtRisk: row?.checkpointPending, checkpointIssue: row?.checkpointIssue, updatedAt: row?.updatedAt, progress: row?.progress,
           attempts: attempts.filter(r => r.assignment!.taskId === task.id).map(r => ({
             meshTaskId: r.meshTaskId, state: r.state, peerId: r.calleePeerId, agentId: r.remoteAgentId,
+            ...(r.retired && { retired: true }),
             ...(r.lateResult && this.config.recovery?.some(g => g.peerId === r.calleePeerId &&
               g.projectId === r.projectId && g.repositoryId === r.checkpoint?.repositoryId) && { lateResult: r.lateResult.summary }),
           })),
@@ -957,8 +964,8 @@ export class TaskCoordinator {
   async receive(peerId: string, name: string, args: unknown, protocol: "mcp" | "a2a" = "mcp"): Promise<unknown> {
     const result = await this.#receive(peerId, name, args, protocol);
     // Handoff notes leave the worker only in an explicitly authorized checkpoint.
-    if (object(result) && "brief" in result) {
-      const { brief, ...publicResult } = result;
+    if (object(result) && ("brief" in result || "launchRequest" in result)) {
+      const { brief, launchRequest, ...publicResult } = result;
       return publicResult;
     }
     return result;
@@ -1016,6 +1023,12 @@ export class TaskCoordinator {
         const { host } = this.config;
         if (name === "mesh_get_task_status") {
           if (args.executionId !== undefined && args.executionId !== row.localAgentId) denied();
+          if (args.routing === true) {
+            if (protocol !== "mcp" || !row.assignment || !row.localWorkspaceId || !host.getAgentRouting ||
+                args.executionId !== row.localAgentId) denied();
+            const observed = await host.getAgentRouting(row.localAgentId, row.localWorkspaceId);
+            return { meshTaskId, calleePeerId, localAgentId: row.localAgentId, requested: row.launchRequest, observed };
+          }
           return this.#refresh(row);
         }
         if (name === "mesh_get_task_activity") return host.getAgentActivity(row.localAgentId, 20);
@@ -1132,6 +1145,7 @@ export class TaskCoordinator {
       audit(task, "spawn.created");
       if (agent.workspaceId !== task.localWorkspaceId) denied();
       if (agent.provider) task.confirmedProvider = teamId.parse(agent.provider);
+      if (agent.launchRequest) task.launchRequest = agent.launchRequest;
       task.localAgentId = identifier(agent.agentId);
       task.state = "working";
       await this.store.put(task);

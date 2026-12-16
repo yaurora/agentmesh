@@ -9,6 +9,11 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { object } from "../mcp/inspection.js";
+import { z } from "zod";
+
+const launchRequest = z.strictObject({
+  provider: teamId, model: z.string().regex(/^[\w.:/-]{1,256}$/), gateway: z.boolean(),
+});
 
 export interface PendingPermission {
   permissionId: string;
@@ -46,6 +51,7 @@ export interface MeshTaskRecord {
   stopReported?: boolean;
   scheduledBase?: string;
   requestedProvider?: string;
+  launchRequest?: z.output<typeof launchRequest>;
   workAuthority?: string;
   workDrift?: boolean;
   waitingForCoordinator?: boolean;
@@ -98,6 +104,7 @@ function valid(row: unknown): row is MeshTaskRecord {
     (row.remoteTaskId === undefined || text(row.remoteTaskId)) && optionalText(row.lastSummary, 16000) &&
     (row.scheduledBase === undefined || (typeof row.scheduledBase === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(row.scheduledBase))) &&
     (row.requestedProvider === undefined || teamId.safeParse(row.requestedProvider).success) &&
+    (row.launchRequest === undefined || (row.direction === "inbound" && launchRequest.safeParse(row.launchRequest).success)) &&
     (row.workAuthority === undefined || teamId.safeParse(row.workAuthority).success) &&
     (row.workDrift === undefined || typeof row.workDrift === "boolean") &&
     (row.waitingForCoordinator === undefined || typeof row.waitingForCoordinator === "boolean") &&

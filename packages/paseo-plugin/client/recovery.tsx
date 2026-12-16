@@ -6,13 +6,16 @@ import { coverage } from "./graph";
 import type { Run } from "../shared/events";
 import { recoveryRpc, type RecoveryAction } from "../shared/recovery";
 
-type Props = PluginSurfaceProps & { run: Run; task: Run["tasks"][number]; stale?: boolean };
+type Props = PluginSurfaceProps & { machineNames?: ReadonlyMap<string, string>; run: Run; task: Run["tasks"][number]; stale?: boolean };
 
 export function Recovery(props: Props) {
   const { task, host, run } = props;
   if (!task.meshTaskId || !["working", "input_required", "failed"].includes(task.state)) return null;
   if (props.stale) return <Text style={{ color: props.theme.colors.statusWarning }}>
     Reconnecting to the current attempt. Recovery waits for stop confirmation.
+  </Text>;
+  if (task.pendingEffect || run.cancelRequested) return <Text style={{ color: props.theme.colors.statusWarning }}>
+    Recovery paused · {run.cancelRequested ? "Cancellation requested" : "Reconcile the original operation first"}
   </Text>;
   if (task.stale && (task.state === "input_required" || coverage(task) !== "Verified off machine")) return <Text style={{ color: props.theme.colors.statusWarning }}>
     Waiting for stop confirmation · Reconnect to verify the original attempt.
@@ -21,10 +24,11 @@ export function Recovery(props: Props) {
   return <Attempt {...props} key={key} meshTaskId={task.meshTaskId} />;
 }
 
-function Attempt({ run, task, meshTaskId, theme: { colors, fontSize } }: Props & { meshTaskId: string }) {
+function Attempt({ run, task, machineNames, meshTaskId, theme: { colors, fontSize } }: Props & { meshTaskId: string }) {
   const submit = useRpc(recoveryRpc);
   const action = useMutation({ mutationFn: (request: RecoveryAction) => submit(request), retry: false });
   const source = task.attempts.find(a => a.meshTaskId === meshTaskId)?.peerId ?? "";
+  const [details, show] = useState(false);
   const [acknowledged, acknowledge] = useState(false);
   const scope = { runId: run.id, taskId: task.id, meshTaskId, revision: run.revision };
   const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
@@ -37,19 +41,32 @@ function Attempt({ run, task, meshTaskId, theme: { colors, fontSize } }: Props &
   function button(label: string, request: RecoveryAction, disabled = false) {
     return <Pressable key={label} accessibilityLabel={label} accessibilityRole="button" disabled={disabled || action.isPending}
       accessibilityState={{ disabled: disabled || action.isPending }}
-      style={{ padding: 10, backgroundColor: colors.surface1, borderRadius: 8 }}
+      style={{ padding: 12, minHeight: 44, justifyContent: "center", backgroundColor: colors.surface2, borderRadius: 8 }}
       onPress={() => { acknowledge(false); action.mutate(request); }}>
-      <Text style={disabled || action.isPending ? detail : { color: colors.accent }}>{label}</Text>
+      <Text style={disabled || action.isPending ? detail : { ...normal, fontWeight: "600" }}>{label}</Text>
     </Pressable>;
   }
   if (reply?.status === "started") return <Text style={normal}>Replacement requested. Checking the current owner…</Text>;
-  return <View style={{ gap: 8 }}>
+  const affected = run.tasks.filter(item => item.waiting.includes(task.id)).map(item => item.title);
+  return <View style={{ gap: 9, paddingTop: 12, borderTopWidth: 1, borderColor: colors.border }}>
     <Text style={{ ...normal, fontWeight: "600" }} accessibilityRole="header">Recovery</Text>
+    {!!affected.length && <Text style={detail}>Waiting on this task · {affected.join(", ")}</Text>}
+    {task.stale && <View style={{ gap: 5 }}>
+      <Text style={{ ...normal, color: colors.statusWarning }}>Waiting for stop confirmation</Text>
+      <Text style={detail}>Independent isolation required if the worker stays offline. This host can wait for reconnection.</Text>
+    </View>}
     {saved && <>
       {coverage(task) === "Verified off machine" && button("Inspect saved brief", { ...scope, action: "inspect" })}
-      <Text selectable style={detail}>Base · {saved.base}</Text>
-      <Text selectable style={detail}>Tree · {saved.tree}</Text>
-      <Text selectable style={detail}>Digest · {saved.digest}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel="Checkpoint details" accessibilityState={{ expanded: details }}
+        onPress={() => show(!details)} style={{ minHeight: 44, justifyContent: "center" }}>
+        <Text style={{ ...normal, fontWeight: "600" }}>{details ? "Hide checkpoint details" : "Checkpoint details"} · {saved.tree.slice(0, 10)}</Text>
+      </Pressable>
+      {details && <View style={{ gap: 6 }}>
+        <Text selectable style={detail}>Base · {saved.base}</Text>
+        <Text selectable style={detail}>Tree · {saved.tree}</Text>
+        <Text selectable style={detail}>Digest · {saved.digest}</Text>
+        {saved.acknowledgedAt && <Text style={detail}>Acknowledged · {new Date(saved.acknowledgedAt).toLocaleString()}</Text>}
+      </View>}
     </>}
     {inspection && <View style={{ gap: 5, padding: 10, borderRadius: 8, backgroundColor: colors.surface2 }}>
       <Text style={normal}>Saved brief · Untrusted notes</Text>
@@ -62,12 +79,11 @@ function Attempt({ run, task, meshTaskId, theme: { colors, fontSize } }: Props &
         .map(([label, values]) => values.length ? <Text key={label} style={detail}>{label} · {values.join(", ")}</Text> : null)}
       <Text style={normal}>Next action · {inspection.brief.nextAction}</Text>
     </View>}
-    {task.stale && <Text style={{ color: colors.statusWarning }}>Waiting for stop confirmation</Text>}
     {task.state !== "failed" && !task.stale ? <>
       <Text style={detail}>Reconnect follows the existing attempt. Checkpoints require a safe point.</Text>
       {button("Request checkpoint", { ...scope, action: "capture" })}
     </> : <>
-      <Text style={detail}>Last owner · {source} · {task.projectId} · {task.confirmedProvider ?? "Unknown provider"}</Text>
+      <Text style={detail}>Last owner · {machineNames?.get(source) ?? source} · {task.projectId} · {task.confirmedProvider ?? "Unknown provider"}</Text>
       <Text style={detail}>Requires a verified checkpoint, stop confirmation and recovery mappings on both hosts.</Text>
       {!saved && !task.stale && button("Request checkpoint", { ...scope, action: "capture" })}
       {reply?.status === "eligible" && <View style={{ gap: 6 }}>
@@ -84,6 +100,8 @@ function Attempt({ run, task, meshTaskId, theme: { colors, fontSize } }: Props &
           { ...scope, action: "prepare", destination }))}
       </View>}
       {plan ? <>
+        <Text style={{ ...normal, fontWeight: "600" }}>Review handoff · {task.title}</Text>
+        <Text style={detail}>Stop proof required · Confirmation checks the original worker again before starting a replacement.</Text>
         <Text style={detail}>From {plan.previousPeer} · {task.confirmedProvider ?? "Unknown provider"}</Text>
         <Text style={normal}>Fresh attempt · {plan.destination.peerId} · {plan.destination.projectId} · {plan.destination.provider}</Text>
         <Text style={{ color: colors.statusWarning }}>{plan.uncovered ? "Newer work at risk" : "Later edits are not covered"} · {plan.capturedAt
@@ -93,7 +111,8 @@ function Attempt({ run, task, meshTaskId, theme: { colors, fontSize } }: Props &
         <Text style={detail}>Reported effects are untrusted. Verify independently. Previous permissions will not transfer.</Text>
         <Pressable accessibilityRole="checkbox" accessibilityLabel="External effects reconciled"
           accessibilityState={{ checked: acknowledged }} disabled={action.isPending}
-          onPress={() => acknowledge(!acknowledged)} style={{ paddingVertical: 10 }}>
+          onPress={() => acknowledge(!acknowledged)} style={{ minHeight: 44, padding: 12, borderRadius: 9,
+            backgroundColor: colors.surface1, borderWidth: 1, borderColor: acknowledged ? colors.accent : colors.border }}>
           <Text style={normal}>{acknowledged ? "☑" : "☐"} I verified all external effects. None remain uncertain.</Text>
         </Pressable>
         {button("Confirm recovery", { ...scope, action: "confirm", destination: plan.destination,

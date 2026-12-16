@@ -268,6 +268,12 @@ export class QualityGates {
     const runId = entry.candidate.runId;
     const { candidate, candidateDigest, revision } = entry;
     const current = this.host.candidateApproved(candidate, candidateDigest);
+    // Do not expose earlier producers, receipts or artifacts on a new candidate.
+    const superseded = new Set<string>();
+    for (const prior of this.entries) {
+      if (prior.candidate.runId === runId && prior.candidateDigest !== candidateDigest)
+        for (const { result } of prior.results) superseded.add(result.criterionId);
+    }
     const criteria = candidate.criteria.map(row => {
       const history = entry.results.filter(({ result }) => result.criterionId === row.id);
       const open = new Map<string, z.infer<typeof finding>>();
@@ -291,7 +297,8 @@ export class QualityGates {
       const required = cells.filter(c => c.required);
       const status = !current ? "stale" : open.size || required.some(c => c.status === "failed") ? "failed"
         : required.find(c => c.status !== "passed")?.status ?? "passed";
-      return { id: row.id, title: row.title, status, cells, openFindings: current ? [...open.values()] : [] };
+      const invalidated = status === "stale" || (status === "untested" && superseded.has(row.id));
+      return { id: row.id, title: row.title, status, invalidated, cells, openFindings: current ? [...open.values()] : [] };
     });
     const ready = criteria.every(c => c.status === "passed") && !entry.repairs.some(c => c.state === "unknown");
     return structuredClone({ runId, revision, candidateDigest, stage: candidate.stage, criteria, ready,

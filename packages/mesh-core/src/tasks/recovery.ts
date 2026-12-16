@@ -376,6 +376,7 @@ export class Recovery {
       if (agent.workspaceId !== next.localWorkspaceId) block();
       next.localAgentId = teamId.parse(agent.agentId);
       if (agent.provider) next.confirmedProvider = teamId.parse(agent.provider);
+      if (agent.launchRequest) next.launchRequest = agent.launchRequest;
       next.state = "working";
       next.lastSeq = 1;
       await store.put(next);

@@ -8,13 +8,16 @@ import { useMutation } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { Teams } from "./teams";
+import { Conversation, type Decision } from "./conversation";
 import { actionRpc, events, type Work, type Run, type Task } from "../shared/events";
 import { meshSettings } from "../shared/settings";
 import { respondPermissionRpc } from "../shared/tasks";
 
+type ScopedTask = Task & { scope: string };
+
 export function useTasks(hostId: string) {
   const [snapshot, set] = useState<{
-    hostId: string; disconnected?: boolean; retired: string[]; coordination: Work[]; tasks: Task[]; runs: Run[]; streamId?: string; revision?: number;
+    hostId: string; disconnected?: boolean; retired: string[]; coordination: Work[]; tasks: ScopedTask[]; runs: Run[]; streamId?: string; revision?: number;
   }>();
   const { status } = useSubscription(events, {}, ({ tasks, runs, coordination, streamId, revision }) => set(previous => {
     const prior = previous?.hostId === hostId ? previous : undefined;
@@ -23,11 +26,18 @@ export function useTasks(hostId: string) {
         (revision === undefined || revision <= prior.revision)) return previous;
     const retired = prior?.streamId && prior.streamId !== streamId ? [...prior.retired, prior.streamId] : prior?.retired ?? [];
     const unsafe = new Set<string>();
+    const owners = new Map<string, Run>();
     for (const run of runs ?? []) for (const task of run.tasks) {
+      if (task.meshTaskId) owners.set(task.meshTaskId, run);
       if (task.stale && task.meshTaskId) unsafe.add(task.meshTaskId);
       for (const attempt of task.attempts) if (attempt.meshTaskId !== task.meshTaskId) unsafe.add(attempt.meshTaskId);
     }
-    return { hostId, retired, tasks: tasks.filter(t => !unsafe.has(t.meshTaskId)),
+    const scoped = tasks.filter(t => !unsafe.has(t.meshTaskId)).map(task => {
+      const run = owners.get(task.meshTaskId);
+      const scope = JSON.stringify([hostId, streamId, run?.id, run?.revision, run?.lead, task.meshTaskId, task.peerId]);
+      return { ...task, scope };
+    });
+    return { hostId, retired, tasks: scoped,
       coordination: coordination ?? [], runs: runs ?? [], streamId, revision };
   }));
   useEffect(() => {
@@ -43,12 +53,17 @@ function active(task: Task) {
   return ["submitted", "working", "input_required"].includes(task.state);
 }
 
-type CardProps = PluginSurfaceProps & { task: Task; workspaceId?: string };
+type CardProps = PluginSurfaceProps & { task: ScopedTask; workspaceId?: string };
 
-export function TaskCard({ task, theme, navigation, workspaceId, layout }: CardProps) {
+export function TaskCard(props: CardProps) {
+  return <CurrentTask key={props.task.scope} {...props} />;
+}
+
+function CurrentTask({ task, theme, navigation, workspaceId, layout }: CardProps) {
   const { meshTaskId, pendingPermission: permission, git, agentId } = task;
   const agentWorkspace = useAgent(agentId ?? "", agent => agent.workspaceId);
   const [chat, setChat] = useState(false);
+  const [decision, recordDecision] = useState<Decision>();
   const action = useRpc(actionRpc);
   const respond = useRpc(respondPermissionRpc);
   const operation = useMutation({
@@ -57,6 +72,7 @@ export function TaskCard({ task, theme, navigation, workspaceId, layout }: CardP
       if (!permission) throw new Error();
       const response = await respond({ meshTaskId, permissionId: permission.permissionId, decision: kind });
       if (!response.ok) throw new Error();
+      recordDecision({ decision: kind, kind: permission.kind, at: new Date().toISOString() });
       return [];
     },
   });
@@ -74,6 +90,7 @@ export function TaskCard({ task, theme, navigation, workspaceId, layout }: CardP
   );
   const outbound = task.direction === "outbound";
   const controls = outbound && task.state !== "submitted";
+  const conversation = controls && task.protocol === "mcp" && !!task.assignmentRevision;
   return (
     <View style={{ padding: layout.compact ? 12 : 16, borderWidth: 1, borderColor: colors.border, gap: 9,
       backgroundColor: colors.surface1, borderRadius: 12 }}>
@@ -99,16 +116,17 @@ export function TaskCard({ task, theme, navigation, workspaceId, layout }: CardP
           {button("Deny", () => operation.mutate("deny"), true)}
         </View>}
       </View>}
+      {conversation && <Conversation task={task} scope={task.scope} theme={theme} decision={decision} />}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        {controls && task.protocol === "mcp" && button("Activity", () => operation.mutate("activity"))}
+        {controls && task.protocol === "mcp" && !conversation && button("Activity", () => operation.mutate("activity"))}
         {controls && active(task) && button("Cancel", () => operation.mutate("cancel"), true)}
-        {agentId && (typeof AgentChat === "function" ? button(chat ? "Hide chat" : "Show chat", () => setChat(!chat))
+        {!outbound && agentId && (typeof AgentChat === "function" ? button(chat ? "Hide chat" : "Show chat", () => setChat(!chat))
           : navigation && button("Open agent", () => navigation.openAgent({ agentId })))}
       </View>
       {operation.isError && <Text style={{ ...small, color: colors.statusDanger }}>Action failed. Check task state and mesh access.</Text>}
       {operation.variables === "activity" && operation.data?.length === 0 && <Text style={small}>No activity yet.</Text>}
       {operation.data?.map((line, i) => <Text key={i} selectable style={small}>{line}</Text>)}
-      {chat && agentId && typeof AgentChat === "function" && <View style={{ height: 360 }}>
+      {!outbound && chat && agentId && typeof AgentChat === "function" && <View style={{ height: 360 }}>
         <AgentChat agentId={agentId} composer={false} />
       </View>}
     </View>
