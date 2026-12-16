@@ -236,7 +236,17 @@ On 2026-12-16, the [Paseo recovery tests](../../test/paseo/recovery.test.mjs) ex
 - The replacement committed the restored file. The lead could not verify ancestry until the test supplied the Git objects separately. The release preview stayed blocked until a manual criterion passed. The evidence service rejected reuse of the same revision. A dirty completed worktree remained ineligible for inspection. No external CI, publication or deployment ran.
 - The packaged client ran in an isolated Paseo 0.21.3 Web session with a fixture subscription. Wide and compact layouts were checked in light and dark themes. A sample Codex, Antigravity and Pi team showed a waiting prerequisite becoming satisfied and updated milestones. Replaying the cross-Mac result exposed an incorrect original-machine label in Team. The corrected list groups tasks by current machine and the attempt history identifies each machine and agent.
 
-These checks do not establish end-to-end portable recovery with live Agent Mesh nodes and coding agents, recovery while the source remains unreachable, live mixed-provider execution or native desktop and mobile sign-off.
+#### Installed plugin and live portable recovery
+
+On 2026-12-16, both primary Paseo 0.21.3 daemons on two arm64 Macs ran the same plugin package from `66bdebc`. Both machines used the pinned node with the peer-binding and Codex routing patches. On a temporary private mesh on one LAN, each plugin discovered the other's MCP service. In each direction the authenticated inspection returned the expected peer identity, no shared projects and a denial for an unapproved workspace. The enrolled peers reported empty label maps, so this run did not verify label-based selection.
+
+For the write test, three isolated Paseo homes loaded those same installed packages. The lead and replacement ran on the first Mac under distinct mesh identities. The initial worker ran on the second Mac. All three used real Agent Mesh nodes, Paseo daemons and Codex 0.177.4 processes. A loopback Responses fixture scripted the tool calls without paid inference. Only disposable repositories at the same base commit were eligible.
+
+- Dispatch before approval failed. After approval, one remote worker changed the sample addition function with a one-time permission grant. The previously failing test passed. Checkpoint capture during its active turn was blocked.
+- The lead observed the interrupted Codex process as a failed attempt. After the agent was archived, the lead saved a portable checkpoint. Stopping the source node prevented recovery even with a verified copy. No replacement agent started while the source was offline.
+- After reconnection, a fresh review matched the saved base, tree and digest. The original attempt retired. The replacement on the first Mac restored the byte-identical uncommitted edit into a fresh worktree and passed the addition test. The lead rejected duplicate confirmation and reported one completed task with two attempts through `mesh.events`.
+
+The test mesh, credentials and isolated homes were removed. Both primary plugins remained enabled with empty project allowlists and no recovery grants. Without a running enrolled node, discovery reports `UNREACHABLE`. This check covers operator-confirmed recovery after reconnection. Automatic failover, live mixed-provider execution, separate NATs and native visual sign-off remain unverified.
 
 #### Codex gateway routing
 
