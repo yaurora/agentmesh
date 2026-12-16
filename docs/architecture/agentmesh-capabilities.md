@@ -71,10 +71,36 @@ Use the host's tray or dashboard for provider pins, route changes and aggregate 
 | Audit and diagnostics | Correlate sanitized task and attempt IDs with mesh audit records. Protect Prometheus, debug routes and evidence documents on the operator side. Send only allowlisted fields to Paseo. Never include raw tokens, prompts or workspace paths in telemetry. |
 | [Preview integrations][preview] | Evaluate network-isolated Kubernetes, OpenShell or Docker workers separately. Test browser peers through Agent Mesh Connect and Android clients with disposable identities. Existing Paseo mobile users can follow their host without enrolling a browser peer. |
 
+## Distributed team state: what can we reuse?
+
+**Source review, not a partition test.** At [the pinned revision][upstream], Google AgentMesh can connect replicas but does not expose a general multi-writer store or synchronization protocol that satisfies [ADR-0007](../adr/0007-distributed-team-state.md). No LLM gateway wrapping is needed to exchange records.
+
+| Upstream mechanism | Reuse or limit |
+| --- | --- |
+| [Discovery and authenticated proxy][peer-proxy] | Find a peer service and exchange requests over an authenticated stream. MCP and A2A can carry changes, but neither node proxy queues them for offline recipients. Verify team membership, record scope and export permissions separately; service discovery is not a list of authorized replicas. |
+| [Replicated directory][directory-proto] | Routers replicate expiring peer and service announcements. Even [signed ingress documents][ingress-docs] are read-only metadata under one publisher's peer key, not private team history. Keep team data out of the directory. |
+| [Mesh events][mesh-events] and [GossipSub validation][event-check] | Ban, key rotation and policy events require control-plane signatures. [Gossip has no replay][gossip-pull]; it prompts a control-plane refresh rather than delivering missed peer edits. [SDK sync][sdk-sync] refreshes trust state, not application records. |
+| [ACP replay][acp-log] | A supervisor persists session events and supports cursor-based replay, but [prunes history][acp-prune]. A session cursor cannot identify concurrent edits from independent team writers. |
+| [Control-plane store][cp-store] and [local protected runs](../../packages/mesh-core/src/tasks/replica.ts) | The former stores control-plane state. The latter protects a run under one decision authority. Neither reconciles independent team edits. |
+
+**Gap exposed by the [acceptance scenario](../specs/mesh-team-redesign.md#continuity-checks) (AC10).** With the origin offline, B and C need durable local writes. After reconnecting they must identify missing changes, exchange only authorized records, ignore duplicates and converge regardless of delivery order. Both independent edits must survive; competing assignments must remain visible as a conflict, not become two execution grants. Upstream can carry that exchange but does not define these rules.
+
+**Suggested first check, not a protocol decision:** Have B and C synchronize directly through a peer service while the origin stays offline. Restart one writer before synchronization and replay changes twice in reverse order. Compare both views and confirm neither proposal triggered execution. This tests durability, reconciliation and the [execution boundary](../adr/0005-exclusive-coordinator-succession.md) without selecting a replication library.
+
 ## Evidence and limits
 
 Project tests use the in-process node and Paseo harness for discovery, status filtering and compact and wide rendering. Targeted upstream Go tests exercised service parsing, ACP replay and permissions, egress assignment, credential injection and disconnected gateway denial. The supervisor restart behavior comes from source inspection. Live ACP attachment, external API access, enterprise deployments and preview clients remain unverified in Paseo. See [release evidence](design.md#two-mac-release-checks-for-17) for the separate two-machine checks.
 
+[gossip-pull]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/internal/node/controlplane_sync.go#L35-L47
+[peer-proxy]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/reference/node-api.md#L315-L345
+[directory-proto]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/api/agentmesh.proto#L261-L299
+[ingress-docs]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/guides/external-ingress.md#L235-L251
+[mesh-events]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/api/agentmesh.proto#L52-L66
+[event-check]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/internal/node/node.go#L2588-L2603
+[sdk-sync]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/sdk/README.md#L540-L550
+[acp-log]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/internal/acp/store.go#L51-L53
+[acp-prune]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/internal/acp/store.go#L511-L518
+[cp-store]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/internal/storage/storage.go#L221-L235
 [upstream]: https://github.com/google/agentmesh/tree/2cd63a2940231ab78ecb3b906af96bb149bce935
 [catalog]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/internal/node/node.go#L3043-L3104
 [api]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/reference/node-api.md

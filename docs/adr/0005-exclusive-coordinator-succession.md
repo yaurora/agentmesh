@@ -2,7 +2,7 @@
 
 - **Status** — Accepted as the protocol decision for [#29](https://github.com/yaurora/agentmesh/issues/29). Live transfer remains disabled.
 - **Date** — 2026-12-16
-- **Scope** — One protected team run. The [continuity design](../architecture/design.md#44-continuity-across-machines) treats coordinator loss separately from worker and lead loss.
+- **Scope** — One protected team run, not general [team-state writes](0007-distributed-team-state.md). The [continuity design](../architecture/design.md#44-continuity-across-machines) treats coordinator loss separately from worker and lead loss.
 
 ## Context
 
