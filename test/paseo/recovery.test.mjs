@@ -17,6 +17,7 @@ test("the recovery RPC blocks guessed attempts and confirmation without prior re
   const task = { runId: planned.structuredContent.id, taskId: "test", meshTaskId: "unknown", revision: 1 };
   assert.ok(!tools.some(tool => /recover|checkpoint/.test(tool.name)));
   await assert.rejects(server.rpc("mesh.recovery", { ...task, action: "capture" }), /current outbound/i);
+  await assert.rejects(server.rpc("mesh.recovery", { ...task, action: "inspect" }), /current outbound/i);
   const review = { ...task, action: "confirm", planId: "cb219799-2f6a-4a65-be5d-7b7f689df893",
     destination: { peerId: "builder", projectId: "alpha", provider: "codex" } };
   await assert.rejects(server.rpc("mesh.recovery", review), /effectsResolved/);
@@ -188,12 +189,20 @@ async function recoverWorker(t, mode) {
   if (portable) {
     const first = await recover({ action: "prepare", destination });
     lead.faults.set("/mesh/builder/mcp/paseo", { status: 503, body: {} });
+    const inspection = await recover({ action: "inspect" });
+    assert.equal(inspection.status, "inspected");
+    assert.ok(inspection.acknowledgedAt);
+    assert.equal(inspection.tree, saved.tree);
+    assert.equal(inspection.brief.goal, "Ship");
+    assert.deepEqual(inspection.brief.criteria, ["Work preserved"]);
+    assert.doesNotMatch(JSON.stringify(inspection), /saved work|Make the change/);
     const blocked = await recover({ action: "confirm", destination, planId: first.planId, effectsResolved: true });
     assert.equal(blocked.status, "blocked");
     assert.equal(agents.length, 1);
     assert.ok(!lead.scoped.includes("mesh_restore"));
     lead.faults.clear();
   } else {
+    assert.equal((await recover({ action: "inspect" })).status, "blocked");
     assert.equal((await recover({ action: "prepare", destination })).status, "blocked");
     destination.peerId = "builder";
   }

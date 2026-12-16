@@ -42,7 +42,10 @@ export interface TaskHost extends HostRuntimeAdapter {
   deliverWakeup(agentId: string, summary: string): Promise<void>;
   createWorkspace(request: Worktree & { projectId: string }): Promise<HostWorkspace>;
   // Only a management authority that durably fences the worker may implement this.
-  verifyIsolation?(claim: { peerId: string; meshTaskId: string; runId: string; taskId: string; challenge: string }): Promise<boolean>;
+  verifyIsolation?(claim: {
+    peerId: string; meshTaskId: string; executionId: string; projectId: string;
+    runId: string; taskId: string; revision: number; challenge: string;
+  }): Promise<unknown>;
   verifyBase?(workspace: HostWorkspace, base: string): Promise<boolean>;
   acceptsProvider?(provider: string): Promise<boolean>;
   spawnAgent(request: { workspaceId: string; title: string; prompt: string; idempotencyKey: string }): Promise<{ agentId: string; workspaceId: string; provider?: string }>;
@@ -183,16 +186,43 @@ export class TaskCoordinator {
     return this.#exclusive(id, () => this.#recovery.checkpoint(id));
   }
 
+  inspectCheckpoint(id: string) {
+    return this.#exclusive(id, () => this.#recovery.inspect(id));
+  }
+
   async prepareRecovery(id: string, target: Destination) {
     return this.#exclusive(id, async () => this.#recovery.prepare(id, target));
   }
 
   async recover(confirmation: string, effectsResolved: boolean) {
     const { taskId } = this.#recovery.review(confirmation);
-    const { meshTaskId, result } = await this.#exclusive(taskId, () => this.#recovery.claim(confirmation, effectsResolved));
+    const attempt = this.#outbound(taskId);
+    if (!attempt.remoteAgentId || attempt.remoteTaskId !== taskId) denied();
+    // A lost callback can hide a running worker or a completed result. Reconcile before taking ownership.
+    let offline = false;
+    try {
+      await this.#sync(taskId, "mesh_get_task_status", { executionId: attempt.remoteAgentId });
+    } catch (error) {
+      if (!(error instanceof MeshError) || !(error.code === "UNREACHABLE" ||
+          (error.code === "HTTP_ERROR" && [502, 503, 504].includes(error.status ?? 0)))) throw error;
+      offline = true;
+    }
+    const { meshTaskId, result } = await this.#exclusive(taskId, () => this.#recovery.claim(confirmation, effectsResolved, offline));
     const row = this.#outbound(meshTaskId);
     await this.callback(row.calleePeerId, { ...result, seq: result.lastSeq });
     return handle(this.#outbound(meshTaskId));
+  }
+
+  workerAccess(caller: string, projects: readonly string[]) {
+    const freeSlots = this.store.admission.freeSlots(this.#local(), this.config.scheduledCapacity ?? 1);
+    const handoffs = projects.flatMap(projectId => {
+      if (!this.config.allowedProjectIds.includes(projectId)) return [];
+      const grants = this.config.recovery?.filter(rule => rule.peerId === caller && rule.projectId === projectId);
+      if (grants?.length !== 1) return [];
+      const { mode, repositoryId } = grants[0]!;
+      return [{ projectId, mode, repositoryId }];
+    });
+    return { freeSlots, handoffs };
   }
 
   coordination() {
@@ -248,7 +278,8 @@ export class TaskCoordinator {
           protocol: row?.protocol, projectId: row?.projectId ?? task.projectId,
           meshTaskId: row?.meshTaskId, agentId: row?.remoteAgentId, confirmedProvider: row?.confirmedProvider,
           stale: row?.stale === true, relayed: row?.relayed,
-          currentPeer: row?.calleePeerId, checkpoint: row?.checkpoint, updatedAt: row?.updatedAt, progress: row?.progress,
+          currentPeer: row?.calleePeerId, checkpoint: row && this.#recovery.coverage(row),
+          workAtRisk: row?.checkpointPending, updatedAt: row?.updatedAt, progress: row?.progress,
           attempts: attempts.filter(r => r.assignment!.taskId === task.id).map(r => ({
             meshTaskId: r.meshTaskId, state: r.state, peerId: r.calleePeerId, agentId: r.remoteAgentId,
           })),
@@ -265,7 +296,9 @@ export class TaskCoordinator {
     await this.#exclusive(task.meshTaskId, async () => {
       const row = this.store.get(task.meshTaskId)!;
       if (row.state !== "working") denied();
-      row.progress = progressSchema.parse(input);
+      const { brief, ...progress } = progressSchema.parse(input);
+      if (brief) row.brief = brief;
+      row.progress = progress;
       delete row.relayed;
       if (shareTask) {
         const child = this.#outbound(shareTask);
@@ -433,7 +466,8 @@ export class TaskCoordinator {
   async #sync(id: string, tool: string, args = {}) {
     const row = this.#outbound(id);
     const data = await this.#remote(id, tool, args);
-    if (data.meshTaskId !== id || data.calleePeerId !== row.calleePeerId) invalidResponse();
+    if (data.meshTaskId !== id || data.calleePeerId !== row.calleePeerId ||
+        (row.remoteAgentId && data.localAgentId !== row.remoteAgentId)) invalidResponse();
     await this.callback(row.calleePeerId, { ...data, seq: data.lastSeq });
     return this.#outbound(id);
   }
@@ -484,6 +518,11 @@ export class TaskCoordinator {
     if (!status.ready) return;
     for (const row of this.store.list()) {
       if (this.#stopped) return;
+      if (row.checkpointPending && row.direction === "outbound" && !row.retired &&
+          row.callerPeerId === status.localPeerId && !["completed", "canceled"].includes(row.state)) {
+        try { await this.checkpoint(row.meshTaskId); }
+        catch { /* A pending capture keeps the prior checkpoint and shows newer work at risk. */ }
+      }
       if (!["working", "input_required", "submitted"].includes(row.state)) {
         if (row.work && !row.stopReported && !row.retired && row.direction === "inbound" && row.localAgentId &&
             this.config.allowedProjectIds.includes(row.projectId)) {
@@ -565,7 +604,17 @@ export class TaskCoordinator {
         return;
       }
       if (row.assignment) {
-        if (update.progress !== undefined) row.progress = progressSchema.parse(update.progress);
+        if (update.progress !== undefined) {
+          const { brief, ...progress } = progressSchema.parse(update.progress);
+          if (brief) denied();
+          const milestone = progress.milestones.some(m => m.done &&
+            !row.progress?.milestones.some(old => old.id === m.id && old.done));
+          if ((milestone || (progress.handoff && !row.progress?.handoff)) && row.protocol === "mcp" &&
+              this.config.recovery?.some(g => g.peerId === row.calleePeerId && g.projectId === row.projectId)) {
+            row.checkpointPending = true;
+          }
+          row.progress = progress;
+        }
         if (update.relayed !== undefined) row.relayed = relayedSchema.parse(update.relayed);
         else delete row.relayed;
         if (update.localAgentId && !row.remoteAgentId) {
@@ -649,6 +698,16 @@ export class TaskCoordinator {
   }
 
   async receive(peerId: string, name: string, args: unknown, protocol: "mcp" | "a2a" = "mcp"): Promise<unknown> {
+    const result = await this.#receive(peerId, name, args, protocol);
+    // Handoff notes leave the worker only in an explicitly authorized checkpoint.
+    if (object(result) && "brief" in result) {
+      const { brief, ...publicResult } = result;
+      return publicResult;
+    }
+    return result;
+  }
+
+  async #receive(peerId: string, name: string, args: unknown, protocol: "mcp" | "a2a"): Promise<unknown> {
     if (!object(args) || "cwd" in args || "path" in args || "projectPath" in args) denied();
     const policy = this.config.coordination;
     if (name === "mesh_replace_work" || name === "mesh_reserve_work" || name === "mesh_report_work") {
@@ -694,7 +753,10 @@ export class TaskCoordinator {
       if (!["mesh_spawn_agent", "mesh_create_workspace"].includes(name)) {
         if (!row?.localAgentId) denied();
         const { host } = this.config;
-        if (name === "mesh_get_task_status") return this.#refresh(row);
+        if (name === "mesh_get_task_status") {
+          if (args.executionId !== undefined && args.executionId !== row.localAgentId) denied();
+          return this.#refresh(row);
+        }
         if (name === "mesh_get_task_activity") return host.getAgentActivity(row.localAgentId, 20);
         if (row.work && name !== "mesh_cancel_agent") {
           await this.#checkChanges(row);

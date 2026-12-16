@@ -8,7 +8,7 @@ import { type AssignmentDraft, createRunRpc, writePaths, resources, dispatchRpc,
 import { options, type Option } from "./choices";
 import { machineName } from "./machines";
 
-export type Target = { peerId: string; service: string };
+export type Target = { peerId: string; service: string; projectId?: string; provider?: string };
 type Theme = PluginSurfaceProps["theme"];
 type Role = AssignmentDraft & { key: string };
 
@@ -76,8 +76,8 @@ function RoleEditor({ host, theme, row, previous, machines, update, remove, link
   const services = machines.find(p => p.peerId === row.peerId)?.services.filter(s => s.type === "mcp").map(s => s.name) ?? [];
   const available = services.includes(row.service);
   const worker = useQuery({ queryKey: ["agentmesh", host.id, "worker", row.peerId, row.service],
-    queryFn: () => inspect({ peerId: row.peerId, service: row.service }), enabled: available, retry: false, gcTime: 0 });
-  const info = available && worker.isSuccess ? worker.data : undefined;
+    queryFn: () => inspect({ peerId: row.peerId, service: row.service }), enabled: available, retry: false, gcTime: 0, refetchInterval: 10_000 });
+  const info = available && worker.isSuccess && worker.isFetchedAfterMount && !("denied" in worker.data) ? worker.data : undefined;
   const muted = { fontSize: 12, color: colors.foregroundMuted };
   const warning = { fontSize: 13, color: colors.statusWarning };
   const horizontal = { flexDirection: "row" as const, gap: 8, alignItems: "center" as const };
@@ -105,6 +105,7 @@ function RoleEditor({ host, theme, row, previous, machines, update, remove, link
       items={options(services)} choose={service => update({ service, projectId: "", provider: undefined })} />}
     {row.peerId && !services.length && <Text style={warning}>Machine unavailable. Choose a discovered machine.</Text>}
     {available && worker.isPending && <Text style={muted}>Checking shared projects…</Text>}
+    {available && worker.isSuccess && "denied" in worker.data && <Text style={warning}>Access denied. Review the worker policy in Machines.</Text>}
     {available && worker.isError && <Pressable accessibilityRole="button" onPress={() => void worker.refetch()}>
       <Text style={warning}>Cannot inspect this service. Retry</Text>
     </Pressable>}
@@ -160,7 +161,7 @@ export function RunEditor(props: PluginSurfaceProps & { peers: Peer[]; initial: 
   const [lead, chooseLead] = useState("");
   const [title, rename] = useState("");
   const next = useRef(1);
-  const [rows, save] = useState<Role[]>([{ key: "0", ...initial, title: "", role: "", projectId: "", requires: [] }]);
+  const [rows, save] = useState<Role[]>([{ key: "0", projectId: "", ...initial, title: "", role: "", requires: [] }]);
   const machines = peers.filter(peer => peer.services.some(s => s.type === "mcp"));
   // Resolve the editor's stable keys only at submission. Deleting a sibling must never redirect a dependency.
   function taskId(key: string) {

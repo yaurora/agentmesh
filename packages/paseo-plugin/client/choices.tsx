@@ -44,7 +44,7 @@ export function RecoveryRules({ rules, peers, projects, change }: {
 }) {
   const [generation, reset] = useState(0);
   return <>
-    <SettingsRow label="Recovery permissions" hint="Add matching rules on both machines. Portable recovery allows source files to leave this machine." />
+    <SettingsRow label="Recovery permissions" hint="Choose a caller and project on the worker. Add a matching rule on the caller for storage and restore. Sharing a project alone never permits export." />
     {rules.map((rule, index) => {
       const update = (patch: Partial<Grant>) => change(rules.map((row, i) => index === i ? { ...row, ...patch } : row));
       return <SettingsCardRule key={generation + ":" + index} rule={rule} peers={peers} projects={projects} update={update}
@@ -66,7 +66,7 @@ function SettingsCardRule({ rule, peers, projects, update, remove }: {
     <SettingsInput label="Repository ID" initialValue={rule.repositoryId} hint="Use the same identifier on both machines."
       error={/^[\w.-]+$/.test(rule.repositoryId) ? null : "Enter a repository ID using letters, digits, periods, underscores or hyphens."}
       onChangeText={repositoryId => update({ repositoryId: repositoryId.trim() })} />
-    <SettingsSelect label="Transfer" value={rule.mode} options={[{ value: "local", label: "Local only" },
+    <SettingsSelect label="Handoff storage" hint="Local keeps changes on the worker. Portable permits export, storage and restore with matching repository grants." value={rule.mode} options={[{ value: "local", label: "Local only" },
       { value: "portable", label: "Allow source transfer" }]} onValueChange={mode => update({ mode })} />
     <SettingsAction label="Recovery rule" actionLabel="Remove" onPress={remove} />
   </>;

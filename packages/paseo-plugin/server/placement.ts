@@ -1,5 +1,6 @@
 import { MeshError, placementRequest, recommendWorkers } from "@agentmesh/core";
-import { defineAgentTool } from "@getpaseo/plugin/server";
+import { matchWorkersRpc, remoteInfo, workerRpc } from "../shared/discovery";
+import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
 import type { registerBridge } from "./bridge";
 
 export function placementTool(runtime: ReturnType<typeof registerBridge>) {
@@ -20,4 +21,46 @@ export function placementTool(runtime: ReturnType<typeof registerBridge>) {
       }
     },
   });
+}
+
+export function registerWorkerInspection(server: PluginServerContext, runtime: ReturnType<typeof registerBridge>) {
+  async function worker(peerId: string, service: string) {
+    const { client } = runtime;
+    if (!client) throw new Error("Wait for discovery.");
+    await client.refresh();
+    const current = () => {
+      const snapshot = client.snapshot({ type: "mcp" });
+      if (client !== runtime.client || !snapshot.ready || snapshot.localPeerId === peerId ||
+          !snapshot.peers.some(p => p.peerId === peerId && p.services.some(s => s.name === service)))
+        throw new Error("Refresh Machines and select an advertised service.");
+      return snapshot.localPeerId;
+    };
+    const caller = current();
+    const { handoffs, ...info } = remoteInfo.parse(await client.callMcp(peerId, service, "mesh_node_info", {}));
+    if (info.peerId !== peerId || caller !== current()) throw new Error("Verify machine identity.");
+    const grants = info.allowlistedProjects.map(({ projectId }) => {
+      const remote = handoffs?.filter(rule => rule.projectId === projectId);
+      const local = runtime.values?.recovery.filter(rule => rule.peerId === peerId && rule.projectId === projectId);
+      const source = remote?.length === 1 ? remote[0] : undefined;
+      const destination = local?.length === 1 ? local[0] : undefined;
+      return { projectId, remote: source?.mode, local: destination?.mode,
+        matched: !!source && !!destination && source.repositoryId === destination.repositoryId };
+    });
+    return { ...info, handoffs: grants };
+  }
+  server.handle(workerRpc, async ({ peerId, service }) => {
+    try { return await worker(peerId, service); }
+    catch (error) {
+      if (error instanceof MeshError && (error.status === 401 || error.status === 403)) return { denied: true as const };
+      throw error;
+    }
+  });
+  server.handle(matchWorkersRpc, async input => {
+    const { client } = runtime;
+    if (!client) throw new Error("Wait for discovery.");
+    const result = await recommendWorkers(client, { ...input, runtime: "paseo", minFreeSlots: 1 });
+    if (client !== runtime.client) throw new Error("Refresh after host change.");
+    return matchWorkersRpc.output.parse(result);
+  });
+  return worker;
 }

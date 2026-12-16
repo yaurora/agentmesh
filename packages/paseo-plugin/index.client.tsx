@@ -28,7 +28,12 @@ export default function contribute(client: PluginClientContext) {
   const panel = client.addWorkspacePanel({ id: "mesh-tasks", title: "Mesh tasks", icon: "Network", Component: TaskPanel });
   const pill = client.addComposerPillItem({ id: "mesh-status", title: "Mesh status", Component: TaskPill });
   const taps = client.onNotificationOpen(({ event, navigation, openScreen }) => {
-    const agentId = event.data?.agentId;
+    const { agentId, runId, taskId, meshTaskId } = event.data ?? {};
+    if (typeof runId === "string" && typeof taskId === "string" && typeof meshTaskId === "string" &&
+        [runId, taskId, meshTaskId].every(id => /^[\w-][\w.-]{0,127}$/.test(id))) {
+      openScreen({ screenId: "mesh", params: { runId, taskId, meshTaskId } });
+      return;
+    }
     if (typeof agentId === "string" && agentId) navigation.openAgent({ agentId });
     else openScreen({ screenId: "mesh" });
   });

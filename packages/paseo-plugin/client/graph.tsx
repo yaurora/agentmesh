@@ -8,6 +8,19 @@ type Theme = PluginSurfaceProps["theme"];
 export type ViewMode = "Team" | "Machines" | "Dependencies";
 export type Filter = "All" | "Working" | "Attention" | "Ready" | "Done";
 
+export function coverage(task: Task) {
+  if (task.protocol === "a2a") return "Status only";
+  const copy = task.checkpoint;
+  if (!copy || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(copy.base) ||
+      !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(copy.tree) || !/^[0-9a-f]{64}$/.test(copy.digest))
+    return "No verified checkpoint";
+  if (copy.availability === "local") return "Local only";
+  if (copy.availability === "portable" && copy.capturedAt && copy.acknowledgedAt &&
+      Number.isFinite(Date.parse(copy.capturedAt)) && Number.isFinite(Date.parse(copy.acknowledgedAt)))
+    return "Verified off machine";
+  return "No verified checkpoint";
+}
+
 export function matches(task: Task, filter: Filter) {
   if (filter === "All") return true;
   if (task.stale || task.waiting.length || ["input_required", "failed", "blocked", "interrupted"].includes(task.state))
@@ -29,7 +42,7 @@ export function TaskStatus({ task, theme: { colors } }: { task: Task; theme: The
 }
 
 type Props = PluginSurfaceProps & {
-  run: Run; mode: ViewMode; filter: Filter; selection: string; select: (id: string) => void; narrow: boolean; inlineDetails?: React.ReactNode;
+  run: Run; stale: boolean; mode: ViewMode; filter: Filter; selection: string; select: (id: string) => void; narrow: boolean; inlineDetails?: React.ReactNode;
 };
 
 // Keep every prerequisite visible in an earlier stage, even when the snapshot arrives out of order.
@@ -45,7 +58,7 @@ function stages(tasks: Task[]) {
   return groups;
 }
 
-export function TeamGraph({ run, theme, layout, mode, filter, selection, select, narrow, navigation, inlineDetails }: Props) {
+export function TeamGraph({ run, stale, theme, layout, mode, filter, selection, select, narrow, navigation, inlineDetails }: Props) {
   const { colors } = theme;
   const lead = useAgent(run.lead, agent => agent.title);
   const detail = { fontSize: theme.fontSize?.sm ?? 12, color: colors.foregroundMuted };
@@ -65,7 +78,8 @@ export function TeamGraph({ run, theme, layout, mode, filter, selection, select,
     const active = task.id === selection;
     const peer = machine(task);
     const provider = task.confirmedProvider ?? member?.provider;
-    const milestones = task.progress?.milestones ?? [];
+    const saved = coverage(task);
+    const milestones = stale ? [] : task.progress?.milestones ?? [];
     const completed = milestones.filter(m => m.done).length;
     const relationship = mode === "Dependencies"
       ? task.waiting.length ? "Waiting for " + task.waiting.map(name).join(", ")
@@ -73,7 +87,7 @@ export function TeamGraph({ run, theme, layout, mode, filter, selection, select,
       : mode === "Machines" ? "Hosted on " + peer : task.parentId ? "Delegated by " + name(task.parentId) : "";
     const node = <Pressable key={task.id} accessibilityRole="button"
       accessibilityLabel={layout.compact ? task.title : "Inspect " + task.title + " · " + task.id}
-      accessibilityHint={[member?.role, peer, provider, task.state, relationship, task.progress?.phase].filter(Boolean).join(", ")}
+      accessibilityHint={[member?.role, peer, provider, task.state, relationship, !stale && task.progress?.phase].filter(Boolean).join(", ")}
       accessibilityState={{ selected: active }} onPress={() => select(task.id)}
       style={{ backgroundColor: active ? colors.surface2 : colors.surface0, borderRadius: 12, gap: 9,
         borderWidth: 1, borderColor: active ? colors.accent : colors.border, padding: narrow ? 12 : 15 }}>
@@ -92,7 +106,7 @@ export function TeamGraph({ run, theme, layout, mode, filter, selection, select,
         <TaskStatus task={task} theme={theme} />
       </View>
       <Text style={{ ...title, fontWeight: "500", lineHeight: 20 }}>{task.title}</Text>
-      {task.progress && <Text style={detail} numberOfLines={2}>{task.progress.phase}</Text>}
+      {!stale && task.progress && <Text style={detail} numberOfLines={2}>{task.progress.phase}</Text>}
       {!!milestones.length && <View style={{ gap: 4 }}>
         <View style={{ backgroundColor: colors.border, height: 4, borderRadius: 2 }}>
           <View style={{ width: `${completed * 100 / milestones.length}%`, height: 4, borderRadius: 2, backgroundColor: colors.statusSuccess }} />
@@ -103,14 +117,17 @@ export function TeamGraph({ run, theme, layout, mode, filter, selection, select,
       {!!task.waiting.length && mode !== "Dependencies" &&
         <Text style={{ ...detail, color: colors.statusWarning }}>Waiting for {task.waiting.map(name).join(", ")}</Text>}
       {task.stale && <Text style={detail}>Last confirmed · {task.state.replaceAll("_", " ")} {task.updatedAt && new Date(task.updatedAt).toLocaleString()}</Text>}
-      {task.relayed && <Text style={detail}>Relayed · {task.relayed.role} on {task.relayed.peerId} · {task.relayed.phase} · {task.relayed.asOf}</Text>}
+      {task.meshTaskId && !stale && <Text style={detail}>
+        {saved}{saved === "Verified off machine" && " · " + run.owner}{task.workAtRisk && " · Newer work at risk"}
+      </Text>}
+      {!stale && task.relayed && <Text style={detail}>Relayed · {task.relayed.role} on {task.relayed.peerId} · {task.relayed.phase} · {task.relayed.asOf}</Text>}
       {mode !== "Machines" && <View style={stack}>
         <Icon name="Monitor" color={detail.color} size={13} />
         <Text numberOfLines={1} style={{ ...detail, flex: 1 }}>{peer}</Text>
         <Icon name="ChevronRight" color={detail.color} size={14} />
       </View>}
     </Pressable>;
-    return active && inlineDetails ? <View key={task.id} style={{ gap: 8 }}>{node}{inlineDetails}</View> : node;
+    return active && inlineDetails ? <View key={task.id} style={{ gap: 8 }}>{node}<View>{inlineDetails}</View></View> : node;
   }
 
   const idleRow = (member: Run["members"][number]) => <View key={member.id} style={{ ...stack, padding: 10 }}>
@@ -180,7 +197,7 @@ export function TeamGraph({ run, theme, layout, mode, filter, selection, select,
         <Text style={title} numberOfLines={1}>Team lead · {lead || run.lead}</Text>
         <Text style={detail} numberOfLines={1}>{run.owner}</Text>
       </View>
-      {navigation && <Pressable accessibilityRole="button" accessibilityLabel="Open lead conversation"
+      {!stale && navigation && <Pressable accessibilityRole="button" accessibilityLabel="Open lead conversation"
         onPress={() => navigation.openAgent({ agentId: run.lead })} style={{ padding: 7 }}>
         <Icon name="MessageSquare" color={colors.foreground} size={17} />
       </Pressable>}

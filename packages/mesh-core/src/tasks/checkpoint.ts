@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { handoffBrief, plainText, type HandoffBrief } from "./brief.js";
 import { MeshError } from "../client/errors.js";
 
 const maxBytes = 32 * 1024;
@@ -16,18 +17,13 @@ const path = z.string().min(1).max(512).refine(name => name.split("/").every(seg
   /^[\w .-]+$/.test(segment) && !/[ .]$/.test(segment) &&
   !/^(?:\.git|git~\d+|\.gitmodules|\.gitattributes|\.env(?:\..*)?|\.npmrc|\.netrc|\.ssh|id_[a-z0-9]+|credentials(?:\..*)?|.*\.(?:pem|p12|key|pfx|keystore))$/i.test(segment) &&
   !/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(segment)));
-const secret = /(?:bearer\s+\S|\b(?:api[-_]?key|access[-_]?token|auth[-_]?token|token|password|secret)["']?\s*[:=]\s*\S|-----BEGIN [^-]*PRIVATE KEY|\b(?:gh[pousr]_|github_pat_|AKIA|sk-|amw_(?:llm|proxy)_)[a-z0-9_-]{8,}|:\/\/[^\s/]+:[^\s/]+@)/i;
-function plainText(text: string) {
-  return !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text) && !secret.test(text)
-    && Buffer.from(text).toString("utf8") === text;
-}
 const file = z.discriminatedUnion("action", [
   z.strictObject({ path, action: z.literal("delete") }),
   z.strictObject({ path, action: z.literal("write"), mode: z.enum(["100644", "100755"]),
     text: z.string().max(maxBytes).refine(plainText), size: z.int().nonnegative().max(maxBytes), digest }),
 ]);
 const manifest = z.strictObject({
-  version: z.literal(1), base: objectId, tree: objectId, files: z.array(file).max(64), digest,
+  version: z.literal(1), base: objectId, tree: objectId, files: z.array(file).max(64), brief: handoffBrief.optional(), digest,
 });
 export type Checkpoint = z.infer<typeof manifest>;
 type Edit = z.infer<typeof file>;
@@ -155,12 +151,12 @@ async function capture(cwd: string): Promise<Edit[]> {
   return files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 }
 
-export async function captureCheckpoint(cwd: string): Promise<Checkpoint> {
+export async function captureCheckpoint(cwd: string, brief?: HandoffBrief): Promise<Checkpoint> {
   const base = await baseOf(cwd);
   const files = await capture(cwd);
   await trackedFiles(cwd, base, files);
   const tree = await treeOf(cwd, base, files);
-  const body = { version: 1 as const, base, tree, files };
+  const body = { version: 1 as const, base, tree, files, ...(brief && { brief: handoffBrief.parse(brief) }) };
   const result = { ...body, digest: hash(JSON.stringify(body)) };
   if (Buffer.byteLength(JSON.stringify(result)) > maxBytes) invalid();
   if (await baseOf(cwd) !== base || JSON.stringify(await capture(cwd)) !== JSON.stringify(files)) {
@@ -174,9 +170,9 @@ export async function captureCheckpoint(cwd: string): Promise<Checkpoint> {
 export function verifyCheckpoint(input: unknown): Checkpoint {
   const parsed = manifest.safeParse(input);
   if (!parsed.success) invalid();
-  const { version, base, tree, files, digest } = parsed.data;
+  const { version, base, tree, files, brief, digest } = parsed.data;
   if (Buffer.byteLength(JSON.stringify(parsed.data)) > maxBytes ||
-      hash(JSON.stringify({ version, base, tree, files })) !== digest || base.length !== tree.length) invalid();
+      hash(JSON.stringify({ version, base, tree, files, brief })) !== digest || base.length !== tree.length) invalid();
   const names = new Set(files.map(item => item.path.toLowerCase()));
   if (names.size !== files.length) invalid();
   for (const item of files) {

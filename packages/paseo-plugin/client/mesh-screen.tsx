@@ -11,20 +11,25 @@ import { MeshSettingsScreen } from "./settings";
 import { RunEditor, type Target } from "./run-editor";
 import { peersRpc, statusRpc } from "../shared/discovery";
 
-const tabs = ["Overview", "Machines", "Teams", "Settings"] as const;
+const tabs = ["Overview", "Teams", "Machines", "Settings"] as const;
 type Tab = typeof tabs[number];
 
 export function MeshScreen(props: PluginScreenProps) {
-  return <Dashboard key={props.host.id} {...props} />;
+  return <Dashboard key={JSON.stringify([props.host.id, props.params])} {...props} />;
 }
 
 function Dashboard(props: PluginScreenProps) {
   const { host, layout, theme } = props;
-  const [tab, switchTo] = useState<Tab>("Overview");
+  const route = props.params;
+  const linked = !!(route?.runId && route.taskId && route.meshTaskId);
+  const [tab, switchTo] = useState<Tab>(linked ? "Teams" : "Overview");
   const [guide, showGuide] = useState(false);
   const [editor, plan] = useState<Target>();
-  const [focus, select] = useState<{ run?: string; task?: string }>({});
+  const [focus, select] = useState<{ run?: string; task?: string; attempt?: string }>(linked
+    ? { run: route.runId, task: route.taskId, attempt: route.meshTaskId } : {});
   const live = useTasks(host.id);
+  const current = live.runs.find(run => run.id === focus.run)?.tasks.find(task => task.id === focus.task);
+  const unavailable = focus.attempt && current?.meshTaskId !== focus.attempt;
   const readPeers = useRpc(peersRpc);
   const { data, isError, refetch, isFetching } = useQuery({
     queryKey: ["agentmesh", host.id, peersRpc.name],
@@ -66,8 +71,8 @@ function Dashboard(props: PluginScreenProps) {
   const work = ready ? live.coordination : [];
   const [review, choose] = useState("");
   const conflicts = work.filter(needsReview);
-  const approvals = live.tasks.filter(t => t.pendingPermission);
-  const remaining = live.tasks.filter(t => !t.pendingPermission);
+  const approvals = ready ? live.tasks.filter(t => t.pendingPermission) : [];
+  const remaining = ready ? live.tasks.filter(t => !t.pendingPermission) : [];
   const issues = live.runs.flatMap(run => run.tasks.filter(t => t.workBlocked || t.stale || t.waiting.length ||
     ["failed", "input_required", "interrupted"].includes(t.state)).map(task => ({ task, run })));
   return <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
@@ -86,7 +91,7 @@ function Dashboard(props: PluginScreenProps) {
         </Text>
         {ready ? <>
           <Text style={detail} selectable>Local peer · {data.localPeerId}</Text>
-          <Text style={detail}>{peers.length ? peers.length + " machines advertising services" : "No peers are advertising services."}</Text>
+          <Text style={detail}>{peers.length ? peers.length + (peers.length === 1 ? " machine advertising services" : " machines advertising services") : "No peers are advertising services."}</Text>
           {status?.ready && status.zone && <>
             <Text style={detail}>Trust zone · {status.zone}</Text>
             {status.orgLocked && <Text style={detail}>Organization policy enforced</Text>}
@@ -125,8 +130,9 @@ function Dashboard(props: PluginScreenProps) {
       </>}
       {tab === "Machines" && <>
         <Text accessibilityRole="header" style={section}>Machines</Text>
-        {peers.map(peer => <MachineCard {...props} key={peer.peerId} peer={peer}
-          delegate={service => { plan({ peerId: peer.peerId, service }); switchTo("Teams"); }} />)}
+        {ready && peers.filter(peer => peer.peerId !== data.localPeerId).map(peer =>
+          <MachineCard {...props} key={data.localPeerId + ":" + peer.peerId} peer={peer} peers={peers} caller={data.localPeerId}
+            delegate={target => { plan(target); switchTo("Teams"); }} />)}
       </>}
       {tab === "Overview" && <>
         <Text accessibilityRole="header" style={section}>Needs attention</Text>
@@ -139,9 +145,15 @@ function Dashboard(props: PluginScreenProps) {
         </View>)}
         {!conflicts.length && !approvals.length && !issues.length && live.status === "live" && ready &&
           <Text style={detail}>No pending requests or blocked assignments.</Text>}
-        {approvals.map(task => <TaskCard key={task.meshTaskId} {...props} task={task} />)}
+        {approvals.map(task => {
+          const issue = issues.find(item => item.task.meshTaskId === task.meshTaskId);
+          return <View key={task.meshTaskId} style={{ gap: 5 }}>
+            {issue && button("Open assignment · " + issue.task.title, () => openTeam(issue.run.id, issue.task.id))}
+            <TaskCard {...props} task={task} />
+          </View>;
+        })}
         {issues.filter(({ task }) => !approvals.some(t => t.meshTaskId === task.meshTaskId)).map(({ run, task }) =>
-          <Pressable key={run.id + task.id} accessibilityRole="button" style={card} onPress={() => openTeam(run.id, task.id)}>
+          <Pressable key={run.id + task.id} accessibilityRole="button" accessibilityLabel={"Open assignment · " + task.title} style={card} onPress={() => openTeam(run.id, task.id)}>
             <Text style={title}>{task.title} · {task.state.replace("_", " ")}</Text>
             <Text style={detail}>{run.title}{task.stale ? " · Last confirmed status" : ""}
               {task.waiting.length ? " · Waiting for " + task.waiting.map(id => run.tasks.find(t => t.id === id)?.title ?? id).join(", ") : ""}
@@ -161,11 +173,15 @@ function Dashboard(props: PluginScreenProps) {
       </>}
       {tab === "Teams" && <>
         {!ready && <Text style={detail}>Discovery unavailable. Check Machines to restore access.</Text>}
-        <Teams key={focus.run} create={() => plan({ peerId: "", service: "" })} {...props} runs={live.runs} stale={live.status !== "live" || !ready}
+        {unavailable ? <View style={card}>
+          <Text style={title}>This attempt is no longer current or access is unavailable.</Text>
+          {current && button("View current assignment", () => openTeam(focus.run, focus.task))}
+          {button("Open Teams", () => openTeam())}
+        </View> : <Teams key={JSON.stringify(focus)} create={() => plan({ peerId: "", service: "" })} {...props} runs={live.runs} stale={live.status !== "live" || !ready}
           initialRun={focus.run} initialTask={focus.task} renderTask={id => {
             const task = live.tasks.find(t => t.meshTaskId === id);
             return task && <TaskCard key={id} {...props} task={task} />;
-          }} />
+          }} />}
       </>}
     </ScrollView>}
   </View>;

@@ -17,7 +17,7 @@ export function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-export async function inspect(config: InspectionConfig, params: Record<string, unknown>) {
+export async function inspect(config: InspectionConfig, params: Record<string, unknown>, caller?: string) {
   const status = config.client.status();
   if (!status.ready) return { status: 503, error: { code: -32000, message: "Check agentmesh-node readiness." } };
   const { host, allowedProjectIds } = config;
@@ -41,12 +41,17 @@ export async function inspect(config: InspectionConfig, params: Record<string, u
     .map(({ projectId, name }) => ({ projectId, name }));
   if (!info) return result({ projects });
   const placement = info.placement === undefined ? undefined : placementFacts.parse(info.placement);
+  const access = caller ? config.tasks?.workerAccess(caller, projects.map(p => p.projectId)) : undefined;
+  if (placement && access) for (const provider of placement.providers) {
+    provider.freeSlots = Math.min(provider.freeSlots ?? access.freeSlots, access.freeSlots);
+  }
   if (placement?.bases) {
     placement.bases = Object.fromEntries(Object.entries(placement.bases)
       .filter(([projectId]) => projects.some(p => p.projectId === projectId)));
   }
   return result({
     ...(placement && { placement }),
+    ...(access && { handoffs: access.handoffs }),
     peerId: status.localPeerId, runtime: info.runtime, version: info.version,
     providers: info.providers, profiles: info.profiles.map(({ id }) => ({ id })),
     supportsNativePairing: info.supportsNativePairing, allowlistedProjects: projects,

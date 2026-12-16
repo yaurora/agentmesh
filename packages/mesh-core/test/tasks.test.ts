@@ -360,7 +360,7 @@ test(mode + " verified checkpoint recovery preserves a single attempt and settle
   assert.equal(a.host.wakeups.length,1);
 });
 
-test("portable recovery to another provider holds without stop evidence, then follows a verified isolation receipt", async t => {
+async function portableTeam(t: TestContext) {
   const { a, b, peer } = await taskPair(t,true);
   const c = await peer("c");
   a.config.recovery.push({ peerId: "c", projectId:"alpha",repositoryId:"example",mode:"portable" });
@@ -378,15 +378,89 @@ test("portable recovery to another provider holds without stop evidence, then fo
     tasks:[{id:"fix",title:"Recover me",projectId:"alpha",memberId:"dev",requires:[]}]},null);
   const {meshTaskId} = await a.tasks.spawn("lead",{...spawn,assignment:{runId:plan.id,taskId:"fix",revision:1}});
   await writeFile(join(cwd,"edit"),"checkpoint");
+  const prepare = () => a.tasks.prepareRecovery(meshTaskId,{peerId:"c",projectId:"alpha",provider:"replacement"});
+  return { a, b, c, target, meshTaskId, prepare };
+}
+
+test("recovery reconciles a live partition by execution ID before deciding whether replacement is safe", async t => {
+  const { a, b, c, meshTaskId, prepare } = await portableTeam(t);
+  b.host.idle = true;
+  await a.tasks.checkpoint(meshTaskId);
+  b.host.idle = false;
+  const route = "/mesh/b/mcp/paseo";
+  a.node.faults.set(route, { status: 503 });
+  await a.tasks.reconcile();
+  const pending = await prepare();
+  a.node.faults.delete(route);
+  await assert.rejects(a.tasks.recover(pending.confirmation, true));
+  assert.equal(a.tasks.teams()[0]?.tasks[0]?.stale, false);
+  assert.equal(a.store.get(meshTaskId)?.state, "working");
+  assert.equal(b.host.spawns.length, 1);
+  assert.equal(c.host.created.length, 0);
+
+  a.node.faults.set(route, { status: 503 });
+  await a.tasks.reconcile();
+  const retry = await prepare();
+  b.node.faults.set("/mesh/a/mcp/paseo", { status: 403 });
+  await b.tasks.settle("agent-1", "completed", "Result ready");
+  a.node.faults.clear();
+  await assert.rejects(a.tasks.recover(retry.confirmation, true));
+  assert.equal(a.tasks.teams()[0]?.completed, 1);
+  assert.equal(c.host.created.length, 0);
+});
+
+test("a still-running offline writer needs independent enforcement before its replacement can start", async t => {
+  const { a, b, c, prepare, meshTaskId } = await portableTeam(t);
+  b.host.idle = true;
+  await a.tasks.checkpoint(meshTaskId);
+  b.host.idle = false;
+  const route = "/mesh/b/mcp/paseo";
+  a.node.faults.set(route, { status: 503 });
+  await a.tasks.reconcile();
+  const recover = async () => a.tasks.recover((await prepare()).confirmation, true);
+  await assert.rejects(recover(), /Waiting for stop confirmation/);
+  assert.equal(c.host.created.length, 0);
+
+  // A host-owned execution gate stays in place independently of worker connectivity and daemon restarts.
+  const disabled = new Set<string>();
+  const source = new MemoryHost();
+  source.disabled = disabled;
+  b.host.disabled = disabled;
+  await b.host.sendPrompt("agent-1", "Still able to write", "queue");
+  a.host.verifyIsolation = async request => {
+    assert.equal(request.executionId, "agent-1");
+    assert.equal(request.peerId, "b");
+    assert.equal(request.meshTaskId, meshTaskId);
+    disabled.add(request.executionId);
+    return { ...request, enforcement: "writes-and-resume-disabled" };
+  };
+  const replacement = await recover();
+  assert.equal(replacement.peerId, "c");
+  assert.equal(a.node.faults.get(route)?.status, 503);
+  await assert.rejects(b.host.sendPrompt("agent-1", "Write", "queue"));
+  await assert.rejects(source.sendPrompt("agent-1", "Resume", "queue"));
+  await assert.rejects(recover());
+  assert.equal(c.host.spawns.length, 1);
+  await a.tasks.callback("b", { meshTaskId, seq: 90, state: "completed", lastSummary: "Stale" });
+  assert.equal(a.tasks.teams()[0]?.tasks[0]?.meshTaskId, replacement.meshTaskId);
+  assert.equal(a.tasks.teams()[0]?.completed, 0);
+});
+
+test("portable recovery to another provider holds without stop evidence, then follows a verified isolation receipt", async t => {
+  const { a, b, c, target, meshTaskId, prepare } = await portableTeam(t);
   b.host.dead = true;
   await b.tasks.settle("agent-1","failed","Closed");
   await t.waitFor(() => assert.equal(a.store.get(meshTaskId)?.state,"failed"));
   await a.tasks.checkpoint(meshTaskId);
-  a.node.targets.delete("/mesh/b/mcp/paseo");
-  const prepare = () => a.tasks.prepareRecovery(meshTaskId,{peerId:"c",projectId:"alpha",provider:"replacement"});
+  a.node.faults.set("/mesh/b/mcp/paseo", { status: 503 });
   await assert.rejects(a.tasks.recover((await prepare()).confirmation,true));
   assert.equal(c.host.spawns.length,0);
-  a.host.isolated = meshTaskId;
+  a.host.verifyIsolation = async claim => ({ ...claim, challenge: "stale", enforcement: "writes-and-resume-disabled" });
+  await assert.rejects(a.tasks.recover((await prepare()).confirmation,true), /Waiting for stop confirmation/);
+  a.host.verifyIsolation = async claim => ({ ...claim, executionId: "different", enforcement: "writes-and-resume-disabled" });
+  await assert.rejects(a.tasks.recover((await prepare()).confirmation,true), /Waiting for stop confirmation/);
+  assert.equal(c.host.created.length, 0);
+  a.host.verifyIsolation = async claim => ({ ...claim, enforcement: "writes-and-resume-disabled" });
   const next = await a.tasks.recover((await prepare()).confirmation,true);
   assert.equal(next.peerId,"c");
   assert.equal(await readFile(join(target,"edit"),"utf8"),"checkpoint");

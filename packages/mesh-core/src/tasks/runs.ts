@@ -1,3 +1,4 @@
+import { briefNotes } from "./brief.js";
 import { workScope } from "../delivery/scope.js";
 import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -11,6 +12,7 @@ export const assignmentSchema = z.strictObject({
   runId: z.uuid(), taskId: teamId, revision: z.int().positive(),
 });
 export const progressSchema = z.strictObject({
+  brief: briefNotes.optional(), handoff: z.boolean().optional(),
   phase: label, shareWith: teamId.optional(),
   milestones: z.array(z.strictObject({ id: teamId, done: z.boolean() })).max(32)
     .refine(items => new Set(items.map(item => item.id)).size === items.length),

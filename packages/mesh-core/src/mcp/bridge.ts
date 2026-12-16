@@ -115,7 +115,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, config: Inspect
   }
   if (method === "tools/call" && object(params) && tools.some(tool => tool.name === params.name)) {
     try {
-      const { status, ...payload } = await inspect(config, params);
+      const { status, ...payload } = await inspect(config, params, caller.peerId);
       return reply(payload, status);
     } catch {
       return reply({ error: { code: -32000, message: "Cannot inspect host. Check local daemon access and settings." } }, 503);

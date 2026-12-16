@@ -2,6 +2,8 @@
 
 **Status** — Design direction approved for implementation. This remains a post-release target. The [PRD](../product/prd.md) sets the product direction. The [architecture](../architecture/design.md#44-continuity-across-machines) distinguishes existing host support from the requirements below. This document changes no deployment permissions.
 
+**Implementation status** — The [first increment](../architecture/design.md#first-redesign-increment) covers machine eligibility, live decisions and portable briefs. Independent worker isolation and coordinator succession have harness evidence only. [ADR-0005](../adr/0005-exclusive-coordinator-succession.md) records the authority decision. The end-to-end acceptance criteria below remain product targets.
+
 ## Problem Statement
 
 I want to describe one outcome from my phone and use the machines I already trust. My laptop has the project, a Linux machine can reproduce a failing test, and a second Mac can build the client. Today I still have to choose where much of that work runs. If a machine disappears, I have to determine what survived, whether the agent is still writing and how to brief its replacement. Losing the machine that assigned the work can strand the whole team.

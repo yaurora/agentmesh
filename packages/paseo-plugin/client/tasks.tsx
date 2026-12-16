@@ -5,7 +5,7 @@ import {
 } from "@getpaseo/plugin/client";
 import { AgentChat, ComposerPill, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { Teams } from "./teams";
 import { actionRpc, events, type Work, type Run, type Task } from "../shared/events";
@@ -14,15 +14,29 @@ import { respondPermissionRpc } from "../shared/tasks";
 
 export function useTasks(hostId: string) {
   const [snapshot, set] = useState<{
-    hostId: string; coordination: Work[]; tasks: Task[]; runs: Run[]; streamId?: string; revision?: number;
+    hostId: string; disconnected?: boolean; retired: string[]; coordination: Work[]; tasks: Task[]; runs: Run[]; streamId?: string; revision?: number;
   }>();
   const { status } = useSubscription(events, {}, ({ tasks, runs, coordination, streamId, revision }) => set(previous => {
-    if (previous?.hostId === hostId && previous.streamId === streamId &&
-        previous.revision !== undefined && revision !== undefined && revision <= previous.revision) return previous;
-    return { hostId, tasks, coordination: coordination ?? [], runs: runs ?? [], streamId, revision };
+    const prior = previous?.hostId === hostId ? previous : undefined;
+    if (prior?.streamId && (!streamId || revision === undefined || prior.retired.includes(streamId))) return previous;
+    if (prior && prior.streamId === streamId && prior.revision !== undefined &&
+        (revision === undefined || revision <= prior.revision)) return previous;
+    const retired = prior?.streamId && prior.streamId !== streamId ? [...prior.retired, prior.streamId] : prior?.retired ?? [];
+    const unsafe = new Set<string>();
+    for (const run of runs ?? []) for (const task of run.tasks) {
+      if (task.stale && task.meshTaskId) unsafe.add(task.meshTaskId);
+      for (const attempt of task.attempts) if (attempt.meshTaskId !== task.meshTaskId) unsafe.add(attempt.meshTaskId);
+    }
+    return { hostId, retired, tasks: tasks.filter(t => !unsafe.has(t.meshTaskId)),
+      coordination: coordination ?? [], runs: runs ?? [], streamId, revision };
   }));
-  return { status, coordination: snapshot?.hostId === hostId && status === "live" ? snapshot.coordination : [],
-    runs: snapshot?.hostId === hostId ? snapshot.runs : [], tasks: snapshot?.hostId === hostId && status === "live" ? snapshot.tasks : [] };
+  useEffect(() => {
+    if (status === "error" || status === "closed") set(value => value && { ...value, disconnected: true });
+  }, [status]);
+  const current = snapshot?.hostId === hostId ? snapshot : undefined;
+  const live = status === "live" && current && !current.disconnected;
+  return { status: status === "live" && !live ? "connecting" : status,
+    coordination: live ? current.coordination : [], runs: current?.runs ?? [], tasks: live ? current.tasks : [] };
 }
 
 function active(task: Task) {
@@ -101,7 +115,7 @@ export function TaskCard({ task, theme, navigation, workspaceId, layout }: CardP
   );
 }
 
-export function Tasks(props: PluginSurfaceProps & { workspaceId?: string; agentId?: string }) {
+export function Tasks(props: PluginSurfaceProps & { workspaceId?: string; agentId?: string; openInTeams?: (params: Record<string, string>) => void }) {
   const { status, tasks, runs } = useTasks(props.host.id);
   const { colors, fontSize } = props.theme;
   const filtered = tasks.filter(t => (!props.agentId || t.agentId === props.agentId) &&
@@ -130,7 +144,7 @@ export function TaskPanel(props: PluginWorkspacePanelProps) {
   return <ScrollView style={{ flex: 1, backgroundColor: props.theme.colors.surface0 }}
     contentContainerStyle={{ gap: 12, padding: props.layout.compact ? 12 : 20 }}>
     <Text style={{ color: props.theme.colors.foregroundMuted, fontSize: props.theme.fontSize?.sm ?? 12 }}>{name}</Text>
-    <Tasks {...props} />
+    <Tasks {...props} openInTeams={params => props.openScreen({ screenId: "mesh", params })} />
   </ScrollView>;
 }
 

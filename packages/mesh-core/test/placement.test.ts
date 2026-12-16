@@ -71,3 +71,20 @@ test("placement ranks confirmed providers after enforcing hard constraints and e
   assert.equal(denied.workers.length, 0);
   assert.equal(denied.excluded.find(row => row.peerId === "ops")!.reason, "FORBIDDEN");
 });
+
+test("matching labels require fresh capacity and tools and never suggest the calling machine", async t => {
+  const { lead, ops, builder } = await candidates(t);
+  lead.catalog.mcp.push({ peer_id: "lead", srv_name: "paseo" });
+  const request = { projectId: "alpha", provider: "codex", labels: { os: "linux" }, minFreeSlots: 1, tools: ["swift"] };
+  ops.placement = { providers: [{ id: "codex", freeSlots: 1 }], tools: ["node"] };
+  builder.placement = { providers: [{ id: "codex", freeSlots: 1 }], tools: ["swift"] };
+  const first = await recommendWorkers(lead.client, request);
+  assert.deepEqual(first.workers.map(w => w.peerId), ["builder"]);
+  assert.deepEqual(first.excluded, [{ peerId: "ops", reason: "Required tool unavailable" }]);
+  assert.ok(!lead.requests.includes("/mesh/lead/mcp/paseo"));
+  builder.placement.providers[0] = { id: "codex" };
+  const revoked = await recommendWorkers(lead.client, request);
+  assert.deepEqual(revoked.workers, []);
+  assert.match(revoked.excluded[0]!.reason, /unknown capacity/);
+  assert.deepEqual([...ops.spawns, ...builder.spawns, ...builder.created, ...ops.created], []);
+});

@@ -44,7 +44,7 @@ export async function recommendWorkers(client: AgentMeshClient, request: Placeme
   const snapshot = client.snapshot({ type: "mcp", ...(input.labels && { labels: input.labels }) });
   if (!snapshot.ready) throw new MeshError("UNREADY", "Refresh mesh discovery before choosing a worker.");
   const service = input.serviceName ?? "paseo";
-  const peers = snapshot.peers.filter(p => p.services.some(item => item.name === service));
+  const peers = snapshot.peers.filter(p => p.peerId !== snapshot.localPeerId && p.services.some(item => item.name === service));
   if (peers.length > 32) throw new MeshError("UNREADY", "Narrow the worker search with verified labels.");
   const preferences = input.preferences ?? ["suitability", "availability", "cost"];
   const workers: Worker[] = [];

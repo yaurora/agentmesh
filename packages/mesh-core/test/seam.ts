@@ -23,10 +23,14 @@ export class MemoryHost implements HostRuntimeAdapter {
   stopped: [string, boolean][] = [];
   stopFails = false;
   dead = false;
-  isolated = "";
-  async verifyIsolation(claim: { meshTaskId: string }) { return this.isolated === claim.meshTaskId; }
-  async sendPrompt(id: string, prompt: string, behavior: string) { this.prompts.push([id, prompt, behavior]); }
-  async getAgentStatus() { return { state: this.dead ? "closed" as const : "running" as const, git: { branch: "main" } }; }
+  idle = false;
+  verifyIsolation?: NonNullable<import("../src/index.js").TaskHost["verifyIsolation"]>;
+  disabled = new Set<string>();
+  async sendPrompt(id: string, prompt: string, behavior: string) {
+    if (this.disabled.has(id)) throw new Error("Execution fenced");
+    this.prompts.push([id, prompt, behavior]);
+  }
+  async getAgentStatus() { return { state: this.dead ? "closed" as const : this.idle ? "idle" as const : "running" as const, git: { branch: "main" } }; }
   async getAgentActivity() { return { entries: ["activity"] }; }
   async cancelAgent(id: string, { archive }: { archive: boolean }) {
     if (this.stopFails) throw new Error("Cannot stop agent.");

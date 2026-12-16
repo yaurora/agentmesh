@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { act, createElement as h } from "react";
+import { create } from "react-test-renderer";
+import * as query from "@tanstack/react-query";
+import { entry } from "./host.mjs";
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+query.notifyManager.setScheduler(queueMicrotask);
+
+for (const compact of [true, false]) test((compact ? "compact" : "wide") +
+  " Machines separates discovery, caller rights and verified matches and forgets revoked access", async t => {
+  const client = new query.QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const peer = { peerId: "builder", labels: { host: "Studio", os: "linux" }, services: [{ type: "mcp", name: "paseo" }] };
+  let denied = false;
+  const invoke = async (name, input) => {
+    if (name === "mesh.peers") return { ready: true, localPeerId: "lead", peers: [peer] };
+    if (name === "mesh.status") return { ready: true, localPeerId: "lead" };
+    if (name === "mesh.paired") return { peerIds: [] };
+    if (name === "mesh.worker") return denied ? { denied: true } : {
+      peerId: "builder", runtime: "paseo", supportsNativePairing: false,
+      allowlistedProjects: [{ projectId: "repo", name: "Private checkout" }],
+      handoffs: [{ projectId: "repo", local: "portable", remote: "portable", matched: true }],
+      placement: { providers: [{ id: "codex", freeSlots: 1 }], tools: ["node"] },
+    };
+    assert.equal(name, "mesh.match-workers");
+    assert.equal(input.provider, "codex");
+    assert.equal(input.projectId, "repo");
+    if (denied) return { workers: [], excluded: [{ peerId: peer.peerId, reason: "FORBIDDEN" }] };
+    return { workers: [{ peerId: "builder", provider: "codex", freeSlots: 1 }], excluded: [] };
+  };
+  const add = () => () => {};
+  let screen;
+  const dispose = entry("index.client.tsx", {
+    "@tanstack/react-query": query,
+    "react-native": { Text: "Text", View: "View", Pressable: "Pressable" },
+    "@getpaseo/plugin/client/ui": { SettingsSelect: "SettingsSelect", ScrollView: "ScrollView",
+      Modal: Object.assign(() => null, { Content: "ModalContent" }), useToast: () => ({}) },
+    "@getpaseo/plugin/client": {
+      useSubscription: () => ({ status: "live" }),
+      useRpc: contract => async input => contract.output.parse(await invoke(contract.name, contract.input.parse(input))),
+    },
+  })({ addScreen(item) { screen = item; return add(); }, addComposerItem: add, addSidebarHeaderItem: add,
+    addSettingsScreen: add, addWorkspacePanel: add, addComposerPillItem: add, onNotificationOpen: add });
+  let tree;
+  t.after(async () => { await act(() => tree?.unmount()); client.clear(); dispose(); });
+  await act(async () => {
+    tree = create(h(query.QueryClientProvider, { client }, h(screen.Component, {
+      host: { id: "host", label: "Laptop" }, layout: { compact }, theme: { colors: {} },
+    })));
+  });
+  const visible = () => tree.root.findAllByType("Text").map(node => node.children.join("")).join(" ");
+  const press = label => act(async () => {
+    const button = tree.root.findAllByType("Pressable").find(node =>
+      node.props.accessibilityLabel === label || node.findAllByType("Text").some(text => text.children.join("") === label));
+    assert.ok(button && !button.props.disabled, label);
+    await button.props.onPress();
+  });
+  await press("Machines");
+  assert.match(visible(), /Studio/);
+  assert.doesNotMatch(visible(), /Plan a task/);
+  await press("Services and access");
+  assert.match(visible(), /Private checkout/);
+  assert.match(visible(), /Portable handoff/);
+  assert.match(visible(), /codex/);
+  assert.doesNotMatch(visible(), /Pair Native Host/);
+  await press("Compare machines");
+  assert.match(visible(), /Eligible/);
+  assert.match(visible(), /Plan a task/);
+  denied = true;
+  await press("Plan a task");
+  assert.match(visible(), /Access denied/);
+  assert.doesNotMatch(visible(), /Private checkout|codex|Portable handoff|Eligible|Plan a task|Pair Native Host/);
+});
