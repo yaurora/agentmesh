@@ -5,7 +5,7 @@ import { act, createElement as h } from "react";
 import { create } from "react-test-renderer";
 import * as query from "@tanstack/react-query";
 import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
-import { entry, serverHost } from "./host.mjs";
+import { entry, serverHost, share } from "./host.mjs";
 
 const at = "2026-12-16T01:01:01.000Z";
 test("only the assigned caller receives a bounded worker conversation and access is checked on reopen", async t => {
@@ -29,7 +29,9 @@ test("only the assigned caller receives a bounded worker conversation and access
     const node = await startNode(t, "tcp", id);
     const settings = { nodeTransport: "tcp", nodePort: node.server.address().port, allowedProjectIds: ["repo"],
       defaultProvider: "codex", defaultModel: "test" };
-    const server = await serverHost(t, node.dataDir, { settings, paseo });
+    const lead = id === "lead";
+    const server = await serverHost(t, node.dataDir, { settings, paseo,
+      connections: [{ local: id, peerId: lead ? "builder" : "lead", projects: lead ? [] : ["repo"], phase: lead ? "mutual" : "accepted" }] });
     await t.waitFor(async () => assert.equal((await server.rpc("mesh.status")).ready, true));
     return { server, settings, node, target: { token: await readFile(server.tokenFile, "utf8"), port: server.bridgePort } };
   }
@@ -56,8 +58,7 @@ test("only the assigned caller receives a bounded worker conversation and access
   });
   assert.doesNotMatch(JSON.stringify(result), /private|reasoning|user_message/);
   await assert.rejects(inspect(b.server));
-  await b.server.update({ ...b.settings, allowedProjectIds: [] });
-  await t.waitFor(async () => assert.equal((await b.server.rpc("mesh.status")).ready, true));
+  await share(b.server, "builder", "lead", []);
   await assert.rejects(inspect(a.server));
 });
 

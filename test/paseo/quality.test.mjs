@@ -40,7 +40,9 @@ test("a local operator inspects the verified team revision before a manual verdi
     const node = await startNode(t, "tcp", id);
     const settings = { nodeTransport: "tcp", nodePort: node.server.address().port, allowedProjectIds: ["alpha"],
       defaultProvider: "codex", defaultModel: "model" };
+    const lead = id === "local";
     const server = await serverHost(t, node.dataDir, { settings, paseo,
+      connections: [{ local: id, peerId: lead ? "builder" : "local", projects: lead ? [] : ["alpha"], phase: lead ? "mutual" : "accepted" }],
       async execCommand(command, args) {
         assert.equal(command, "git");
         if (args[0] === "status") return { stdout: "# branch.oid " + head + "\n# branch.head main\n" };

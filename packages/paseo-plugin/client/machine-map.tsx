@@ -10,7 +10,7 @@ import { Icon } from "@getpaseo/plugin/client/ui";
 import type { Peer } from "../shared/discovery";
 import { MachineCard, machineName, type MachineProps } from "./machines";
 
-type Props = Omit<MachineProps, "peer"> & { local: () => void; connection: React.ReactNode;
+type Props = Omit<MachineProps, "peer"> & { local: () => void; connection: React.ReactNode; focus?: string | undefined;
   runs: Run[]; stale: boolean; openTeam: (run: string, task: string) => void;
 };
 const pageSize = 6;
@@ -44,14 +44,14 @@ export function MachineMap(props: Props) {
   peers.sort((a, b) => a.peerId.localeCompare(b.peerId));
   const [mode, view] = useState("Map");
   const [state, filterState] = useState("All states");
-  const [layer, overlay] = useState("Trust");
+  const [layer, overlay] = useState("Status");
   const assignments = props.runs.flatMap(run => run.tasks.map(task => ({
     run: run.id, task, peerId: task.currentPeer ?? run.members.find(m => m.id === task.memberId)?.peerId,
   })));
   const workload = (id: string) => assignments.filter(a => a.peerId === id);
   const caption = (peer: Peer) => {
     const link = relationship(peer, links);
-    if (layer === "Trust") return linkLabel(link);
+    if (layer === "Status") return linkLabel(link);
     if (layer === "Services") return peer.services.map(s => s.type.toUpperCase()).join(" · ") || "Unavailable";
     const work = workload(peer.peerId);
     if (props.stale) return "Stale";
@@ -59,7 +59,7 @@ export function MachineMap(props: Props) {
     return work.filter(a => taskMatches(a.task, "Working")).length + " active";
   };
   const { colors, fontSize } = theme;
-  const [{ id: selected, open }, select] = useState({ id: "", open: false });
+  const [{ id: selected, open }, select] = useState({ id: props.focus ?? "", open: false });
   const [filter, choose] = useState("");
   const [page, move] = useState(0);
   const [width, resize] = useState(0);
@@ -99,13 +99,16 @@ export function MachineMap(props: Props) {
   return <View onLayout={event => resize(event.nativeEvent.layout.width)} style={{ gap: 12 }}>
     <View style={{ ...row, justifyContent: "space-between" }}>
       {chips(["Map", "List"], mode, view)}
-      {chips(["Trust", "Services", "Workload", "Recovery"], layer, overlay)}
+      {chips(["Status", "Services", "Workload", "Recovery"], layer, overlay)}
     </View>
-    {!props.peers.length && peers.length > 0 && <Text style={detail}>No peers are advertising services. Showing saved relationships.</Text>}
-    {query.isError && <Text style={detail}>Connection evidence unavailable. Refresh the mesh to verify trust.</Text>}
-    {links.filter(l => l.phase === "incoming").map(l => <Pressable key={l.peerId + ":" + l.service} accessibilityRole="button"
-      onPress={() => { choose(""); filterState("All states"); inspect(l.peerId, l.service); }} style={{ minHeight: 44, justifyContent: "center" }}>
-      <Text style={{ ...detail, color: colors.statusWarning }}>Review trust request · {l.name} · {l.service}</Text>
+    {!props.peers.length && peers.length > 0 && <Text style={detail}>No other machines are online. Showing machines you connected before.</Text>}
+    {query.isError && <Text style={detail}>Couldn't check connections. Refresh to try again.</Text>}
+    {links.filter(l => l.phase === "incoming" && l.peerId !== peer?.peerId).map(l => <Pressable key={l.peerId + ":" + l.service}
+      accessibilityRole="button" accessibilityLabel={"Review request from " + l.name}
+      onPress={() => { choose(""); filterState("All states"); inspect(l.peerId, l.service); }}
+      style={{ ...row, minHeight: 52, padding: 12, borderRadius: 12, backgroundColor: colors.surface1, borderLeftWidth: 3, borderColor: colors.accent }}>
+      <Text style={{ ...detail, color: colors.foreground, fontWeight: "600", flexGrow: 1 }}>{l.name} wants to connect</Text>
+      <Text style={{ ...detail, color: colors.accent, fontWeight: "600" }}>Review</Text>
     </Pressable>)}
     {(states.length > 1 || state !== "All states") && chips(["All states", ...states], state, s => { filterState(s); step(0); })}
     {types.length > 1 && <View style={row}>
@@ -130,7 +133,7 @@ export function MachineMap(props: Props) {
             <Text style={{ ...detail, color: colors.foreground, flexGrow: 1 }}>{machineName(item)}</Text>
             <Text style={detail}>{caption(item)}</Text>
           </Pressable>)}
-          {!shown.length && <Text style={detail}>No matching machines</Text>}
+          {!shown.length && <Text style={detail}>No machines match these filters.</Text>}
           {props.connection}
         </>}
         {last > 0 && <View style={{ ...row, justifyContent: "space-between" }}>
@@ -149,11 +152,12 @@ export function MachineMap(props: Props) {
         {peers.some(p => p.peerId !== peer.peerId && machineName(p) === machineName(peer)) &&
           <Text style={{ ...detail, color: colors.statusWarning }}>Another ID uses this name. Verify the full peer ID. Trust does not transfer.</Text>}
         <MachineCard {...props} links={links} projects={query.isSuccess ? query.data.projects : []} refreshLinks={query.refetch}
+          projectsUnavailable={query.isSuccess && query.data.projectsUnavailable} unattended={query.isSuccess && query.data.unattended}
           initialService={requestedService} key={JSON.stringify([peer.peerId, details, requestedService])} peer={peer} details={details}
           expand={open => { move(current); select({ id: peer.peerId, open }); }} />
         {details && workload(peer.peerId).map(({ run, task }) => <Pressable key={run + ":" + task.id} accessibilityRole="button"
           onPress={() => props.openTeam(run, task.id)} style={{ padding: 12, minHeight: 44, gap: 4 }}>
-          <Text style={{ ...detail, color: colors.foreground }}>Open assignment · {task.title}</Text>
+          <Text style={{ ...detail, color: colors.foreground }}>Open task · {task.title}</Text>
           <Text style={detail}>{props.stale || task.stale ? "Stale" : task.state} · {coverage(task)}</Text>
         </Pressable>)}
       </View>}
@@ -258,14 +262,14 @@ function Network({ theme: { colors, fontSize }, label, peers, selected, inspect,
     <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, padding: 12,
       borderColor: colors.border, borderTopWidth: 1 }}>
       {count ? <>
-        <Text style={{ ...detail, color: colors.accent }}>◉ Discovered</Text>
-        <Text style={{ ...detail, color: colors.statusWarning }}>··· Connected</Text>
-        <Text style={{ ...detail, color: colors.statusSuccess }}>━━ Trusted</Text>
+        <Text style={{ ...detail, color: colors.accent }}>◉ Available</Text>
+        <Text style={{ ...detail, color: colors.statusWarning }}>··· Reachable</Text>
+        <Text style={{ ...detail, color: colors.statusSuccess }}>━━ Connected</Text>
         {[-1, 1].map(d => <Pressable key={d} accessibilityRole="button" accessibilityLabel={d < 0 ? "Zoom out" : "Zoom in"}
           onPress={() => adjust(zoom + d * 0.15)} style={{ width: 44, minHeight: 44, justifyContent: "center", alignItems: "center" }}>
           <Text style={{ color: colors.foreground, fontSize: 18 }}>{d < 0 ? "−" : "+"}</Text>
         </Pressable>)}
-      </> : <Text style={detail}>No peers are advertising services.</Text>}
+      </> : <Text style={detail}>No other machines yet. Choose Add a machine to get started.</Text>}
       {connection}
     </View>
   </View>;

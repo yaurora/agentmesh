@@ -116,7 +116,7 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
     <SettingsSection title="Remote access" key={"access-" + revision + reset}>
       <SettingsCard>
         {projects.isError && <SettingsAction label="Projects unavailable" actionLabel="Retry" onPress={() => void projects.refetch()} />}
-        <MultiChoice label="Shared projects" hint="No projects shared. Only selected projects accept remote work."
+        <MultiChoice label="Projects for team results" hint="Team runs on this machine can review, combine and release these projects. To let another machine run tasks here, select it in Machines and choose Share projects."
           items={projects.data ?? []} selected={values.allowedProjectIds} onChange={allowedProjectIds => change({ allowedProjectIds })} />
         <SettingsSelect label="Native Paseo access" hint="Optional access to the host beyond individual tasks."
           value={pairing.mode} options={[{ label: "Off", value: "off" }, { label: "Approved machines", value: "manual-approval" },

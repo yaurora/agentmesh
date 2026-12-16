@@ -12,24 +12,12 @@ import { registerTasks } from "./server/tasks";
 import { registerBridge } from "./server/bridge";
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
 import { discovery, discoveryStatus } from "./server/discovery";
-import { linksRpc, trustRpc } from "./shared/trust";
+import { registerTrust } from "./server/trust";
 import { peersRpc, statusRpc } from "./shared/discovery";
 
 export default function contribute(server: PluginServerContext) {
   const runtime = registerBridge(server);
-  server.handle(linksRpc, ({ local }) => {
-    if (!runtime.links) throw new Error("Wait for the mesh bridge.");
-    return { links: runtime.links.list(local), projects: runtime.host.unattendedProjects };
-  });
-  server.handle(trustRpc, async input => {
-    const { links } = runtime;
-    if (!links) throw new Error("Wait for the mesh bridge.");
-    if (input.projects && (!["request", "approve", "access"].includes(input.action) ||
-        input.projects.some(project => !runtime.host.unattendedProjects.includes(project)))) throw new Error("Review shared projects and provider policy.");
-    const result = await links.act(input);
-    if (links !== runtime.links) throw new Error("Refresh the active mesh host.");
-    return result;
-  });
+  const stopTrust = registerTrust(server, runtime);
   const quality = registerQuality(server, runtime);
   registerRelease(server, runtime, quality);
   registerKnowledge(server, runtime, quality);
@@ -97,6 +85,7 @@ export default function contribute(server: PluginServerContext) {
   });
   return async () => {
     stopEvents();
+    stopTrust();
     await remove();
     await tasks.dispose();
     await runtime.dispose();

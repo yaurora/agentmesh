@@ -231,7 +231,7 @@ export function RunEditor(props: PluginSurfaceProps & { peers: Peer[]; initial: 
         <Text style={{ color: colors.foreground, fontSize: 13 }}>{role ? "Add reviewer" : "Add role"}</Text>
       </Pressable>)}
     </View>
-    {!machines.length && <Text style={detail}>Connect a machine with a Paseo service to assign tasks. You can draft roles now.</Text>}
+    {!machines.length && <Text style={detail}>Connect to another machine in Machines to assign tasks. You can draft roles now.</Text>}
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", gap: 12 }}>
       {rows.map((row, index) => <RoleEditor key={row.key} {...props} machines={machines} row={row}
         previous={rows.slice(0, index).map((item, i) => ({ value: item.key,

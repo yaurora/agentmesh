@@ -8,42 +8,13 @@ import { entry } from "./host.mjs";
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 query.notifyManager.setScheduler(queueMicrotask);
 
-for (const compact of [true, false]) test((compact ? "compact" : "wide") +
-  " Machines separates discovery, caller rights and verified matches and forgets revoked access", async t => {
+const requestId = "ea51260d-1eb2-43c5-b158-37392d8ed998";
+const studio = { peerId: "builder", labels: { host: "Studio", os: "linux" }, services: [{ type: "mcp", name: "paseo" }] };
+const relationship = patch => ({ peerId: "builder", name: "Studio", service: "paseo", projects: [], level: "approval", suggested: [],
+  state: "connected", phase: "none", history: [], at: Date.now(), validFor: 30000, ...patch });
+
+async function render(t, invoke, compact = false) {
   const client = new query.QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  const peer = { peerId: "builder", labels: { host: "Studio", os: "linux" }, services: [{ type: "mcp", name: "paseo" }] };
-  let denied = false;
-  const gpu = { peerId: "gpu", labels: { host: "Compute" }, services: [{ type: "inference", name: "model" }] };
-  let peers = [peer, gpu];
-  let inspections = 0, pending, link;
-  const requestId = "ea51260d-1eb2-43c5-b158-37392d8ed998";
-  const invoke = async (name, input) => {
-    if (name === "mesh.peers") return { ready: true, localPeerId: "lead", peers };
-    if (name === "mesh.links") return { links: link ? [link] : [], projects: ["repo"] };
-    if (name === "mesh.trust") {
-      assert.equal(input.peerId, "builder");
-      assert.equal(input.local, "lead");
-      if (input.action === "check") return link = { peerId: "builder", name: "Studio", service: "paseo", projects: [],
-        state: "connected", phase: "none", history: [], at: Date.now(), validFor: 30000 };
-      assert.equal(input.action, "request");
-      assert.deepEqual(input.projects, []);
-      return link = { ...link, phase: "outgoing", requestId };
-    }
-    if (name === "mesh.status") return { ready: true, localPeerId: "lead" };
-    if (name === "mesh.paired") return { peerIds: [] };
-    if (name === "mesh.worker") { inspections++; await pending; }
-    if (name === "mesh.worker") return denied ? { denied: true } : {
-      peerId: "builder", runtime: "paseo", supportsNativePairing: false,
-      allowlistedProjects: [{ projectId: "repo", name: "Private checkout" }],
-      handoffs: [{ projectId: "repo", local: "portable", remote: "portable", matched: true }],
-      placement: { providers: [{ id: "codex", freeSlots: 1 }], tools: ["node"] },
-    };
-    assert.equal(name, "mesh.match-workers");
-    assert.equal(input.provider, "codex");
-    assert.equal(input.projectId, "repo");
-    if (denied) return { workers: [], excluded: [{ peerId: peer.peerId, reason: "FORBIDDEN" }] };
-    return { workers: [{ peerId: "builder", provider: "codex", freeSlots: 1 }], excluded: [] };
-  };
   const add = () => () => {};
   let screen;
   const dispose = entry("index.client.tsx", {
@@ -65,85 +36,140 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
     })));
   });
   const visible = () => tree.root.findAllByType("Text").map(node => node.children.join("")).join(" ");
+  const find = label => tree.root.findAllByType("Pressable").find(node =>
+    node.props.accessibilityLabel === label || node.findAllByType("Text").some(text => text.children.join("") === label));
   const press = label => act(async () => {
-    const button = tree.root.findAllByType("Pressable").find(node =>
-      node.props.accessibilityLabel === label || node.findAllByType("Text").some(text => text.children.join("") === label));
+    const button = find(label);
     assert.ok(button && !button.props.disabled, label);
     await button.props.onPress();
   });
+  const refreshLinks = () => act(async () => { await client.invalidateQueries({ queryKey: ["agentmesh", "host", "mesh.links"] }); });
+  return { visible, press, find, refreshLinks, tree: () => tree };
+}
+
+for (const compact of [true, false]) test((compact ? "compact" : "wide") +
+  " Machines connects with one request, then delegates only to projects the other machine shared", async t => {
+  const gpu = { peerId: "gpu", labels: { host: "Compute" }, services: [{ type: "inference", name: "model" }] };
+  let peers = [studio, gpu];
+  let denied = false, inspections = 0, pending, link;
+  const ui = await render(t, async (name, input) => {
+    if (name === "mesh.peers") return { ready: true, localPeerId: "lead", peers };
+    if (name === "mesh.links") return { links: link ? [link] : [], projects: [{ id: "repo", name: "Checkout" }], projectsUnavailable: false, unattended: true };
+    if (name === "mesh.trust") {
+      assert.deepEqual([input.peerId, input.local], ["builder", "lead"]);
+      assert.deepEqual([input.action, input.level, input.projects], ["connect", "unattended", ["repo"]]);
+      return link = relationship({ phase: "outgoing", requestId, level: "unattended", projects: ["repo"] });
+    }
+    if (name === "mesh.status") return { ready: true, localPeerId: "lead" };
+    if (name === "mesh.paired") return { peerIds: [] };
+    if (name === "mesh.worker") { inspections++; await pending; }
+    if (name === "mesh.worker") return denied ? { denied: true } : {
+      peerId: "builder", runtime: "paseo", supportsNativePairing: false,
+      allowlistedProjects: [{ projectId: "repo", name: "Private checkout" }],
+      handoffs: [{ projectId: "repo", local: "portable", remote: "portable", matched: true }],
+      placement: { providers: [{ id: "codex", freeSlots: 1 }], tools: ["node"] },
+    };
+    assert.equal(name, "mesh.match-workers");
+    assert.deepEqual([input.provider, input.projectId], ["codex", "repo"]);
+    if (denied) return { workers: [], excluded: [{ peerId: studio.peerId, reason: "FORBIDDEN" }] };
+    return { workers: [{ peerId: "builder", provider: "codex", freeSlots: 1 }], excluded: [] };
+  }, compact);
+  const { visible, press, find } = ui;
+  const lines = () => ui.tree().root.findAllByType("Pressable").filter(n => n.props.accessibilityLabel?.startsWith("Inspect connection"));
   await press("Machines");
-  assert.match(visible(), /Machine mesh/);
-  assert.match(visible(), /Studio/);
-  assert.equal(inspections, 0);
+  assert.match(visible(), /2 other machines online/);
+  assert.match(visible(), /Connect to send tasks between this machine and Studio/);
+  assert.doesNotMatch(visible(), /Machine ID · builder|mcp:\/\/paseo/);
   await press("Inspect machine · Compute");
   assert.match(visible(), /inference:\/\/model/);
+  assert.match(visible(), /Compute isn't offering Paseo/);
   await press("Filter · MCP");
   assert.doesNotMatch(visible(), /Compute|inference:\/\/model/);
-  assert.equal(inspections, 0);
-  assert.doesNotMatch(visible(), /Peer ID · builder/);
   await press("Connection details");
-  assert.match(visible(), /Local peer · lead/);
-  assert.doesNotMatch(visible(), /Plan a task/);
-  await press("Services and access");
-  assert.match(visible(), /Peer ID · builder/);
-  const lines = () => tree.root.findAllByType("Pressable").filter(n => n.props.accessibilityLabel?.startsWith("Inspect connection"));
-  assert.equal(inspections, 0);
+  assert.match(visible(), /Machine ID · lead/);
+  await press("Details");
+  assert.match(visible(), /Machine ID · builder/);
   assert.equal(lines().length, 0);
   await press("List");
-  assert.match(visible(), /Discovered/);
+  assert.match(visible(), /Available/);
   await press("Map");
-  await press("Check connection");
-  assert.equal(lines().length, 1);
-  await press("Inspect connection · Studio · Connected");
-  await press("Review trust");
-  await press("Request trust");
-  assert.match(visible(), /Awaiting approval/);
+  await press("Connect");
+  assert.match(visible(), /Ask before each task/);
+  assert.match(visible(), /Codex Full Access/);
+  await press("Run tasks without asking");
+  await press("Checkout");
+  assert.equal(find("Checkout").props.accessibilityState.checked, true);
+  await press("Send request");
+  assert.match(visible(), /Waiting for Studio to accept your request/);
   assert.equal(inspections, 0);
   link = { ...link, phase: "mutual", state: "trusted" };
-  await act(async () => { await client.invalidateQueries({ queryKey: ["agentmesh", "host", "mesh.links"] }); });
-  assert.equal(lines()[0].props.accessibilityLabel, "Inspect connection · Studio · Trusted");
-  assert.match(visible(), /Private checkout/);
-  assert.match(visible(), /Portable handoff/);
-  assert.match(visible(), /codex/);
+  await ui.refreshLinks();
+  assert.equal(lines()[0].props.accessibilityLabel, "Inspect connection · Studio · Connected");
+  assert.match(visible(), /Connected · Run tasks without asking/);
+  assert.match(visible(), /Shared with Studio · Checkout/);
+  assert.match(visible(), /Delegate a task to Studio/);
+  assert.match(visible(), /Project · Private checkout/);
+  assert.match(visible(), /continue on another machine/);
   assert.doesNotMatch(visible(), /Pair Native Host/);
-  await press("Hide details");
-  let resume;
-  pending = new Promise(resolve => { resume = resolve; });
-  await press("Services and access");
-  assert.doesNotMatch(visible(), /Private checkout|codex|Portable handoff/);
-  await act(async () => { resume(); await pending; });
-  assert.match(visible(), /Private checkout/);
-  await press("Compare machines");
-  assert.match(visible(), /Eligible/);
-  assert.match(visible(), /Plan a task/);
+  await press("Compare with other machines");
+  assert.match(visible(), /Studio · codex · 1 free/);
   denied = true;
-  await press("Plan a task");
-  assert.match(visible(), /Access denied/);
-  assert.match(visible(), /Discovery only/);
-  assert.match(visible(), /mcp:\/\/paseo/);
-  assert.doesNotMatch(visible(), /Private checkout|codex|Portable handoff|Eligible|Plan a task|Pair Native Host/);
+  await press("Plan here");
+  assert.match(visible(), /refused the check|no longer shares/);
+  assert.doesNotMatch(visible(), /Private checkout|Plan here|Pair Native Host/);
   await press("Filter · All");
-  await press("Inspect machine · Studio");
   await press("Inspect this machine");
-  assert.doesNotMatch(visible(), /Machine inspector|mcp:\/\/paseo/);
-  assert.match(visible(), /Local peer · lead/);
-  assert.doesNotMatch(visible(), /Peer ID · builder/);
-  peers = [{ ...peer, services: gpu.services }];
+  assert.doesNotMatch(visible(), /mcp:\/\/paseo/);
+  assert.match(visible(), /Machine ID · lead/);
+  peers = [{ ...studio, services: gpu.services }];
   await press("Refresh");
   await press("Inspect machine · Studio");
-  assert.match(visible(), /Revoke trust/);
+  assert.match(visible(), /Studio isn't answering right now/);
+  assert.ok(find("Disconnect"));
   assert.equal(lines().length, 0);
-  assert.doesNotMatch(visible(), /Private checkout/);
   peers = Array.from({ length: 7 }, (_, i) => ({ ...gpu, peerId: "gpu-" + i, labels: { host: "GPU-" + i } }));
   await press("Refresh");
   await press("Next machines");
   assert.match(visible(), /GPU-6/);
   await press("Inspect machine · GPU-6");
-  assert.match(visible(), /Peer ID · gpu-6/);
+  assert.match(visible(), /Machine ID · gpu-6/);
   peers = [];
   await press("Refresh");
   assert.doesNotMatch(visible(), /GPU-6|inference:\/\/model/);
-  assert.match(visible(), /No peers are advertising services/);
+  assert.match(visible(), /No other machines are online. Showing machines you connected before/);
   assert.match(visible(), /Offline/);
-  assert.equal(lines().length, 0);
+});
+
+test("an incoming request is one tap from Overview, preselects matching repositories and accepts in one step", async t => {
+  let link = relationship({ phase: "incoming", requestId, level: "unattended", suggested: ["repo"] });
+  const accepted = [];
+  const ui = await render(t, async (name, input) => {
+    if (name === "mesh.peers") return { ready: true, localPeerId: "lead", peers: [studio] };
+    if (name === "mesh.links") return { links: [link], projects: [{ id: "repo", name: "Checkout" }, { id: "docs", name: "Docs" }],
+      projectsUnavailable: false, unattended: false };
+    if (name === "mesh.status") return { ready: true, localPeerId: "lead" };
+    if (name === "mesh.paired") return { peerIds: [] };
+    if (name === "mesh.trust") {
+      accepted.push(input);
+      return link = relationship({ phase: "accepted", state: "trusted", requestId, level: "unattended", projects: input.projects });
+    }
+    if (name === "mesh.worker") return { denied: true };
+    assert.fail(name);
+  });
+  const { visible, press, find } = ui;
+  await t.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setImmediate(resolve)); });
+    assert.match(visible(), /Studio wants to connect/);
+  }, { timeout: 1000 });
+  await press("Review");
+  assert.match(visible(), /Run tasks without asking/);
+  assert.match(visible(), /will still ask before each task/);
+  assert.match(visible(), /Same repository/);
+  assert.equal(find("Checkout").props.accessibilityState.checked, true);
+  assert.equal(find("Docs").props.accessibilityState.checked, false);
+  await press("Accept");
+  assert.deepEqual(accepted, [{ local: "lead", peerId: "builder", service: "paseo", action: "approve", requestId, projects: ["repo"] }]);
+  await ui.refreshLinks();
+  assert.match(visible(), /Shared with Studio · Checkout/);
+  assert.ok(find("Change shared projects"));
 });

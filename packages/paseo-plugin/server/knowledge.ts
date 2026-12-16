@@ -14,7 +14,7 @@ export function registerKnowledge(server: PluginServerContext, runtime: ReturnTy
     quality: Pick<QualityGates, "snapshot">) {
   let pending: Promise<KnowledgeStore> | undefined;
   function runs(projectId: string) {
-    const allowed = runtime.values?.allowedProjectIds ?? [];
+    const allowed = runtime.meshProjects;
     if (!allowed.includes(projectId)) return [];
     return runtime.tasks?.teams().filter(run => run.tasks.every(t => allowed.includes(t.projectId)) &&
       run.tasks.some(t => t.projectId === projectId)) ?? [];

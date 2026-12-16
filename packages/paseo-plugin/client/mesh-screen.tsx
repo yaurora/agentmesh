@@ -12,6 +12,7 @@ import { MachineMap } from "./machine-map";
 import { MeshSettingsScreen } from "./settings";
 import { RunEditor, type Target } from "./run-editor";
 import { peersRpc, statusRpc } from "../shared/discovery";
+import { linksRpc } from "../shared/trust";
 
 const tabs = ["Overview", "Teams", "Machines", "Settings"] as const;
 type Tab = typeof tabs[number];
@@ -24,7 +25,9 @@ function Dashboard(props: PluginScreenProps) {
   const { host, layout, theme } = props;
   const route = props.params;
   const linked = !!(route?.runId && route.taskId && route.meshTaskId);
-  const [tab, switchTo] = useState<Tab>(linked ? "Teams" : "Overview");
+  const routedPeer = route?.view === "machines" && typeof route.peerId === "string" ? route.peerId : undefined;
+  const [tab, switchTo] = useState<Tab>(linked ? "Teams" : routedPeer ? "Machines" : "Overview");
+  const [focusPeer, focusOn] = useState(routedPeer);
   const [details, expand] = useState(false);
   const [guide, showGuide] = useState(false);
   const [editor, plan] = useState<Target>();
@@ -52,6 +55,12 @@ function Dashboard(props: PluginScreenProps) {
     queryKey: ["agentmesh", host.id, statusRpc.name], queryFn: () => readStatus({}),
     enabled: !!ready, retry: false, gcTime: 0, refetchInterval: 10_000,
   });
+  const readLinks = useRpc(linksRpc);
+  const { data: relationships } = useQuery({
+    queryKey: ["agentmesh", host.id, "requests", ready ? data.localPeerId : ""], enabled: !!ready && tab === "Overview",
+    queryFn: () => readLinks({ local: ready ? data.localPeerId : "" }), retry: false, gcTime: 0, refetchInterval: 10_000,
+  });
+  const requests = (relationships?.links ?? []).filter(link => link.phase === "incoming");
   const status = ready && !gatewayError && gateway?.ready && gateway.localPeerId === data.localPeerId ? gateway : undefined;
   const { colors, fontSize } = theme;
   const padding = layout.compact ? 12 : 24;
@@ -86,7 +95,7 @@ function Dashboard(props: PluginScreenProps) {
   const issues = live.runs.flatMap(run => run.tasks.filter(t => t.pendingEffect || t.workBlocked || t.stale || t.waiting.length ||
     ["failed", "input_required", "interrupted"].includes(t.state)).map(task => ({ task, run })));
   const connection = ready && <>
-    {details && <Text selectable style={detail}>Local peer · {data.localPeerId}</Text>}
+    {details && <Text selectable style={detail}>Machine ID · {data.localPeerId}</Text>}
     {details && status && <>
       {status.orgLocked && <Text style={detail}>Organization policy enforced</Text>}
       {status.providerCount !== undefined && <Text style={detail}>Visible providers · {status.providerCount}</Text>}
@@ -118,20 +127,20 @@ function Dashboard(props: PluginScreenProps) {
       {tab === "Machines" && ready && <>
         <View style={{ ...row, justifyContent: "space-between" }}>
           <View style={{ gap: 5 }}>
-            <Text accessibilityRole="header" style={section}>Machine mesh</Text>
+            <Text accessibilityRole="header" style={section}>Machines</Text>
             <View style={row}>
               <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.statusSuccess }} />
-              <Text style={detail}>Discovered · {peers.length} {peers.length === 1 ? "peer" : "peers"}</Text>
+              <Text style={detail}>{peers.length} other {peers.length === 1 ? "machine" : "machines"} online</Text>
               {status && status.zone && <Text style={detail}>Trust zone · {status.zone}</Text>}
             </View>
           </View>
           <View style={row}>
             {button(isFetching ? "Refreshing…" : "Refresh", () => void refetch())}
-            {button(guide ? "Close guide" : "Connect a machine", () => showGuide(!guide), true)}
+            {button(guide ? "Close guide" : "Add a machine", () => showGuide(!guide), !peers.length)}
           </View>
         </View>
         {guide && <ConnectGuide {...props} />}
-        <MachineMap {...props} key={data.localPeerId} peers={peers} caller={data.localPeerId}
+        <MachineMap {...props} key={data.localPeerId + (focusPeer ?? "")} peers={peers} caller={data.localPeerId} focus={focusPeer}
           runs={live.runs} stale={live.status !== "live"} openTeam={openTeam}
           local={() => expand(true)} connection={<>{connectionButton}{connection}</>}
           delegate={target => { plan(target); switchTo("Teams"); }} />
@@ -141,12 +150,12 @@ function Dashboard(props: PluginScreenProps) {
           <View style={{ width: 9, height: 9, borderRadius: 5,
             backgroundColor: ready ? colors.statusSuccess : failed ? colors.statusDanger : colors.foregroundMuted }} />
           <Text accessibilityRole="header" style={{ ...title, flexGrow: 1, flexShrink: 1, flexBasis: 150 }}>
-            {ready ? (host.label || "This machine") + " · Connected" : failed ? "Mesh unavailable" : "Discovering peers"}
+            {ready ? (host.label || "This machine") + " · Online" : failed ? "Mesh unavailable" : "Looking for machines…"}
           </Text>
           {status?.zone && <Text style={detail}>Trust zone · {status.zone}</Text>}
         </View>
         {ready ? <>
-          <Text style={detail}>{peers.length ? peers.length + (peers.length === 1 ? " machine advertising services" : " machines advertising services") : "No peers are advertising services."}</Text>
+          <Text style={detail}>{peers.length ? peers.length + (peers.length === 1 ? " other machine online" : " other machines online") : "No other machines online yet."}</Text>
           {connection}
         </> : <>
           <Text style={detail}>{isError ? "Check the Paseo host connection." : error?.message ?? "Reading the latest mesh status…"}</Text>
@@ -156,7 +165,7 @@ function Dashboard(props: PluginScreenProps) {
         </>}
         <View style={row}>
           {ready && connectionButton}
-          {(tab === "Machines" || !peers.length) && button(guide ? "Close guide" : "Connect a machine", () => showGuide(!guide))}
+          {(tab === "Machines" || !peers.length) && button(guide ? "Close guide" : "Add a machine", () => showGuide(!guide))}
           {button(isFetching ? "Refreshing…" : "Refresh", () => void refetch())}
           {tab === "Overview" && !!peers.length && button("View machines", () => switchTo("Machines"))}
         </View>
@@ -181,13 +190,18 @@ function Dashboard(props: PluginScreenProps) {
       {tab === "Overview" && <>
         <Text accessibilityRole="header" style={section}>Needs attention</Text>
         {live.status !== "live" && <Text style={detail}>Reconnecting · showing last confirmed team status</Text>}
+        {requests.map(link => <View key={link.peerId + link.service} style={card}>
+          <Text style={title}>{link.name} wants to connect</Text>
+          <Text style={detail}>Accept or decline from Machines.</Text>
+          {button("Review", () => { focusOn(link.peerId); switchTo("Machines"); }, true)}
+        </View>)}
         {conflicts.map(w => <View key={w.attempt} style={card}>
           <Text style={title}>{w.repositoryId} · {w.session}</Text>
           <Text style={detail}>{w.state === "blocked" ? "Competing work" :
             w.state === "drift" ? "Check write scope" : "Review pending output"}</Text>
           {button(w.state === "blocked" ? "Review overlap" : "Review work", () => { choose(w.attempt); openTeam(); })}
         </View>)}
-        {!conflicts.length && !approvals.length && !issues.length && live.status === "live" && ready &&
+        {!requests.length && !conflicts.length && !approvals.length && !issues.length && live.status === "live" && ready &&
           <Text style={detail}>No pending requests or blocked assignments.</Text>}
         {approvals.map(task => {
           const issue = issues.find(item => item.task.meshTaskId === task.meshTaskId);

@@ -57,14 +57,14 @@ function clientHost(t, invoke) {
 test("the Mesh sidebar row opens its registered screen and tracks selection", async t => {
   const host = clientHost(t, assert.fail);
   const item = host.items.get("mesh");
-  assert.equal(item.title, "Mesh");
+  assert.equal(item.title, "Agent Mesh");
   let route;
   const openScreen = input => { route = input; };
   const view = await host.render(item.Component, { currentScreen: null, openScreen });
   const row = view.root.findByType("SidebarRow");
   assert.equal(row.props.active, false);
   row.props.onPress();
-  assert.equal(host.screens.get(route.screenId).title, "Mesh");
+  assert.equal(host.screens.get(route.screenId).title, "Agent Mesh");
   await host.render(item.Component, { currentScreen: route, openScreen });
   assert.equal(row.props.active, true);
 });
@@ -101,7 +101,7 @@ test("the screen reads verified services through the server entry and the local 
   const host = clientHost(t, server.rpc);
   const view = await host.render(host.screens.get("mesh").Component, props(false));
   await press(view, "Machines");
-  await expectText(t, view, /Services and access/);
+  await expectText(t, view, /Details/);
   await press(view, "Inspect machine · builder");
   await expectText(t, view, /mcp:\/\/memory/);
   assert.match(visible(view), /inference:\/\/model/);
@@ -127,7 +127,7 @@ test("wide and compact Mesh screens show the local ID, verified labels and adver
     const view = await host.render(host.screens.get("mesh").Component, props(compact));
     await press(view, "Machines");
     await expectText(t, view, /builder/);
-    if (!visible(view).includes("team=dev")) await press(view, "Services and access");
+    if (!visible(view).includes("team=dev")) await press(view, "Details");
     await expectText(t, view, /Trust zone · mesh/);
     if (!visible(view).includes("local-id")) await press(view, "Connection details");
     assert.match(visible(view), /Organization policy enforced/);
@@ -155,27 +155,27 @@ test("the screen distinguishes startup, failure and zero matches across host swi
   await expectText(t, view, /Check mesh policy/);
   assert.match(visible(view), /FORBIDDEN/);
   assert.match(visible(view), /403/);
-  assert.doesNotMatch(visible(view), /No peers/);
+  assert.doesNotMatch(visible(view), /No other machines/);
   await press(view, "Teams");
   assert.match(visible(view), /Create team run/);
   assert.match(visible(view), /Discovery unavailable/);
   data = { ready: true, localPeerId: "three", peers: [] };
   await host.render(screen, { ...props(true), host: { id: "three", label: "Third" } });
-  await expectText(t, view, /No peers/);
+  await expectText(t, view, /No other machines/);
   assert.doesNotMatch(visible(view), /Check mesh policy/);
 });
 
 test("a saved native registration can be removed without trust or contacting the peer", async t => {
   const host = clientHost(t, async name => {
     if (name === "mesh.paired") return { peerIds: ["builder"] };
-    if (name === "mesh.links") return { projects: [], links: [] };
+    if (name === "mesh.links") return { projects: [], links: [], projectsUnavailable: false, unattended: false };
     return { ready: true, localPeerId: "local-id", peers: [
       { peerId: "builder", labels: {}, services: [{ type: "mcp", name: "paseo" }] },
     ] };
   });
   const view = await host.render(host.screens.get("mesh").Component, props(true));
   await press(view, "Machines");
-  await press(view, "Services and access");
+  await press(view, "Details");
   assert.match(visible(view), /Unpair/);
   assert.doesNotMatch(visible(view), /Refresh Native Host|Pair Native Host/);
 });
@@ -183,8 +183,8 @@ test("a saved native registration can be removed without trust or contacting the
 test("Mesh identity mismatch requires tapping the confirmation modal before replacing the pin", async t => {
   const requests = [];
   const host = clientHost(t, async (name, input) => {
-    if (name === "mesh.links") return { projects: [], links: [{ peerId: "builder", name: "builder", service: "paseo",
-      state: "trusted", phase: "mutual", projects: [], history: [], at: Date.now(), validFor: 30000 }] };
+    if (name === "mesh.links") return { projects: [], projectsUnavailable: false, unattended: false, links: [{ peerId: "builder", name: "builder",
+      service: "paseo", state: "trusted", phase: "mutual", level: "approval", projects: [], suggested: [], history: [], at: Date.now(), validFor: 30000 }] };
     if (name === "mesh.paired") return { peerIds: ["builder"] };
     if (name === "mesh.pair") {
       requests.push(input);
@@ -197,8 +197,8 @@ test("Mesh identity mismatch requires tapping the confirmation modal before repl
   });
   const view = await host.render(host.screens.get("mesh").Component, props(true));
   await press(view, "Machines");
-  await expectText(t, view, /Services and access/);
-  await press(view, "Services and access");
+  await expectText(t, view, /Details/);
+  await press(view, "Details");
   await expectText(t, view, /Unpair/);
   await press(view, "Refresh Native Host");
   await expectText(t, view, /srv_changed/);
@@ -224,7 +224,7 @@ test("editing the roster and deleting an earlier role preserves the review depen
   const edit = (label, text, index = 0) => act(async () => {
     view.root.findAllByType("TextInput").filter(item => item.props.accessibilityLabel === label)[index].props.onChangeText(text);
   });
-  await expectText(t, view, /Connected/);
+  await expectText(t, view, /Online/);
   await press(view, "Teams");
   await press(view, "Create team run");
   await edit("Team goal", "Ship the API");
@@ -277,7 +277,7 @@ for (const compact of [true,false]) test("goal preview, edits and cancel never d
   const edit = (label, text) => act(async () => {
     view.root.findAllByType("TextInput").find(item => item.props.accessibilityLabel === label).props.onChangeText(text);
   });
-  await expectText(t, view, /Connected/);
+  await expectText(t, view, /Online/);
   await press(view, "Plan from a goal");
   await edit("Team goal", "Guard retries");
   await press(view, "Lead agent · Choose an agent in a local workspace");

@@ -160,7 +160,10 @@ async function recoverWorker(t, mode) {
         async list() { return { entries: workspaces, pageInfo: { hasMore: false } }; },
       },
     };
-    const server = await serverHost(t, node.dataDir, { paseo, async execCommand(command, args, { cwd }) {
+    const id = node === lead ? "lead" : node === worker ? "builder" : "replacement";
+    const server = await serverHost(t, node.dataDir, { paseo,
+      connections: peers.map(peerId => ({ local: id, peerId, projects: id === "lead" ? [] : ["alpha"], phase: id === "lead" ? "mutual" : "accepted" })),
+      async execCommand(command, args, { cwd }) {
       assert.equal(command, "git");
       assert.ok(cwd === directory || workspaces.some(workspace => workspace.directory === cwd));
       return git("-C", cwd, ...args);

@@ -1,5 +1,6 @@
 import { placementFacts } from "../delivery/placement.js";
 import type { InspectionConfig } from "./bridge.js";
+import { callerProjects } from "./access.js";
 
 export const tools = [
   ["mesh_node_info", "Inspect host capabilities and allowed projects."],
@@ -23,7 +24,8 @@ export function object(value: unknown): value is Record<string, unknown> {
 export async function inspect(config: InspectionConfig, params: Record<string, unknown>, caller?: string) {
   const status = config.client.status();
   if (!status.ready) return { status: 503, error: { code: -32000, message: "Check agentmesh-node readiness." } };
-  const { host, allowedProjectIds } = config;
+  const { host } = config;
+  const allowedProjectIds = callerProjects(config, caller);
   const args = params.arguments === undefined ? {} : params.arguments;
   const workspace = params.name === "mesh_list_workspaces";
   const denied = () => ({ status: 403, error: { code: -32003, message: "Use an allowed project ID. Paths are forbidden." } });

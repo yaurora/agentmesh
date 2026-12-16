@@ -49,7 +49,7 @@ export function registerQuality(server: PluginServerContext, runtime: ReturnType
       scope = runtime.tasks;
     }
     const run = scope?.teams().find(r => r.id === runId);
-    if (run?.tasks.length && run.tasks.every(task => runtime.values?.allowedProjectIds.includes(task.projectId))) return run;
+    if (run?.tasks.length && run.tasks.every(task => runtime.meshProjects.includes(task.projectId))) return run;
   }
 
   server.handle(acceptOutputRpc, async ({ runId, taskId, revision, meshTaskId, head, reviewDigest }) => {

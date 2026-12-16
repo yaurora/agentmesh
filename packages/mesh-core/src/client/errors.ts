@@ -1,7 +1,7 @@
 export type MeshErrorCode =
   | "PERMISSIONS" | "INVALID_TOKEN" | "UNREACHABLE" | "UNREADY"
   | "UNAUTHORIZED" | "FORBIDDEN" | "HTTP_ERROR" | "INVALID_RESPONSE"
-  | "TLS_ERROR" | "WORK_CONFLICT" | "SPAWN_REJECTED";
+  | "TLS_ERROR" | "WORK_CONFLICT" | "SPAWN_REJECTED" | "DECLINED";
 
 export class MeshError extends Error {
   readonly code: MeshErrorCode;

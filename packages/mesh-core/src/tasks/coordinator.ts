@@ -13,6 +13,7 @@ import type { HostRuntimeAdapter, HostWorkspace } from "../adapter/host-runtime.
 import type { AgentMeshClient } from "../client/discovery.js";
 import { invalidResponse, MeshError } from "../client/errors.js";
 import { object } from "../mcp/inspection.js";
+import { callerProjects, type PeerAccess } from "../mcp/access.js";
 import { MeshTaskStore, states, type MeshTaskRecord, type GitStatus, type PendingPermission } from "./store.js";
 
 export interface Worktree {
@@ -72,6 +73,7 @@ interface Config {
   host: TaskHost;
   client: AgentMeshClient;
   allowedProjectIds: readonly string[];
+  access?: PeerAccess | undefined;
   recovery?: readonly RecoveryGrant[];
   coordination?: CoordinationPolicy | undefined;
   scheduledCapacity?: number;
@@ -165,7 +167,9 @@ export class TaskCoordinator {
 
   private readonly config: Config;
   constructor(config: Config) {
-    this.config = config.coordination ? { ...config, coordination: coordinationPolicy.parse(config.coordination) } : config;
+    // Keep accessors such as a live project scope instead of copying their current values.
+    this.config = config.coordination
+      ? Object.assign(Object.create(config) as Config, { coordination: coordinationPolicy.parse(config.coordination) }) : config;
     this.store = config.store;
     this.#recovery = new Recovery(this.config, () => this.#local());
   }
@@ -307,7 +311,7 @@ export class TaskCoordinator {
   workerAccess(caller: string, projects: readonly string[]) {
     const freeSlots = this.store.admission.freeSlots(this.#local(), this.config.scheduledCapacity ?? 1);
     const handoffs = projects.flatMap(projectId => {
-      if (!this.config.allowedProjectIds.includes(projectId)) return [];
+      if (!callerProjects(this.config, caller).includes(projectId)) return [];
       const grants = this.config.recovery?.filter(rule => rule.peerId === caller && rule.projectId === projectId);
       if (grants?.length !== 1) return [];
       const { mode, repositoryId } = grants[0]!;
@@ -794,7 +798,7 @@ export class TaskCoordinator {
       try {
         if (row.direction === "outbound" && row.protocol === "mcp") {
           await this.#sync(row.meshTaskId, "mesh_get_task_status");
-        } else if (row.direction === "inbound" && row.calleePeerId === status.localPeerId && this.config.allowedProjectIds.includes(row.projectId)) {
+        } else if (row.direction === "inbound" && row.calleePeerId === status.localPeerId && callerProjects(this.config, row.callerPeerId).includes(row.projectId)) {
           await this.#exclusive(row.meshTaskId, () => this.#refresh(this.store.get(row.meshTaskId)!));
         }
       } catch {
@@ -914,7 +918,7 @@ export class TaskCoordinator {
       if (delay) await new Promise(resolve => setTimeout(resolve, delay).unref());
       const status = this.config.client.status();
       if (this.#stopped || !status.ready || row.calleePeerId !== status.localPeerId ||
-          !this.config.allowedProjectIds.includes(row.projectId) || this.store.get(row.meshTaskId)?.lastSeq !== row.lastSeq) return;
+          !callerProjects(this.config, row.callerPeerId).includes(row.projectId) || this.store.get(row.meshTaskId)?.lastSeq !== row.lastSeq) return;
       try {
         await this.config.client.callMcp(row.callerPeerId, row.callerServiceName!, "mesh_deliver_callback", {
           relayed: row.relayed, progress: row.progress, meshTaskId: row.meshTaskId, state: row.state, seq: row.lastSeq, lastSummary: row.lastSummary, pendingPermission: row.pendingPermission, git: row.git,
@@ -947,7 +951,7 @@ export class TaskCoordinator {
     const status = this.config.client.status();
     if (!status.ready || this.#stopped) return;
     return this.store.list().find(row => row.direction === "inbound" && row.localAgentId === agentId &&
-      row.calleePeerId === status.localPeerId && this.config.allowedProjectIds.includes(row.projectId));
+      row.calleePeerId === status.localPeerId && callerProjects(this.config, row.callerPeerId).includes(row.projectId));
   }
 
   async settle(agentId: string, state: "completed" | "failed" | "canceled", summary: string, git?: GitStatus) {
@@ -997,7 +1001,7 @@ export class TaskCoordinator {
       if (row && (row.direction !== "inbound" || row.callerPeerId !== callerPeerId ||
           row.protocol !== protocol || row.calleePeerId !== calleePeerId)) denied();
       const projectId = identifier(args.projectId ?? row?.projectId);
-      if (!this.config.allowedProjectIds.includes(projectId) || (row && row.projectId !== projectId)) denied();
+      if (!callerProjects(this.config, callerPeerId).includes(projectId) || (row && row.projectId !== projectId)) denied();
       if (name === "mesh_checkpoint" || name === "mesh_retire" || name === "mesh_restore") {
         if (protocol !== "mcp") denied();
         return this.#recovery.serve(peerId, meshTaskId, projectId, name, args, row);

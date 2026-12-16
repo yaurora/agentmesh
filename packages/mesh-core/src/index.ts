@@ -1,4 +1,5 @@
-export { PeerLinks } from "./mcp/links.js";
+export { PeerLinks, trustLevel, type TrustLevel, type LinkChange } from "./mcp/links.js";
+export type { PeerAccess } from "./mcp/access.js";
 export { AgentMeshClient } from "./client/discovery.js";
 export type { DiscoveryFilter, DiscoverySnapshot, MeshPeer, ServiceType } from "./client/discovery.js";
 export type { MeshConnection } from "./client/transport.js";

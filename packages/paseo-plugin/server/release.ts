@@ -10,7 +10,7 @@ export function registerRelease(server: PluginServerContext, runtime: ReturnType
     const allowed = () => {
       const run = coordinator?.teams().find(r => r.id === runId && r.revision === revision);
       if (!run || runtime.tasks !== coordinator ||
-          run.tasks.some(task => !runtime.values?.allowedProjectIds.includes(task.projectId)))
+          run.tasks.some(task => !runtime.meshProjects.includes(task.projectId)))
         throw new MeshError("FORBIDDEN", "Check the current run and project access.", 403);
       return run;
     };

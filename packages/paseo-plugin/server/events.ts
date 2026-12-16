@@ -56,7 +56,7 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
     const identity = runtime.client?.status();
     const tasks = identity?.ready ? (runtime.tasks?.store.list() ?? []).filter(row =>
       row.direction === "outbound" ? row.callerPeerId === identity.localPeerId :
-        row.calleePeerId === identity.localPeerId && runtime.values?.allowedProjectIds.includes(row.projectId)
+        row.calleePeerId === identity.localPeerId && runtime.meshProjects.includes(row.projectId)
     ).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(view) : [];
     return { streamId, revision, tasks, coordination: runtime.tasks?.coordination() ?? [], runs: runtime.tasks?.teams() ?? [] };
   }
