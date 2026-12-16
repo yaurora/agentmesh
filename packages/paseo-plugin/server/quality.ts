@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { MeshError, QualityGates, safeArtifactPath, safeText, type QualityCandidate } from "@agentmesh/core";
+import { MeshError, QualityGates, artifactFiles, safeText, type QualityCandidate } from "@agentmesh/core";
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import type { registerBridge } from "./bridge";
 import { acceptOutputRpc, changesRpc, combineRpc, inspectionCell, qualityRpc, resultRpc, type QualityRequest } from "../shared/quality";
@@ -31,12 +31,8 @@ async function preview(cwd: string, base: string, head: string, scopes: string[]
     ...format, base, head, "--", ...paths,
   ], options)).stdout;
   const entries = (await diff(["--numstat", "-z"], ["."])).split("\0").filter(Boolean);
-  const paths = entries.flatMap(entry => {
-    const path = /^\d+\t\d+\t(.+)$/.exec(entry)?.[1];
-    if (!path || !safeArtifactPath(path) || !scopes.some(scope =>
-        !scope.length || scope.some(p => path === p || path.startsWith(p + "/")))) return [];
-    return [path];
-  });
+  const paths = artifactFiles(entries).map(file => file.path).filter(path => scopes.some(scope =>
+    !scope.length || scope.some(p => path === p || path.startsWith(p + "/"))));
   const selected = paths.slice(0, 100);
   const raw = selected.length ? await diff(["--unified=0"], selected) : "";
   const patch = safeText(raw, 32768);

@@ -9,7 +9,7 @@ import { coverage, matches, TaskStatus, TeamGraph, type Filter, type ViewMode } 
 import { PendingProposal, StartTask } from "./run-editor";
 import { LeadChange } from "./lead";
 import { Recovery } from "./recovery";
-import { ResultReport } from "./result";
+import { ResultReport, VerifiedDeliverables } from "./result";
 import { Routing } from "./routing";
 import { CombinationReview, OutputReview } from "./output-review";
 import { Quality } from "./quality";
@@ -26,14 +26,14 @@ type Props = PluginSurfaceProps & {
 };
 
 export function Teams(props: Props) {
-  const { runs, theme: { colors }, create } = props;
+  const { runs, theme: { colors, fontSize }, create } = props;
   const [id, select] = useState(props.initialRun ?? "");
   const run = runs.find(r => r.id === id) ?? runs[0];
   const primary = create && <Pressable accessibilityRole="button" accessibilityLabel="Create team run" onPress={create}
     style={{ flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 14, paddingVertical: 11,
       borderRadius: 9, backgroundColor: colors.accent }}>
     <Icon name="Plus" color={colors.accentForeground} size={16} />
-    <Text style={{ color: colors.accentForeground ?? colors.surface0, fontSize: 14, fontWeight: "600" }}>Create team run</Text>
+    <Text style={{ color: colors.accentForeground ?? colors.surface0, fontSize: fontSize?.base ?? 14, fontWeight: "600" }}>Create team run</Text>
   </Pressable>;
   if (!run) return <View style={{ alignItems: "center", paddingVertical: 32, gap: 16 }}>
     <View style={{ alignItems: "center" }}>
@@ -50,8 +50,8 @@ export function Teams(props: Props) {
         </View>)}
       </View>
     </View>
-    <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 23, fontWeight: "600" }}>Build your first team</Text>
-    <Text style={{ color: colors.foregroundMuted, fontSize: 14, lineHeight: 21, maxWidth: 380, textAlign: "center" }}>
+    <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: fontSize?.xl ?? 23, fontWeight: "600" }}>Build your first team</Text>
+    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.base ?? 14, lineHeight: 21, maxWidth: 380, textAlign: "center" }}>
       Choose a lead, assign roles across machines and decide which tasks can run together.
     </Text>
     {primary}
@@ -59,8 +59,8 @@ export function Teams(props: Props) {
   return <View style={{ gap: 16 }}>
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
       <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 220, gap: 6 }}>
-        <Text accessibilityRole="header" style={{ color: colors.foreground, fontWeight: "600", fontSize: 22 }}>{run.title}</Text>
-        <Text style={{ fontSize: 13, color: colors.foregroundMuted }}>
+        <Text accessibilityRole="header" style={{ color: colors.foreground, fontWeight: "600", fontSize: fontSize?.xl ?? 22 }}>{run.title}</Text>
+        <Text style={{ fontSize: fontSize?.sm ?? 13, color: colors.foregroundMuted }}>
           {run.members.length} {run.members.length === 1 ? "role" : "roles"} · {run.completed} of {run.total} completed
         </Text>
       </View>
@@ -98,13 +98,13 @@ function nextDecision(run: Run) {
   }
 }
 
-function RunStatus({ run, machineNames, theme: { colors }, stale, focus }: RunProps & { focus: (id: string) => void }) {
+function RunStatus({ run, machineNames, theme: { colors, fontSize }, stale, focus }: RunProps & { focus: (id: string) => void }) {
   const next = nextDecision(run);
   const workers = run.tasks.filter(task => task.meshTaskId && !["completed", "canceled"].includes(task.state));
   const missing = workers.filter(task => coverage(task) !== "Verified off machine");
   const atRisk = workers.filter(task => task.workAtRisk);
   const updated = Math.max(0, ...run.tasks.map(t => Date.parse(t.updatedAt ?? "") || 0));
-  const muted = { color: colors.foregroundMuted, fontSize: 12 };
+  const muted = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
   const affected = new Set<string>();
   if (next) {
     const queue = [next.task.id];
@@ -127,21 +127,21 @@ function RunStatus({ run, machineNames, theme: { colors }, stale, focus }: RunPr
       onPress={() => focus(next.task.id)} style={{ borderRadius: 12, backgroundColor: colors.surface1,
         padding: 13, gap: 5, borderLeftWidth: 3, borderLeftColor: stale ? colors.border : colors.accent }}>
       <Text style={muted}>{stale ? "Last confirmed decision" : "Next decision"}</Text>
-      <Text style={{ color: colors.foreground, fontSize: 15, fontWeight: "600" }}>{next.action} · {next.task.title}</Text>
+      <Text style={{ color: colors.foreground, fontSize: fontSize?.base ?? 15, fontWeight: "600" }}>{next.action} · {next.task.title}</Text>
       {!!affected.size && <Text style={muted}>Affected · {run.tasks.filter(t => affected.has(t.id)).map(t => t.title).join(", ")}</Text>}
       {owner && <Text style={muted}>{affected.size ? "Single-machine dependency" : "Assigned machine"} · {machineNames?.get(owner) ?? owner}</Text>}
     </Pressable> : <Text style={muted}>No pending decision</Text>}
   </View>;
 }
 
-function CoordinatorEvidence({ run, host, theme: { colors } }: RunProps) {
+function CoordinatorEvidence({ run, host, theme: { colors, fontSize } }: RunProps) {
   const inspect = useRpc(authorityRpc);
   const { data, isError, isFetching } = useQuery({
     queryKey: ["agentmesh", host.id, authorityRpc.name, run.id, run.revision],
     queryFn: () => inspect({ runId: run.id, revision: run.revision }),
     gcTime: 0, retry: false, refetchInterval: 10_000,
   });
-  const detail = { color: colors.foregroundMuted, fontSize: 12 };
+  const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
   if (isError || isFetching || !data || data.state === "waiting")
     return <Text style={detail}>Waiting for coordinator · Check authority and replica access</Text>;
   return <View style={{ gap: 4 }}>
@@ -155,7 +155,7 @@ function CoordinatorEvidence({ run, host, theme: { colors } }: RunProps) {
 }
 
 function RunView(props: RunProps) {
-  const { run, theme: { colors }, stale, layout } = props;
+  const { run, theme: { colors, fontSize }, stale, layout } = props;
   const [section, navigate] = useState<"Plan" | "Live" | "Result">("Live");
   const current = stale ? "Live" : section;
   const approved = run.approval === "approved" && (run.expiresAt ?? 0) > Date.now();
@@ -166,7 +166,7 @@ function RunView(props: RunProps) {
   const [tools, expand] = useState(false);
   const active = run.tasks.find(task => task.id === selection && matches(task, filter));
   const compact = layout.compact || (width > 0 && width < 670);
-  const muted = { color: colors.foregroundMuted, fontSize: 13 };
+  const muted = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 13 };
   const row = { flexDirection: "row" as const, alignItems: "center" as const, flexWrap: "wrap" as const, gap: 6 };
   const visible = run.tasks.filter(task => matches(task, filter));
   function focus(id: string) {
@@ -193,6 +193,8 @@ function RunView(props: RunProps) {
     {current === "Plan" && <ReviewPlan {...props} approved={approved} />}
     {current === "Result" && <ResultReport {...props} />}
     {current === "Live" && <>
+    {!stale && run.total > 0 && (run.completed === run.total ? <VerifiedDeliverables {...props} /> :
+      <Text style={muted}>Verified deliverables · 0 of {run.total} · Awaiting combined revision</Text>)}
     <RunStatus {...props} focus={focus} />
     {!stale && (run.authorityManaged ? <CoordinatorEvidence {...props} /> :
       <Text style={muted}>Coordinator · {props.machineNames?.get(run.owner) ?? run.owner} · Single-host coordination</Text>)}
@@ -202,7 +204,7 @@ function RunView(props: RunProps) {
         style={{ ...row, minHeight: 44, paddingVertical: 11, paddingHorizontal: compact ? 5 : 12, borderBottomWidth: 2,
           borderColor: mode === value ? colors.accent : colors.surface0 }}>
         <Icon name={views[value]} color={mode === value ? colors.foreground : colors.foregroundMuted} size={15} />
-        <Text style={{ fontWeight: "600", fontSize: compact ? 12 : 14, color: mode === value ? colors.foreground : colors.foregroundMuted }}>{value}</Text>
+        <Text style={{ fontWeight: "600", fontSize: compact ? fontSize?.sm ?? 12 : fontSize?.base ?? 14, color: mode === value ? colors.foreground : colors.foregroundMuted }}>{value}</Text>
       </Pressable>)}
     </View>
     <View style={row}>
@@ -217,7 +219,7 @@ function RunView(props: RunProps) {
             backgroundColor: filter === value ? colors.foreground : colors.surface0,
             borderColor: filter === value ? colors.foreground : colors.border }}>
           {value === "Attention" && <View style={{ height: 7, width: 7, borderRadius: 4, backgroundColor: colors.statusWarning }} />}
-          <Text style={{ color: filter === value ? colors.surface0 : colors.foreground, fontSize: 12, fontWeight: "500" }}>{value}  {count}</Text>
+          <Text style={{ color: filter === value ? colors.surface0 : colors.foreground, fontSize: fontSize?.sm ?? 12, fontWeight: "500" }}>{value}  {count}</Text>
         </Pressable>;
       })}
     </View>
@@ -238,7 +240,7 @@ function RunView(props: RunProps) {
       <Pressable accessibilityRole="button" accessibilityLabel="Run tools" accessibilityState={{ expanded: tools }}
         onPress={() => expand(!tools)} style={{ ...row, paddingVertical: 10 }}>
         <Icon name={tools ? "ChevronDown" : "ChevronRight"} color={colors.foreground} size={16} />
-        <Text style={{ color: colors.foreground, fontWeight: "600", fontSize: 14 }}>Run tools</Text>
+        <Text style={{ color: colors.foreground, fontWeight: "600", fontSize: fontSize?.base ?? 14 }}>Run tools</Text>
         <Text style={muted}>Evidence, delivery and lessons</Text>
       </Pressable>
       {tools && <><Quality {...props} /><Release {...props} /><Knowledge {...props} /></>}
@@ -257,12 +259,12 @@ function age(iso: string) {
 
 function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: string) => void }) {
   const { run, task, theme, stale, select } = props;
-  const { colors } = theme;
+  const { colors, fontSize } = theme;
   const [identity, showIdentity] = useState(false);
   const member = run.members.find(m => m.id === task.memberId);
   const peer = task.currentPeer ?? member?.peerId;
-  const muted = { color: colors.foregroundMuted, fontSize: 12 };
-  const normal = { color: colors.foreground, fontSize: 14 };
+  const muted = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
+  const normal = { color: colors.foreground, fontSize: fontSize?.base ?? 14 };
   const heading = { ...normal, fontWeight: "600" as const };
   const links = run.tasks.filter(t => task.requires.includes(t.id) || t.requires.includes(task.id) ||
     t.parentId === task.id || task.parentId === t.id);
@@ -274,7 +276,7 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
       </Pressable>
     </View>
     <View style={{ gap: 5 }}>
-      <Text style={{ ...heading, fontSize: 18 }}>{task.title}</Text>
+      <Text style={{ ...heading, fontSize: fontSize?.lg ?? 18 }}>{task.title}</Text>
       <Text style={normal}>{member?.role} · {peer && (props.machineNames?.get(peer) ?? peer)}</Text>
       {!stale && peer && props.machineNames?.has(peer) && <Pressable accessibilityLabel="Machine identity"
         accessibilityRole="button" accessibilityState={{ expanded: identity }} onPress={() => showIdentity(!identity)}
@@ -345,13 +347,13 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
 }
 
 function ReviewPlan(props: RunProps & { approved: boolean }) {
-  const { run, theme: { colors } } = props;
+  const { run, theme: { colors, fontSize } } = props;
   const [editing, edit] = useState<number>();
   const apply = useRpc(planRpc);
   const request = useMutation({ mutationFn: (action: "approve" | "pause" | "release" | "cancel") =>
     apply({ runId: run.id, revision: run.revision, action }) });
   const { schedule } = run;
-  const detail = { color: colors.foregroundMuted, fontSize: 12 };
+  const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
   const { approved } = props;
   const button = (title: string, press: () => void) =>
     <Pressable accessibilityRole="button" accessibilityLabel={title} disabled={request.isPending} onPress={press}

@@ -5,9 +5,24 @@ import type { HostRuntimeAdapter } from "../adapter/host-runtime.js";
 import type { MeshTaskRecord } from "../tasks/store.js";
 
 const secret = /(?:bearer\s|password|passwd|secret|api[-_]?key|token|biscuit|authorization|credential|private[-_ ]key|#offer=|:\/\/[^\s/]+@|\b[A-Za-z\d_+/=-]{40,})/i;
-export function safeArtifactPath(path: string) {
+function safeArtifactPath(path: string) {
   return !!path && !secret.test(path) &&
     !/(?:^|\/)\.|\.(?:pem|key|crt|p12|env|pfx|keystore)$|id_(?:rsa|ed25519)|bridge\.token|[\x00-\x1f\x7f\ufffd]/i.test(path);
+}
+
+// Even literal Git pathspecs include descendants when a file becomes a directory.
+// Consider all names, including hidden and binary files, before selecting leaves.
+export function artifactFiles(entries: string[]) {
+  const parents = new Set<string>();
+  const files = entries.flatMap(entry => {
+    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(entry);
+    if (!match) throw new Error("Invalid Git change summary.");
+    const path = match[3]!;
+    for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) parents.add(path.slice(0, i));
+    if (match[1] === "-" || match[2] === "-" || !safeArtifactPath(path)) return [];
+    return [{ path, added: Number(match[1]), deleted: Number(match[2]) }];
+  });
+  return files.filter(file => !parents.has(file.path));
 }
 
 export function safeText(input: string, limit = 8192) {
@@ -40,12 +55,10 @@ export async function gitArtifact(host: HostRuntimeAdapter, row: MeshTaskRecord)
   ]);
   const stats = { files: 0, additions: 0, deletions: 0 };
   const paths: string[] = [];
-  for (const entry of raw.split("\0")) {
-    const [added, deleted, path] = entry.split("\t");
-    if (!path || !/^\d+$/.test(added!) || !/^\d+$/.test(deleted!) || !safeArtifactPath(path)) continue;
+  for (const { path, added, deleted } of artifactFiles(raw.split("\0").filter(Boolean))) {
     stats.files++;
-    stats.additions += Number(added);
-    stats.deletions += Number(deleted);
+    stats.additions += added;
+    stats.deletions += deleted;
     if (paths.length < 100) paths.push(path);
   }
   const patch = paths.length ? await git(cwd, "diff", "--relative", "--no-ext-diff", "--no-textconv",

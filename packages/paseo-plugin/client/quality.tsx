@@ -20,7 +20,9 @@ export function Quality(props: Props) {
   </View>;
 }
 
-function Evidence({ host, run, layout, theme: { colors, fontSize } }: Props) {
+function Evidence({ host, run, layout, theme }: Props) {
+  const { colors, fontSize } = theme;
+  const [preview, show] = useState("");
   const send = useRpc(qualityRpc);
   const client = useQueryClient();
   const [selection, select] = useState("");
@@ -44,7 +46,7 @@ function Evidence({ host, run, layout, theme: { colors, fontSize } }: Props) {
     <Text style={normal}>{data.ready ? "Manual inspections passed" : "Delivery blocked"}</Text>
     <Text selectable style={detail}>Candidate · {data.candidateDigest}</Text>
     {data.repositories.map(project => <CandidateChanges key={data.candidateDigest + project.projectId}
-      hostId={host.id} colors={colors} run={run} project={project} candidateDigest={data.candidateDigest} />)}
+      hostId={host.id} theme={theme} selection={preview} select={show} run={run} project={project} candidateDigest={data.candidateDigest} />)}
     <View style={{ gap: 10, flexDirection: layout.compact ? "column" : "row" }}>
       <View style={{ gap: 4, flex: layout.compact ? undefined : 1 }}>
         {data.criteria.map(item => {

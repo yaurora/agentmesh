@@ -21,28 +21,50 @@ export function RunResult(props: Props) {
   </View>;
 }
 
-export function ResultReport({ host, run, theme: { colors } }: Props) {
+function useResult({ host, run }: Props) {
   const inspect = useRpc(resultRpc);
-  const { data, isError, isFetching } = useQuery({
+  return useQuery({
     queryKey: ["agentmesh", host.id, resultRpc.name, run.id, run.revision, run.lead,
       run.tasks.map(t => [t.meshTaskId, t.state, t.stale, t.updatedAt, t.reviewDigest, t.pendingEffect])],
     queryFn: () => inspect({ runId: run.id, revision: run.revision }),
     retry: false, gcTime: 0, refetchInterval: 15_000,
   });
-  const detail = { color: colors.foregroundMuted, fontSize: 13 };
+}
+
+export function VerifiedDeliverables(props: Props) {
+  const { run, theme } = props;
+  const { data, isError, isFetching } = useResult(props);
+  const current = !isFetching && !isError && data?.lead === run.lead && data.runId === run.id && data.revision === run.revision;
+  const verified = current && run.tasks.filter(task => {
+    if (!data.candidateDigest || task.state !== "completed" || task.stale || task.pendingEffect || !task.meshTaskId ||
+        run.tasks.some(child => child.parentId === task.id)) return false;
+    const checks = data.criteria.filter(c => c.taskId === task.id);
+    return checks.length > 0 && checks.every(c => c.attempt === task.meshTaskId && c.head && c.verdict === "passed");
+  }).length;
+  return <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 13 }}>
+    {isError ? "Verification unavailable" : verified === false ? "Verification pending" : "Verified deliverables · " + verified + " of " + run.total}
+  </Text>;
+}
+
+export function ResultReport(props: Props) {
+  const { host, run, theme } = props;
+  const { colors, fontSize } = theme;
+  const [preview, show] = useState("");
+  const { data, isError, isFetching } = useResult(props);
+  const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 13 };
   const label = { color: colors.foreground, fontWeight: "600" as const };
   if (isError) return <Text style={detail}>Result unavailable. Check project access and refresh the run.</Text>;
   if (!data || isFetching || data.lead !== run.lead || data.runId !== run.id || data.revision !== run.revision)
     return <Text style={detail}>Checking current evidence…</Text>;
   return <View style={{ gap: 10, padding: 12, borderRadius: 12, backgroundColor: colors.surface1 }}>
-    <Text accessibilityRole="header" style={{ ...label, fontSize: 18 }}>{data.verified ? "Verified result" : "Verification incomplete"}</Text>
+    <Text accessibilityRole="header" style={{ ...label, fontSize: fontSize?.lg ?? 18 }}>{data.verified ? "Verified result" : "Verification incomplete"}</Text>
     <Text style={label}>{data.goal}</Text>
     <Text style={detail}>Lead · {data.lead} · Plan {data.revision}</Text>
     <Text style={label}>{data.next} · {data.owner}</Text>
     {data.candidateDigest && <Text selectable style={detail}>Candidate · {data.candidateDigest}</Text>}
     {data.candidateDigest && data.criteria.map((item, index) => item.head && item.base &&
       data.criteria.findIndex(row => row.projectId === item.projectId) === index &&
-      <CandidateChanges key={data.candidateDigest + item.projectId} hostId={host.id} colors={colors} run={run}
+      <CandidateChanges key={data.candidateDigest + item.projectId} hostId={host.id} theme={theme} selection={preview} select={show} run={run}
         candidateDigest={data.candidateDigest!} project={{ projectId: item.projectId, base: item.base, head: item.head }} />)}
     {data.criteria.map((item, index) => <View key={index} style={{ gap: 4, padding: 10, borderRadius: 8, backgroundColor: colors.surface2 }}>
       <Text style={label}>{item.title} · {item.verdict}</Text>

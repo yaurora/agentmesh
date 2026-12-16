@@ -8,7 +8,7 @@ export type Decision = { decision: "allow" | "deny"; kind: string; at: string };
 
 type Props = Pick<PluginSurfaceProps, "theme"> & { task: Task; scope: string; decision?: Decision };
 
-export function Conversation({ task, decision, scope, theme: { colors } }: Props) {
+export function Conversation({ task, decision, scope, theme: { colors, fontSize } }: Props) {
   const [open, setOpen] = useState(false);
   const inspect = useRpc(actionRpc);
   const { meshTaskId, assignmentRevision, peerId } = task;
@@ -22,7 +22,7 @@ export function Conversation({ task, decision, scope, theme: { colors } }: Props
     },
     enabled: open, retry: false, refetchInterval: 15_000, gcTime: 0,
   });
-  const detail = { color: colors.foregroundMuted, fontSize: 13 };
+  const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 13 };
   const button = (label: string, press: () => void) =>
     <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={press}
       style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 8 }}>

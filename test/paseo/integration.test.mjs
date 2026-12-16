@@ -15,7 +15,10 @@ test("operator combines two reviewed commits and inspects both criteria on the s
   const git = (...args) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org",
     "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], { cwd: repo, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
-  git("commit", "--allow-empty", "-qm", "base");
+  // A literal Git pathspec for this deleted file also matches its new descendants.
+  await writeFile(join(repo, "api"), "old file");
+  git("add", "api");
+  git("commit", "-qm", "base");
   const base = git("rev-parse", "HEAD");
   const node = await startNode(t, "tcp", "lead");
   await node.client.refresh();
@@ -32,6 +35,7 @@ test("operator combines two reviewed commits and inspects both criteria on the s
   const revision = 2, now = new Date().toISOString();
   for (const { id } of members) {
     git("switch", "-qc", id, base);
+    if (id === "api") await rm(join(repo, id));
     await mkdir(join(repo, id));
     await writeFile(join(repo, id, "change"), id + "\nAuthorization: Bearer redacted-example\n");
     await writeFile(join(repo, id, ".env"), "hidden-example");

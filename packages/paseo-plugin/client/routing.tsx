@@ -22,15 +22,15 @@ export function Routing(props: Props) {
   </View>;
 }
 
-function WorkerUsage({ host, run, task, meshTaskId, theme: { colors } }: Props & { meshTaskId: string }) {
+function WorkerUsage({ host, run, task, meshTaskId, theme: { colors, fontSize } }: Props & { meshTaskId: string }) {
   const inspect = useRpc(routingRpc);
   const request = { runId: run.id, revision: run.revision, taskId: task.id, meshTaskId };
   const { data, isFetching, isError } = useQuery({
     queryKey: ["agentmesh", host.id, routingRpc.name, request, task.currentPeer, task.agentId, task.updatedAt, task.state],
     queryFn: () => inspect(request), gcTime: 0, retry: false, refetchInterval: 15_000,
   });
-  const detail = { fontSize: 13, color: colors.foregroundMuted };
-  const label = { fontSize: 14, color: colors.foreground };
+  const detail = { fontSize: fontSize?.sm ?? 13, color: colors.foregroundMuted };
+  const label = { fontSize: fontSize?.base ?? 14, color: colors.foreground };
   if (isError || (data && data.meshTaskId !== meshTaskId))
     return <Text style={detail}>Usage unavailable. Check the worker connection and project access.</Text>;
   if (isFetching || !data) return <Text style={detail}>Checking the current worker…</Text>;
