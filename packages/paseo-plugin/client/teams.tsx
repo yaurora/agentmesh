@@ -1,125 +1,191 @@
 import { useMutation } from "@tanstack/react-query";
-import { planRpc } from "../shared/events";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { Knowledge } from "./knowledge";
+import { Icon, SettingsSelect } from "@getpaseo/plugin/client/ui";
+import { useState } from "react";
+import { Pressable, Text, View } from "react-native";
+import { planRpc, type Run } from "../shared/events";
+import { matches, TaskStatus, TeamGraph, type Filter, type ViewMode } from "./graph";
 import { StartTask } from "./run-editor";
-import { levels, TeamGraph } from "./graph";
 import { Recovery } from "./recovery";
 import { Quality } from "./quality";
 import { Release } from "./release";
-import { useState } from "react";
-import { Pressable, Text, View } from "react-native";
-import type { Run } from "../shared/events";
+import { Knowledge } from "./knowledge";
 
-type Props = PluginSurfaceProps & { runs: Run[]; stale: boolean; initialRun?: string; initialTask?: string; renderTask?: (id: string) => React.ReactNode };
+type Props = PluginSurfaceProps & {
+  runs: Run[]; stale: boolean; initialRun?: string; initialTask?: string;
+  renderTask?: (id: string) => React.ReactNode;
+  create?: () => void;
+};
 
 export function Teams(props: Props) {
-  const { runs, theme: { colors } } = props;
+  const { runs, theme: { colors }, create } = props;
   const [id, select] = useState(props.initialRun ?? "");
   const run = runs.find(r => r.id === id) ?? runs[0];
-  if (!run) return <Text style={{ color: colors.foregroundMuted, fontSize: 14 }}>{props.stale ? "Waiting for team updates…" : "No team runs yet. Create a run to assign tasks to machines."}</Text>;
-  return <View style={{ gap: 12 }}>
-    <Text accessibilityRole="header" style={{ color: colors.foreground, fontWeight: "600", fontSize: 18 }}>Team runs</Text>
-    {runs.length > 1 && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
-      {runs.map(item => <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={item.title}
-        accessibilityState={{ selected: run.id === item.id }} onPress={() => select(item.id)}>
-        <Text style={{ color: colors.foreground, fontWeight: item.id === run.id ? "700" : "400" }}>{item.title}</Text>
-      </Pressable>)}
-    </View>}
+  const primary = create && <Pressable accessibilityRole="button" accessibilityLabel="Create team run" onPress={create}
+    style={{ flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 14, paddingVertical: 11,
+      borderRadius: 9, backgroundColor: colors.accent }}>
+    <Icon name="Plus" color={colors.accentForeground} size={16} />
+    <Text style={{ color: colors.accentForeground ?? colors.surface0, fontSize: 14, fontWeight: "600" }}>Create team run</Text>
+  </Pressable>;
+  if (!run) return <View style={{ alignItems: "center", paddingVertical: 32, gap: 16 }}>
+    <View style={{ alignItems: "center" }}>
+      <View style={{ backgroundColor: colors.accent, padding: 12, borderRadius: 15 }}>
+        <Icon name="Workflow" size={25} color={colors.accentForeground} />
+      </View>
+      <View style={{ height: 14, width: 2, backgroundColor: colors.border }} />
+      <View style={{ width: 128, height: 16, borderColor: colors.border, borderWidth: 2, borderBottomWidth: 0, borderTopLeftRadius: 10, borderTopRightRadius: 10 }}>
+        <View style={{ alignSelf: "center", height: 14, width: 2, backgroundColor: colors.border }} />
+      </View>
+      <View style={{ flexDirection: "row", gap: 24 }}>
+        {["Code", "Search", "ListChecks"].map(name => <View key={name} style={{ padding: 10, borderRadius: 12, backgroundColor: colors.surface2 }}>
+          <Icon name={name} color={colors.foreground} size={20} />
+        </View>)}
+      </View>
+    </View>
+    <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 23, fontWeight: "600" }}>Build your first team</Text>
+    <Text style={{ color: colors.foregroundMuted, fontSize: 14, lineHeight: 21, maxWidth: 380, textAlign: "center" }}>
+      Choose a lead, assign roles across machines and decide which tasks can run together.
+    </Text>
+    {primary}
+  </View>;
+  return <View style={{ gap: 16 }}>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
+      <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 220, gap: 6 }}>
+        <Text accessibilityRole="header" style={{ color: colors.foreground, fontWeight: "600", fontSize: 22 }}>{run.title}</Text>
+        <Text style={{ fontSize: 13, color: colors.foregroundMuted }}>
+          {run.members.length} {run.members.length === 1 ? "role" : "roles"} · {run.completed} of {run.total} completed
+        </Text>
+      </View>
+      {primary}
+    </View>
+    {runs.length > 1 && <SettingsSelect label="Switch run" value={run.id} onValueChange={select}
+      options={runs.map(item => ({ label: item.title, value: item.id }))} />}
     <RunView {...props} run={run} key={run.id} />
   </View>;
 }
 
-function RunView(props: Props & { run: Run }) {
+type RunProps = Props & { run: Run };
+const views = { Team: "Network", Machines: "Monitor", Dependencies: "GitBranch" } as const;
+const filters: Filter[] = ["All", "Working", "Attention", "Ready", "Done"];
+
+function RunView(props: RunProps) {
   const { run, theme: { colors }, stale, layout } = props;
-  const [mode, change] = useState("Team");
+  const [mode, change] = useState<ViewMode>("Team");
   const [selection, select] = useState(run.id === props.initialRun ? props.initialTask ?? "" : "");
-  const active = run.tasks.find(task => task.id === selection);
-  const muted = { color: colors.foregroundMuted, fontSize: 12 };
-  const normal = { color: colors.foreground, fontSize: 14 };
-  const member = (id: string) => run.members.find(item => item.id === id);
-  const title = (id: string) => run.tasks.find(task => task.id === id)?.title ?? id;
-  const currentPeer = (t: Run["tasks"][number]) => t.currentPeer ?? member(t.memberId)?.peerId;
-  const peers = [...new Set([...run.members.map(item => item.peerId), ...run.tasks.flatMap(t => t.currentPeer ? [t.currentPeer] : [])])];
-  const tree = levels(run.tasks, t => mode === "Dependencies" ? t.requires : t.parentId ? [t.parentId] : []);
-  const groups = mode === "Machines" ? peers.map(peerId => ({
-    id: peerId, title: peerId, tasks: run.tasks.filter(t => currentPeer(t) === peerId), indent: 0,
-  })) : tree.map((tasks, index) => ({
-    id: String(index), title: mode === "Dependencies" ? "Stage " + (index + 1) : "",
-    tasks, indent: Math.min(index, 4) * 10,
-  }));
-  const links = active ? run.tasks.filter(task => mode === "Dependencies"
-    ? active.requires.includes(task.id) || task.requires.includes(active.id)
-    : task.parentId === active.id || active.parentId === task.id) : [];
-  return <View style={{ gap: 12, borderRadius: 12, padding: 14, backgroundColor: colors.surface1, borderColor: colors.border, borderWidth: 1 }}>
-    <Text style={{ ...normal, fontWeight: "600" }}>{run.title} · {run.completed} of {run.total} completed</Text>
-    {!run.tasks.length && <Text style={muted}>No tasks assigned.</Text>}
-    {layout.compact && <Text style={muted}>Lead · {run.lead} on {run.owner}</Text>}
+  const [filter, apply] = useState<Filter>("All");
+  const [width, resize] = useState(0);
+  const [tools, expand] = useState(false);
+  const active = run.tasks.find(task => task.id === selection && matches(task, filter));
+  const compact = layout.compact || (width > 0 && width < 670);
+  const muted = { color: colors.foregroundMuted, fontSize: 13 };
+  const row = { flexDirection: "row" as const, alignItems: "center" as const, flexWrap: "wrap" as const, gap: 6 };
+  const visible = run.tasks.filter(task => matches(task, filter));
+  function focus(id: string) {
+    if (id && !visible.some(task => task.id === id)) apply("All");
+    select(id);
+  }
+  const inspector = active && <Inspector key={active.id} {...props} task={active} select={focus} />;
+  return <View onLayout={event => resize(event.nativeEvent.layout.width)} style={{ gap: 14 }}>
     {stale && <Text style={{ color: colors.statusWarning }}>Disconnected · last confirmed status</Text>}
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-      {["Team", "Machines", "Dependencies"].map(value => <Pressable key={value} accessibilityRole="button"
+    {!stale && run.schedule && <ReviewPlan {...props} />}
+    <View style={{ ...row, borderBottomWidth: 1, borderColor: colors.border }}>
+      {(Object.keys(views) as ViewMode[]).map(value => <Pressable key={value} accessibilityRole="button"
         accessibilityLabel={value} accessibilityState={{ selected: mode === value }} onPress={() => change(value)}
-        style={{ padding: 9, borderRadius: 8, backgroundColor: mode === value ? colors.accent : colors.surface2 }}>
-        <Text style={{ color: mode === value ? colors.accentForeground : colors.foreground }}>{value}</Text>
+        style={{ ...row, paddingVertical: 11, paddingHorizontal: compact ? 5 : 12, borderBottomWidth: 2,
+          borderColor: mode === value ? colors.accent : colors.surface0 }}>
+        <Icon name={views[value]} color={mode === value ? colors.foreground : colors.foregroundMuted} size={15} />
+        <Text style={{ fontWeight: "600", fontSize: compact ? 12 : 14, color: mode === value ? colors.foreground : colors.foregroundMuted }}>{value}</Text>
       </Pressable>)}
     </View>
-
-    <View style={{ gap: 14, flexDirection: layout.compact ? "column" : "row" }}>
-      <View style={{ gap: 12, flexGrow: 1, flexShrink: 1 }}>
-        {!layout.compact ? <TeamGraph {...props} mode={mode} selection={selection} select={select} /> : <>
-        {groups.map(group => <View key={group.id} style={{ gap: 5, marginLeft: group.indent }}>
-          {!!group.title && <Text style={{ ...normal, fontWeight: "600" }}>{group.title}</Text>}
-          {!group.tasks.length && <Text style={muted}>Idle</Text>}
-          {group.tasks.map(task => <Pressable key={task.id} accessibilityRole="button" accessibilityLabel={task.title}
-            onPress={() => select(task.id)} accessibilityState={{ selected: task.id === selection }}
-            style={{ padding: 9, borderLeftWidth: 3, borderColor: selection === task.id ? colors.accent : colors.border }}>
-            <Text style={muted}>{member(task.memberId)?.role} · {currentPeer(task)}</Text>
-            <Text style={normal}>{task.title} · {task.state.replace("_", " ")}</Text>
-            {task.stale && <Text style={{ color: colors.statusWarning }}>Stale · last confirmed state</Text>}
-            {task.relayed && <Text style={muted}>↳ Relayed · {task.relayed.role} on {task.relayed.peerId} · {task.relayed.phase} · {task.relayed.asOf}</Text>}
-            {mode === "Team" && task.parentId && <Text style={muted}>Delegated from {title(task.parentId)}</Text>}
-            {!!task.waiting.length && <Text style={{ color: colors.statusWarning }}>Waiting for {task.waiting.map(title).join(", ")}</Text>}
-            {mode === "Dependencies" && !task.waiting.length && !!task.requires.length &&
-              <Text style={muted}>Satisfied · {task.requires.map(title).join(", ")}</Text>}
-          </Pressable>)}
-        </View>)}
-        {run.members.filter(m => !run.tasks.some(t => t.memberId === m.id)).map(m =>
-          <Text key={m.id} style={muted}>{m.role} · {m.peerId} · Idle</Text>)}
+    <View style={row}>
+      {filters.map(value => {
+        const count = run.tasks.filter(t => matches(t, value)).length;
+        if (!count && value !== filter && value !== "All") return null;
+        return <Pressable key={value} accessibilityRole="button" accessibilityLabel={"Show " + value.toLowerCase()}
+          accessibilityState={{ selected: filter === value }} onPress={() => {
+            apply(value);
+            if (active && !matches(active, value)) select("");
+          }} style={{ ...row, paddingVertical: 7, paddingHorizontal: 11, borderWidth: 1, borderRadius: 18,
+            backgroundColor: filter === value ? colors.foreground : colors.surface0,
+            borderColor: filter === value ? colors.foreground : colors.border }}>
+          {value === "Attention" && <View style={{ height: 7, width: 7, borderRadius: 4, backgroundColor: colors.statusWarning }} />}
+          <Text style={{ color: filter === value ? colors.surface0 : colors.foreground, fontSize: 12, fontWeight: "500" }}>{value}  {count}</Text>
+        </Pressable>;
+      })}
+    </View>
+    <View style={{ gap: 14, flexDirection: compact ? "column" : "row", alignItems: "stretch" }}>
+      <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: compact ? "auto" : 0, gap: 10, borderRadius: 16,
+        backgroundColor: colors.surface1, padding: compact ? 10 : 18 }}>
+        {filter !== "All" && !visible.length ? <Text style={muted}>No matching tasks. Choose All to see the team.</Text> : <>
+          {!run.tasks.length && <Text style={muted}>No tasks assigned.</Text>}
+          <TeamGraph {...props} mode={mode} selection={active?.id ?? ""} inlineDetails={compact && inspector} select={focus} filter={filter}
+            narrow={compact || width > 0 && width < (active ? 1050 : 730)} />
         </>}
       </View>
-      {active && <View key={active.id} style={{ gap: 8, width: layout.compact ? undefined : "38%", flexShrink: 1, backgroundColor: colors.surface2, padding: 12, borderRadius: 10 }}>
-        <Pressable accessibilityRole="button" onPress={() => select("")} style={{ paddingVertical: 8 }}>
-          <Text style={{ color: colors.foreground, fontWeight: "600" }}>Close details</Text>
-        </Pressable>
-        <Text style={normal}>{active.title} · {active.projectId}</Text>
-        <Text style={muted}>{member(active.memberId)?.role} · {currentPeer(active)}</Text>
-        <Text style={muted}>Requested · {member(active.memberId)?.provider ?? "Host default"}</Text>
-        <Text style={normal}>Confirmed · {active.confirmedProvider ?? "Unknown"}</Text>
-        {active.waiting.map(id => <Text key={id} style={{ color: colors.statusWarning }}>
-          Waiting for {title(id)} · {run.tasks.find(t => t.id === id)?.state ?? "Unknown"}
-        </Text>)}
-        {active.updatedAt && <Text style={muted}>Updated · {active.updatedAt}</Text>}
-        {active.progress && <Text style={normal}>Reported · {active.progress.phase}</Text>}
-        {active.progress?.milestones.map(m => <Text key={m.id} style={muted}>{m.done ? "Done" : "Pending"} · {m.id}</Text>)}
-        {links.map(link => <Pressable key={link.id} accessibilityRole="button" onPress={() => select(link.id)} style={{ paddingVertical: 6 }}>
-          <Text style={{ color: colors.foreground, fontWeight: "600" }}>{mode === "Dependencies"
-            ? active.requires.includes(link.id) ? "Requires" : "Required by"
-            : active.parentId === link.id ? "From" : "Assigned to"} · {link.title} · {link.state}</Text>
-        </Pressable>)}
-        {!stale && !run.schedule && active.state === "ready" && !active.attempts.length &&
-          <StartTask run={run} task={active} />}
-        {!stale && active.meshTaskId && props.renderTask?.(active.meshTaskId)}
-        {active.attempts.map((attempt, i) => <Text key={attempt.meshTaskId} style={muted}>
-          Attempt {i + 1} · {attempt.peerId}{attempt.agentId && " · " + attempt.agentId} · {attempt.state}
-        </Text>)}
-        {active.protocol === "a2a" ? <Text style={muted}>A2A service · {member(active.memberId)?.service} · Status only</Text>
-          : <Recovery {...props} task={active} />}
-      </View>}
+      {!compact && inspector && <View style={{ width: "37%", minWidth: 290, maxWidth: 440 }}>{inspector}</View>}
     </View>
-    {!stale && run.schedule && <ReviewPlan {...props} />}
-    {!stale && <Quality {...props} />}
-    {!stale && <Release {...props} />}
-    {!stale && <Knowledge {...props} />}
+    {!stale && <>
+      <Pressable accessibilityRole="button" accessibilityLabel="Run tools" accessibilityState={{ expanded: tools }}
+        onPress={() => expand(!tools)} style={{ ...row, paddingVertical: 10 }}>
+        <Icon name={tools ? "ChevronDown" : "ChevronRight"} color={colors.foreground} size={16} />
+        <Text style={{ color: colors.foreground, fontWeight: "600", fontSize: 14 }}>Run tools</Text>
+        <Text style={muted}>Evidence, delivery and lessons</Text>
+      </Pressable>
+      {tools && <><Quality {...props} /><Release {...props} /><Knowledge {...props} /></>}
+    </>}
+  </View>;
+}
+
+function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: string) => void }) {
+  const { run, task, theme, stale, select } = props;
+  const { colors } = theme;
+  const member = run.members.find(m => m.id === task.memberId);
+  const muted = { color: colors.foregroundMuted, fontSize: 12 };
+  const normal = { color: colors.foreground, fontSize: 14 };
+  const heading = { ...normal, fontWeight: "600" as const };
+  const links = run.tasks.filter(t => task.requires.includes(t.id) || t.requires.includes(task.id) ||
+    t.parentId === task.id || task.parentId === t.id);
+  return <View style={{ gap: 12, borderWidth: 1, borderColor: colors.border, borderRadius: 14, padding: 15 }}>
+    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+      <TaskStatus theme={theme} task={task} />
+      <Pressable accessibilityRole="button" accessibilityLabel="Close details" onPress={() => select("")} style={{ padding: 6 }}>
+        <Icon name="X" color={colors.foregroundMuted} size={17} />
+      </Pressable>
+    </View>
+    <View style={{ gap: 5 }}>
+      <Text style={{ ...heading, fontSize: 18 }}>{task.title}</Text>
+      <Text style={normal}>{member?.role} · {task.currentPeer ?? member?.peerId}</Text>
+      <Text style={muted}>{task.projectId}</Text>
+    </View>
+    <View style={{ gap: 5, paddingTop: 10, borderTopWidth: 1, borderColor: colors.border }}>
+      <Text style={muted}>Requested · {member?.provider ?? "Host default"}</Text>
+      <Text style={normal}>Confirmed · {task.confirmedProvider ?? "Unknown"}</Text>
+      {task.updatedAt && <Text style={muted}>Updated · {new Date(task.updatedAt).toLocaleString()}</Text>}
+      {task.stale && <Text style={{ color: colors.statusWarning }}>Last confirmed state · {task.state}</Text>}
+    </View>
+    {task.progress && <View style={{ gap: 7 }}>
+      <Text style={heading}>Reported · {task.progress.phase}</Text>
+      {task.progress.milestones.map(m => <View key={m.id} style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+        <Icon name={m.done ? "CircleCheck" : "Circle"} color={m.done ? colors.statusSuccess : colors.foregroundMuted} size={15} />
+        <Text style={{ ...normal, flexShrink: 1 }}>{m.id}</Text>
+      </View>)}
+    </View>}
+    {links.map(link => {
+      const relation = task.waiting.includes(link.id) ? "Waiting for" : task.requires.includes(link.id) ? "Requires" :
+        link.requires.includes(task.id) ? "Required by" : task.parentId === link.id ? "From" : "Assigned to";
+      return <Pressable key={link.id} accessibilityRole="button" onPress={() => select(link.id)}
+        style={{ backgroundColor: colors.surface2, padding: 11, gap: 4, borderRadius: 9 }}>
+        <Text style={muted}>{relation} {link.title}</Text>
+        <TaskStatus theme={theme} task={link} />
+      </Pressable>;
+    })}
+    {!stale && !run.schedule && task.state === "ready" && !task.attempts.length && <StartTask run={run} task={task} />}
+    {!stale && task.meshTaskId && props.renderTask?.(task.meshTaskId)}
+    {task.attempts.map((attempt, i) => <Text key={attempt.meshTaskId} selectable style={muted}>
+      Attempt {i + 1} · {attempt.peerId}{attempt.agentId && " · " + attempt.agentId} · {attempt.state}
+    </Text>)}
+    {task.protocol === "a2a" ? <Text style={muted}>A2A service · {member?.service} · Status only</Text>
+      : <Recovery {...props} task={task} />}
   </View>;
 }
 

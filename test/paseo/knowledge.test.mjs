@@ -104,6 +104,7 @@ test("compact knowledge view keeps missing spend unavailable and clears evidence
     completed: 0, total: 1, members: [{ id: "dev", role: "dev", peerId: "peer" }],
     tasks: [{ id: "task", title: "Task", memberId: "dev", state: "ready", projectId: "alpha", attempts: [], requires: [], waiting: [] }],
   }));
+  await act(async () => buttons("Run tools").props.onPress());
   await act(async () => buttons("Knowledge and outcomes").props.onPress());
   await t.waitFor(async () => {
     await act(async () => { await new Promise(resolve => setImmediate(resolve)); });

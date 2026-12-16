@@ -70,7 +70,11 @@ function Dashboard(props: PluginScreenProps) {
     <View style={{ ...row, gap: 4, paddingHorizontal: padding, paddingVertical: 10 }}>
       {tabs.map(name => button(name, () => switchTo(name), tab === name))}
     </View>
-    {tab === "Settings" ? <MeshSettingsScreen {...props} /> :
+    {editor && <ScrollView style={{ flex: 1, display: tab === "Teams" ? "flex" : "none" }}
+      contentContainerStyle={{ padding, gap: 14 }}>
+      <RunEditor {...props} peers={peers} initial={editor} close={openTeam} />
+    </ScrollView>}
+    {tab === "Settings" ? <MeshSettingsScreen {...props} /> : tab === "Teams" && editor ? null :
     <ScrollView key={tab} style={{ flex: 1 }} contentContainerStyle={{ padding, gap: 14 }}>
       {tab !== "Teams" && <View style={card}>
         <Text accessibilityRole="header" style={{ ...title, color: failed ? colors.statusDanger : colors.foreground }}>
@@ -131,9 +135,7 @@ function Dashboard(props: PluginScreenProps) {
       </>}
       {tab === "Teams" && <>
         {!ready && <Text style={detail}>Discovery unavailable. Check Machines to restore access.</Text>}
-        {editor ? <RunEditor {...props} peers={peers} initial={editor} close={openTeam} /> :
-          <View style={row}>{button("Create team run", () => plan({ peerId: "", service: "" }))}</View>}
-        <Teams key={focus.run} {...props} runs={live.runs} stale={live.status !== "live" || !ready}
+        <Teams key={focus.run} create={() => plan({ peerId: "", service: "" })} {...props} runs={live.runs} stale={live.status !== "live" || !ready}
           initialRun={focus.run} initialTask={focus.task} renderTask={id => {
             const task = live.tasks.find(t => t.meshTaskId === id);
             return task && <TaskCard key={id} {...props} task={task} />;

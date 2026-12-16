@@ -97,6 +97,7 @@ test("wide and compact delivery views show revision evidence and never offer a p
       h(panel, { ...props, layout: { compact } }))); });
     await act(async () => send({ tasks: [], runs: [run] }));
     const buttons = () => view.root.findAllByType("Pressable");
+    await act(async () => buttons().find(n => n.props.accessibilityLabel === "Run tools").props.onPress());
     await act(async () => buttons().find(n => n.props.accessibilityLabel === "Delivery").props.onPress());
     const text = () => view.root.findAllByType("Text").map(n => n.children.join("")).join(" ");
     await t.waitFor(async () => {

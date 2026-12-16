@@ -1,25 +1,164 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { Pressable, Text, View } from "react-native";
 import { usePaseo, useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { SettingsAction, SettingsCard, SettingsInput, SettingsRow, SettingsSelect } from "@getpaseo/plugin/client/ui";
+import { Icon, ProviderIcon, SettingsAction, SettingsCard, SettingsInput, TextInput } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { type Peer, workerRpc } from "../shared/discovery";
 import { type AssignmentDraft, createRunRpc, dispatchRpc, type Run } from "../shared/events";
-import { MultiChoice, options } from "./choices";
+import { options, type Option } from "./choices";
 import { machineName } from "./machines";
 
 export type Target = { peerId: string; service: string };
+type Theme = PluginSurfaceProps["theme"];
+type Role = AssignmentDraft & { key: string };
 
-export function RunEditor({ host, peers, initial, close }: PluginSurfaceProps & {
-  peers: Peer[]; initial: Target; close: (id?: string) => void;
+function Picker({ theme: { colors }, label, value, items, choose, placeholder, disabled }: {
+  theme: Theme; label: string; value: string; items: Option[]; choose: (value: string) => void;
+  placeholder: string; disabled?: boolean;
 }) {
-  const api = usePaseo();
+  const [open, toggle] = useState(false);
+  const [search, filter] = useState("");
+  const selected = items.find(item => item.value === value);
+  const results = items.filter(item => (item.label + " " + item.value).toLowerCase().includes(search.trim().toLowerCase()));
+  const muted = { fontSize: 12, color: colors.foregroundMuted };
+  const text = { color: colors.foreground, fontSize: 14 };
+  return <View style={{ gap: 6 }}>
+    <Text style={muted}>{label}</Text>
+    <Pressable accessibilityRole="button" accessibilityLabel={label + " · " + (selected?.label ?? placeholder)}
+      accessibilityState={{ expanded: open, disabled: !!disabled }} disabled={disabled}
+      onPress={() => { filter(""); toggle(!open); }}
+      style={{ flexDirection: "row", gap: 6, alignItems: "center", paddingHorizontal: 11, minHeight: 42,
+        borderRadius: 8, backgroundColor: colors.surface0, borderColor: open ? colors.accent : colors.border, borderWidth: 1 }}>
+      <Text style={{ ...text, flex: 1, color: selected ? colors.foreground : colors.foregroundMuted }} numberOfLines={1}>
+        {selected?.label ?? placeholder}
+      </Text>
+      <Icon name={open ? "ChevronUp" : "ChevronDown"} size={15} color={muted.color} />
+    </Pressable>
+    {open && !disabled && <View style={{ padding: 6, gap: 3, backgroundColor: colors.surface0, borderRadius: 10,
+      borderWidth: 1, borderColor: colors.border }}>
+      {items.length > 5 && <TextInput accessibilityLabel={"Find " + label} placeholder="Search" value={search}
+        placeholderTextColor={muted.color} onChangeText={filter} style={{ ...text, padding: 10 }} />}
+      {results.slice(0, 20).map(item => <Pressable key={item.value} accessibilityRole="button"
+        accessibilityState={{ selected: item.value === value }} onPress={() => { choose(item.value); toggle(false); }}
+        style={{ padding: 10, borderRadius: 6, backgroundColor: item.value === value ? colors.surface2 : colors.surface0 }}>
+        <Text style={text}>{item.label}</Text>
+      </Pressable>)}
+      {!results.length && <Text style={muted}>No matches</Text>}
+      {results.length > 20 && <Text style={muted}>Search to narrow the list.</Text>}
+    </View>}
+  </View>;
+}
+
+function Field({ theme: { colors }, label, value, change, placeholder, multiline = false }: {
+  theme: Theme; label: string; value: string; change: (value: string) => void; placeholder: string; multiline?: boolean;
+}) {
+  return <View style={{ gap: 6 }}>
+    <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>{label}</Text>
+    <TextInput accessibilityLabel={label} value={value} placeholder={placeholder} multiline={multiline}
+      placeholderTextColor={colors.foregroundMuted} maxLength={120} onChangeText={text => change(text.replace(/[\r\n]/g, " "))}
+      style={{ fontSize: 14, color: colors.foreground, padding: 11, minHeight: multiline ? 70 : 42,
+        textAlignVertical: multiline ? "top" : "center", backgroundColor: colors.surface0, borderWidth: 1,
+        borderRadius: 8, borderColor: colors.border }} />
+  </View>;
+}
+
+function RoleEditor({ host, theme, row, previous, machines, update, remove, linked }: PluginSurfaceProps & {
+  row: Role; previous: Option[]; machines: Peer[]; update: (patch: Partial<AssignmentDraft>) => void;
+  remove?: () => void; linked: boolean;
+}) {
+  const { colors } = theme;
   const inspect = useRpc(workerRpc);
+  const services = machines.find(p => p.peerId === row.peerId)?.services.filter(s => s.type === "mcp").map(s => s.name) ?? [];
+  const available = services.includes(row.service);
+  const worker = useQuery({ queryKey: ["agentmesh", host.id, "worker", row.peerId, row.service],
+    queryFn: () => inspect({ peerId: row.peerId, service: row.service }), enabled: available, retry: false, gcTime: 0 });
+  const info = available && worker.isSuccess ? worker.data : undefined;
+  const muted = { fontSize: 12, color: colors.foregroundMuted };
+  const warning = { fontSize: 13, color: colors.statusWarning };
+  const horizontal = { flexDirection: "row" as const, gap: 8, alignItems: "center" as const };
+  return <View style={{ flexGrow: 1, flexBasis: 285, padding: 15, gap: 12, backgroundColor: colors.surface1,
+    borderWidth: 1, borderColor: colors.border, borderRadius: 14 }}>
+    <View style={horizontal}>
+      {row.provider ? <ProviderIcon provider={row.provider} size={20} color={colors.foreground} />
+        : <Icon name="Bot" size={20} color={colors.foreground} />}
+      <Text style={{ color: colors.foreground, fontWeight: "600", fontSize: 15, flex: 1 }} numberOfLines={1}>{row.role || "New role"}</Text>
+      {remove && <Pressable accessibilityRole="button" accessibilityLabel={"Remove " + (row.role || "role")}
+        disabled={linked} onPress={remove} style={{ padding: 6 }}>
+        <Icon name="Trash2" size={16} color={linked ? colors.border : colors.foregroundMuted} />
+      </Pressable>}
+    </View>
+    {linked && <Text style={muted}>Remove links from other roles before deleting this one.</Text>}
+    <Field theme={theme} label="Role" value={row.role} placeholder="Developer" change={role => update({ role })} />
+    <Field theme={theme} label="Task" value={row.title} placeholder="What should this agent deliver?" multiline change={title => update({ title })} />
+    <Picker theme={theme} label="Machine" value={row.peerId} placeholder="Choose machine" disabled={!machines.length}
+      items={machines.map(p => ({ value: p.peerId, label: machineName(p) === p.peerId ? p.peerId : machineName(p) + " · " + p.peerId }))}
+      choose={peerId => {
+        const mcp = machines.find(p => p.peerId === peerId)?.services.filter(s => s.type === "mcp") ?? [];
+        if (peerId !== row.peerId) update({ peerId, service: mcp.length === 1 ? mcp[0]!.name : "", projectId: "", provider: undefined });
+      }} />
+    {services.length > 1 && <Picker theme={theme} label="Service" value={row.service} placeholder="Choose service"
+      items={options(services)} choose={service => update({ service, projectId: "", provider: undefined })} />}
+    {row.peerId && !services.length && <Text style={warning}>Machine unavailable. Choose a discovered machine.</Text>}
+    {available && worker.isPending && <Text style={muted}>Checking shared projects…</Text>}
+    {available && worker.isError && <Pressable accessibilityRole="button" onPress={() => void worker.refetch()}>
+      <Text style={warning}>Cannot inspect this service. Retry</Text>
+    </Pressable>}
+    {info && <>
+      <Picker theme={theme} label="Shared project" value={row.projectId} placeholder="Choose project"
+        items={info.allowlistedProjects.map(p => ({ label: p.name, value: p.projectId }))}
+        choose={projectId => update({ projectId })} disabled={!info.allowlistedProjects.length} />
+      {!info.allowlistedProjects.length && <Text style={warning}>Ask the remote owner to share a project.</Text>}
+      <Picker theme={theme} label="Provider" value={row.provider ?? ""} placeholder="Choose provider"
+        items={[{ label: "Host default", value: "" }, ...options(info.placement?.providers.map(p => p.id) ?? [])]}
+        choose={provider => update({ provider: provider || undefined })} />
+    </>}
+    {!!previous.length && <>
+      <Picker theme={theme} label="Delegated by" value={row.parentId ?? ""} placeholder="Choose role"
+        items={[{ label: "Team lead", value: "" }, ...previous]} choose={parentId => update({ parentId: parentId || undefined })} />
+      <Text style={muted}>Wait for these tasks before starting</Text>
+      {previous.map(item => {
+        const checked = row.requires.includes(item.value);
+        return <Pressable key={item.value} accessibilityRole="checkbox" accessibilityLabel={"Wait for " + item.label}
+          accessibilityState={{ checked }} style={{ ...horizontal, paddingVertical: 5 }}
+          onPress={() => update({ requires: checked ? row.requires.filter(id => id !== item.value) : [...row.requires, item.value] })}>
+          <Icon name={checked ? "SquareCheck" : "Square"} size={16} color={colors.foreground} />
+          <Text style={{ color: colors.foreground, fontSize: 13, flex: 1 }}>{item.label}</Text>
+        </Pressable>;
+      })}
+    </>}
+  </View>;
+}
+
+export function RunEditor(props: PluginSurfaceProps & { peers: Peer[]; initial: Target; close: (id?: string) => void }) {
+  const { host, theme, peers, initial, close } = props;
+  const { colors } = theme;
+  const api = usePaseo();
   const create = useRpc(createRunRpc);
   const [lead, chooseLead] = useState("");
   const [title, rename] = useState("");
-  const [rows, save] = useState<AssignmentDraft[]>([]);
-  const [editing, edit] = useState(true);
-  const [row, update] = useState<AssignmentDraft>({ ...initial, title: "", role: "", projectId: "", requires: [] });
+  const next = useRef(1);
+  const [rows, save] = useState<Role[]>([{ key: "0", ...initial, title: "", role: "", projectId: "", requires: [] }]);
+  const machines = peers.filter(peer => peer.services.some(s => s.type === "mcp"));
+  // Resolve the editor's stable keys only at submission. Deleting a sibling must never redirect a dependency.
+  function taskId(key: string) {
+    return "task-" + rows.findIndex(row => row.key === key);
+  }
+  const assignments = rows.map(({ key, parentId, requires, ...rest }) => ({
+    ...rest, parentId: parentId ? taskId(parentId) : undefined, requires: requires.map(taskId),
+  }));
+  const request = useMutation({ mutationFn: () => create({ title, lead, assignments }),
+    retry: false, onSuccess: ({ id }) => close(id) });
+  const valid = createRunRpc.input.safeParse({ title, lead, assignments }).success && rows.every(row =>
+    machines.some(p => p.peerId === row.peerId && p.services.some(s => s.type === "mcp" && s.name === row.service)));
+  const heading = { color: colors.foreground, fontSize: 16, fontWeight: "600" as const };
+  const detail = { color: colors.foregroundMuted, fontSize: 13, lineHeight: 19 };
+  const line = { flexDirection: "row" as const, alignItems: "center" as const, gap: 9 };
+  function add(role: string) {
+    const last = rows.at(-1)!;
+    const review = role === "Reviewer";
+    save([...rows, { key: String(next.current++), peerId: last.peerId, service: last.service, projectId: last.projectId,
+      role, title: review && last.title ? ("Review " + last.title).slice(0, 120) : "", requires: review ? [last.key] : [] }]);
+  }
   const agents = useQuery({ queryKey: ["agentmesh", host.id, "leads"], retry: false, gcTime: 0,
     queryFn: async () => {
       const choices = [];
@@ -36,69 +175,52 @@ export function RunEditor({ host, peers, initial, close }: PluginSurfaceProps & 
         cursor = pageInfo.nextCursor;
       }
     } });
-  const machines = peers.filter(p => p.services.some(s => s.type === "mcp"));
-  const services = machines.find(p => p.peerId === row.peerId)?.services.filter(s => s.type === "mcp").map(s => s.name) ?? [];
-  const available = services.includes(row.service);
-  const worker = useQuery({ queryKey: ["agentmesh", host.id, "worker", row.peerId, row.service],
-    queryFn: () => inspect({ peerId: row.peerId, service: row.service }), enabled: editing && available, retry: false, gcTime: 0 });
-  const info = available && worker.isSuccess ? worker.data : undefined;
-  const previous = rows.map((task, i) => ({ label: task.title, value: "task-" + i }));
-  const request = useMutation({ mutationFn: () => create({ title, lead, assignments: rows }),
-    retry: false, onSuccess: ({ id }) => close(id) });
-  const valid = createRunRpc.input.safeParse({ title, lead, assignments: rows }).success;
-  return <SettingsCard>
-    <SettingsRow label="New team run" hint="Choose a local agent to lead the run. Review and start each task separately." />
-    <SettingsInput label="Run name" initialValue={title} onChangeText={rename} error={title.length > 120 ? "Use up to 120 characters." : null} />
-    <SettingsSelect label="Lead agent" value={lead} onValueChange={chooseLead}
-      options={[{ label: "Choose agent", value: "" }, ...agents.data ?? []]}
-      error={agents.isError ? "Could not load agents." : agents.data?.length === 0 ? "Open an agent in a local workspace first." : null} />
-    {rows.map((task, i) => <SettingsRow key={i} label={task.title}
-      hint={[task.role, task.peerId, task.projectId, task.provider ?? "Host default"].join(" · ")} />)}
-    {editing ? <>
-      <SettingsSelect label="Machine" value={row.peerId} options={[{ label: "Choose machine", value: "" },
-        ...machines.map(p => ({ label: machineName(p) + " · " + p.peerId, value: p.peerId }))]}
-        error={!machines.length ? "Discover a machine with a shared Paseo service first." : null}
-        onValueChange={peerId => {
-          const mcp = machines.find(p => p.peerId === peerId)?.services.filter(s => s.type === "mcp") ?? [];
-          update({ ...row, peerId, service: mcp.length === 1 ? mcp[0]!.name : "", projectId: "", provider: undefined });
-        }} />
-      {services.length > 1 && <SettingsSelect label="Service" value={row.service}
-        options={[{ label: "Choose service", value: "" }, ...options(services)]}
-        onValueChange={service => update({ ...row, service, projectId: "", provider: undefined })} />}
-      {worker.isError && <SettingsAction label="Check the remote service and access policy" actionLabel="Retry"
-        onPress={() => void worker.refetch()} />}
-      {info && <>
-        <SettingsSelect label="Shared project" value={row.projectId} onValueChange={projectId => update({ ...row, projectId })}
-          error={!info.allowlistedProjects.length ? "Ask the remote owner to share a project." : null}
-          options={[{ label: "Choose project", value: "" }, ...info.allowlistedProjects.map(p => ({ label: p.name, value: p.projectId }))]} />
-        <SettingsSelect label="Provider" value={row.provider ?? ""} onValueChange={provider => update({ ...row, provider: provider || undefined })}
-          options={[{ label: "Host default", value: "" }, ...options(info.placement?.providers.map(p => p.id) ?? [])]} />
-      </>}
-      <SettingsInput label="Role" placeholder="Reviewer" initialValue={row.role} onChangeText={role => update({ ...row, role })} />
-      <SettingsInput label="Task" placeholder="Review the API changes" initialValue={row.title} onChangeText={title => update({ ...row, title })} />
-      {rows.length > 0 && <>
-        <SettingsSelect label="Delegated by" value={row.parentId ?? ""} options={[{ value: "", label: "Team lead" }, ...previous]}
-          onValueChange={parentId => update({ ...row, parentId: parentId || undefined })} />
-        <MultiChoice label="Prerequisites" hint="Can start independently" items={previous}
-          selected={row.requires} onChange={requires => update({ ...row, requires })} />
-      </>}
-      <SettingsAction label="Assignment" actionLabel="Add task"
-        error={row.role.length > 120 || row.title.length > 120 ? "Use up to 120 characters per field." : null}
-        disabled={!info?.allowlistedProjects.some(p => p.projectId === row.projectId) ||
-          !createRunRpc.input.safeParse({ title: "run", lead: "lead", assignments: [row] }).success}
-        onPress={() => { save([...rows, row]); edit(false); }} />
-      {rows.length > 0 && <SettingsAction label="Discard current assignment" actionLabel="Discard" onPress={() => edit(false)} />}
-    </> : <>
-      <SettingsAction label="Expand team" actionLabel="Add another task" disabled={request.isPending || rows.length >= 64}
-        onPress={() => { update({ ...row, title: "", role: "", requires: [], parentId: undefined }); edit(true); }} />
-      <SettingsAction label="Last assignment" actionLabel="Edit" disabled={request.isPending}
-        onPress={() => { update(rows.at(-1)!); save(rows.slice(0, -1)); edit(true); }} />
-      <SettingsAction label="Save plan without starting work" actionLabel="Create run" disabled={!valid || request.isPending}
-        error={request.isError ? "Check the lead, machine access and shared projects before retrying." : null}
-        onPress={() => request.mutate()} />
-    </>}
-    <SettingsAction label="Discard plan" actionLabel="Cancel" disabled={request.isPending} onPress={() => close()} />
-  </SettingsCard>;
+
+  return <View style={{ gap: 18, maxWidth: 1120, width: "100%", alignSelf: "center" }}>
+    <View style={line}>
+      <Text accessibilityRole="header" style={{ ...heading, fontSize: 22, flex: 1 }}>New team run</Text>
+      <Pressable accessibilityRole="button" disabled={request.isPending} onPress={() => close()} style={{ padding: 9 }}>
+        <Text style={{ ...heading, fontSize: 14 }}>Cancel</Text>
+      </Pressable>
+    </View>
+    <View style={{ gap: 14, padding: 16, backgroundColor: colors.surface1, borderRadius: 14 }}>
+      <Field theme={theme} label="Team goal" value={title} change={rename} placeholder="What should the team accomplish?" />
+      <Picker theme={theme} label="Lead agent" value={lead} placeholder="Choose an agent in a local workspace"
+        items={agents.data ?? []} choose={chooseLead} />
+      {agents.isError && <Pressable accessibilityRole="button" onPress={() => void agents.refetch()}>
+        <Text style={detail}>Could not load agents. Retry</Text>
+      </Pressable>}
+      {agents.data?.length === 0 && <Text style={detail}>Open an agent in a local workspace to lead this run.</Text>}
+    </View>
+    <View style={{ ...line, flexWrap: "wrap" }}>
+      <Text style={{ ...heading, flexGrow: 1 }}>Roles · {rows.length}</Text>
+      {["Reviewer", ""].map(role => <Pressable key={role} accessibilityRole="button"
+        disabled={rows.length >= 64 || request.isPending} onPress={() => add(role)}
+        style={{ ...line, backgroundColor: colors.surface2, padding: 10, borderRadius: 9 }}>
+        <Icon name="Plus" size={15} color={colors.foreground} />
+        <Text style={{ color: colors.foreground, fontSize: 13 }}>{role ? "Add reviewer" : "Add role"}</Text>
+      </Pressable>)}
+    </View>
+    {!machines.length && <Text style={detail}>Connect a machine with a Paseo service to assign tasks. You can draft roles now.</Text>}
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", gap: 12 }}>
+      {rows.map((row, index) => <RoleEditor key={row.key} {...props} machines={machines} row={row}
+        previous={rows.slice(0, index).map((item, i) => ({ value: item.key,
+          label: [item.role || "Role " + (i + 1), item.title].filter(Boolean).join(" · ") }))}
+        update={patch => { if (request.isError) request.reset(); save(rows.map(r => r === row ? { ...r, ...patch } : r)); }}
+        linked={rows.some(r => r.parentId === row.key || r.requires.includes(row.key))}
+        remove={rows.length > 1 ? () => save(rows.filter(r => r !== row)) : undefined} />)}
+    </View>
+    <View style={{ ...line, flexWrap: "wrap", paddingBottom: 12 }}>
+      <Text style={{ ...detail, flexBasis: 220, flexGrow: 1 }}>Saving creates a plan. Start each ready task from its details.</Text>
+      <Pressable accessibilityRole="button" disabled={!valid || request.isPending} onPress={() => request.mutate()}
+        style={{ backgroundColor: valid ? colors.accent : colors.surface2, paddingHorizontal: 18, paddingVertical: 12, borderRadius: 9 }}>
+        <Text style={{ ...heading, fontSize: 14, color: valid ? colors.accentForeground : colors.foregroundMuted }}>
+          {request.isPending ? "Saving…" : "Create run"}
+        </Text>
+      </Pressable>
+    </View>
+    {request.isError && <Text style={{ color: colors.statusDanger }}>Check the lead, machine access and shared projects before retrying.</Text>}
+  </View>;
 }
 
 export function StartTask({ run, task }: { run: Run; task: Run["tasks"][number] }) {
