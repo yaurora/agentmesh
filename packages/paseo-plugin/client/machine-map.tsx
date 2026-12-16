@@ -10,7 +10,7 @@ const pageSize = 6;
 export function MachineMap(props: Props) {
   const { peers, host, theme, layout } = props;
   const { colors, fontSize } = theme;
-  const [selected, select] = useState("");
+  const [{ id: selected, open }, select] = useState({ id: "", open: false });
   const [filter, choose] = useState("");
   const [page, move] = useState(0);
   const [width, resize] = useState(0);
@@ -21,12 +21,13 @@ export function MachineMap(props: Props) {
   const last = Math.max(0, Math.ceil(matches.length / pageSize) - 1);
   const current = index >= 0 ? Math.floor(index / pageSize) : Math.min(page, last);
   const shown = matches.slice(current * pageSize, (current + 1) * pageSize);
-  const peer = matches[index] ?? shown[0];
+  const peer = selected === props.caller ? undefined : matches[index] ?? shown[0];
+  const details = open && selected === peer?.peerId;
   const side = !layout.compact && width >= 840;
   const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
   const row = { flexDirection: "row" as const, alignItems: "center" as const, flexWrap: "wrap" as const, gap: 6 };
   function step(next: number) {
-    select("");
+    select({ id: "", open: false });
     move(next);
   }
   return <View onLayout={event => resize(event.nativeEvent.layout.width)} style={{ gap: 12 }}>
@@ -45,8 +46,8 @@ export function MachineMap(props: Props) {
     </View>}
     <View style={{ flexDirection: side ? "row" : "column", alignItems: "stretch", gap: 14 }}>
       <View style={{ ...(side && { flex: 1 }), gap: 8 }}>
-        <Network theme={theme} label={host.label || "This machine"} peers={shown} selected={index >= 0 ? selected : ""} connection={props.connection}
-          inspect={id => { move(current); select(id); if (!id) props.local(); }} />
+        <Network theme={theme} label={host.label || "This machine"} peers={shown} selected={peer?.peerId ?? ""} connection={props.connection}
+          inspect={id => { move(current); select({ id: id || props.caller, open: !!id }); if (!id) props.local(); }} />
         {last > 0 && <View style={{ ...row, justifyContent: "space-between" }}>
           {[-1, 1].map(delta => {
             const next = current + delta;
@@ -60,8 +61,8 @@ export function MachineMap(props: Props) {
         </View>}
       </View>
       {peer && <View style={side ? { width: Math.min(384, width * 0.36) } : {}}>
-        <MachineCard {...props} key={peer.peerId} peer={peer} details={peer.peerId === selected}
-          expand={open => { move(current); select(open ? peer.peerId : ""); }} />
+        <MachineCard {...props} key={JSON.stringify([peer.peerId, details])} peer={peer} details={details}
+          expand={open => { move(current); select({ id: peer.peerId, open }); }} />
       </View>}
     </View>
   </View>;
