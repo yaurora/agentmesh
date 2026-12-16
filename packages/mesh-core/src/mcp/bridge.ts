@@ -1,4 +1,7 @@
 import type { PeerLinks } from "./links.js";
+import type { MeshMachines } from "./machines.js";
+import type { TeamStateReplica } from "../tasks/team-state.js";
+import type { ArtifactStore } from "../tasks/transfer.js";
 import { admitsCaller, type PeerAccess } from "./access.js";
 import { audit } from "../tasks/audit.js";
 import { timingSafeEqual } from "node:crypto";
@@ -22,6 +25,9 @@ export interface PairingPolicy {
 
 export interface InspectionConfig {
   links?: PeerLinks;
+  machines?: MeshMachines;
+  teamState?: TeamStateReplica;
+  artifacts?: ArtifactStore;
   pairing?: PairingPolicy;
   dataDir: string;
   port: number;
@@ -82,9 +88,21 @@ async function handle(req: IncomingMessage, res: ServerResponse, config: Inspect
   if (method === "tools/list") {
     const extra = config.tasks ? taskTools.map(name => ({ name, inputSchema: { type: "object" } })) : [];
     if (config.links) extra.push({ name: "mesh_peer_trust", inputSchema: { type: "object" } });
+    if (config.machines) extra.push({ name: "mesh_machine_intro", inputSchema: { type: "object" } });
+    if (config.teamState) extra.push({ name: "mesh_team_state_sync", inputSchema: { type: "object" } });
+    if (config.artifacts) extra.push({ name: "mesh_fetch_artifact", inputSchema: { type: "object" } });
     const pairing = config.pairing && config.host.createNativePairingOffer ? [{ name: "mesh_request_host_pairing",
       inputSchema: { type: "object", properties: {}, additionalProperties: false } }] : [];
     return reply({ result: { tools: [...tools, ...extra, ...pairing] } });
+  }
+  if (method === "tools/call" && object(params) && params.name === "mesh_machine_intro") {
+    if (config.machines && caller.peerId) {
+      try {
+        const data = await config.machines.receive(caller.peerId, params.arguments);
+        return reply({ result: { structuredContent: data, content: [{ type: "text", text: JSON.stringify(data) }] } });
+      } catch { /* Do not disclose membership data to an unverified caller. */ }
+    }
+    return reply({ error: { code: -32003, message: "Cannot verify mesh machine introduction." } }, 403);
   }
   if (method === "tools/call" && object(params) && params.name === "mesh_peer_trust") {
     if (config.links && caller.peerId) {
@@ -111,6 +129,44 @@ async function handle(req: IncomingMessage, res: ServerResponse, config: Inspect
       audit({ callerPeerId: caller.peerId }, "pairing.granted");
       return reply({ result: { content: [{ type: "text", text: "Native pairing authorized." }], structuredContent: offer } });
     } catch { return deny(); }
+  }
+  if (method === "tools/call" && object(params) && params.name === "mesh_team_state_sync") {
+    if (!caller.peerId || !admitsCaller(config, caller.peerId) || !config.teamState) {
+      return reply({ error: { code: -32003, message: "Team-state synchronization requires an admitted mesh machine." } }, 403);
+    }
+    try {
+      const data = await config.teamState.receiveSync(caller.peerId, params.arguments);
+      return reply({ result: { structuredContent: data, content: [{ type: "text", text: JSON.stringify(data) }] } });
+    } catch (error) {
+      if (error instanceof MeshError && error.code === "FORBIDDEN") {
+        return reply({ error: { code: -32003, message: error.message } }, 403);
+      }
+      return reply({ error: { code: -32000, message: "Team-state sync failed." } }, 503);
+    }
+  }
+  if (method === "tools/call" && object(params) && params.name === "mesh_fetch_artifact") {
+    if (!caller.peerId || !admitsCaller(config, caller.peerId) || !config.artifacts) {
+      return reply({ error: { code: -32003, message: "Artifact access requires an admitted mesh machine." } }, 403);
+    }
+    try {
+      const args = object(params.arguments) ? params.arguments : {};
+      const data = await config.artifacts.readChunk({
+        callerPeerId: caller.peerId,
+        runId: String(args.runId ?? ""),
+        digest: String(args.digest ?? ""),
+        offset: Number(args.offset ?? 0),
+        ...(args.maxBytes !== undefined ? { maxBytes: Number(args.maxBytes) } : {}),
+      });
+      return reply({ result: { structuredContent: data, content: [{ type: "text", text: JSON.stringify(data) }] } });
+    } catch (error) {
+      if (error instanceof MeshError && error.code === "FORBIDDEN") {
+        return reply({ error: { code: -32003, message: error.message } }, 403);
+      }
+      if (error instanceof Error && error.name === "ZodError") {
+        return reply({ error: { code: -32602, message: "Invalid artifact chunk request." } }, 400);
+      }
+      return reply({ error: { code: -32000, message: "Artifact read failed." } }, 503);
+    }
   }
   const known = method === "tools/call" && object(params) && typeof params.name === "string" &&
     ((config.tasks && taskTools.includes(params.name)) || tools.some(tool => tool.name === params.name));

@@ -9,6 +9,7 @@ import { relationship, linkLabel } from "./trust";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import type { Peer } from "../shared/discovery";
 import { MachineCard, machineName, type MachineProps } from "./machines";
+import { MicroLabel, ProgressBar, StatusPill } from "./pulse";
 
 type Props = Omit<MachineProps, "peer"> & { local: () => void; connection: React.ReactNode; focus?: string | undefined;
   runs: Run[]; stale: boolean; openTeam: (run: string, task: string) => void;
@@ -98,7 +99,7 @@ export function MachineMap(props: Props) {
   }
   return <View onLayout={event => resize(event.nativeEvent.layout.width)} style={{ gap: 12 }}>
     <View style={{ ...row, justifyContent: "space-between" }}>
-      {chips(["Map", "List"], mode, view)}
+      {chips(["Map", "Matrix", "List"], mode, view)}
       {chips(["Status", "Services", "Workload", "Recovery"], layer, overlay)}
     </View>
     {!props.peers.length && peers.length > 0 && <Text style={detail}>No other machines are online. Showing machines you connected before.</Text>}
@@ -127,9 +128,42 @@ export function MachineMap(props: Props) {
     <View style={{ flexDirection: side ? "row" : "column", alignItems: "stretch", gap: 14 }}>
       <View style={{ ...(side && { flex: 1 }), gap: 8 }}>
         {mode === "Map" ? <Network theme={theme} label={host.label || "This machine"} peers={shown} selected={peer?.peerId ?? ""}
-          connection={props.connection} inspect={inspect} links={links} caption={caption} /> : <>
+          connection={props.connection} inspect={inspect} links={links} caption={caption} />
+          : mode === "Matrix" ? <View style={{
+            backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border,
+            borderRadius: 14, padding: 14, gap: 10,
+          }}>
+            <MicroLabel theme={theme} tone="accent">Fleet Capability Matrix · App-Introduced Machines</MicroLabel>
+            {shown.map(item => {
+              const work = workload(item.peerId);
+              const activeCount = work.filter(a => taskMatches(a.task, "Working")).length;
+              const hw = [item.labels.os, item.labels.arch, item.labels.gpu].filter(Boolean).join(" · ") || "Hardware unreported";
+              const st = linkLabel(relationship(item, links));
+              return <Pressable key={item.peerId} accessibilityRole="button"
+                accessibilityLabel={"Inspect machine · " + machineName(item)}
+                onPress={() => inspect(item.peerId)}
+                style={{
+                  backgroundColor: peer?.peerId === item.peerId ? colors.surface2 : colors.surface0,
+                  borderWidth: 1, borderColor: peer?.peerId === item.peerId ? colors.accent : colors.border,
+                  borderRadius: 11, padding: 12, gap: 6,
+                }}>
+                <View style={{ ...row, justifyContent: "space-between" }}>
+                  <Text style={{ color: colors.foreground, fontSize: fontSize?.base ?? 14, fontWeight: "700" }}>{machineName(item)}</Text>
+                  <StatusPill theme={theme} label={st} dot tone={st === "Connected" ? "success" : st === "Offline" ? "danger" : "accent"} />
+                </View>
+                <Text style={{ ...detail, fontFamily: "monospace" }}>{hw}</Text>
+                <View style={{ ...row, justifyContent: "space-between" }}>
+                  <Text style={detail}>{item.services.map(s => `${s.type}://${s.name}`).join(" · ") || "No advertised services"}</Text>
+                  <Text style={{ ...detail, fontFamily: "monospace" }}>{activeCount} active</Text>
+                </View>
+                <ProgressBar theme={theme} percent={Math.min(100, activeCount * 25)} tone={activeCount ? "success" : "accent"} />
+              </Pressable>;
+            })}
+            {!shown.length && <Text style={detail}>No machines match these filters.</Text>}
+            {props.connection}
+          </View> : <>
           {shown.map(item => <Pressable key={item.peerId} accessibilityRole="button" accessibilityLabel={"Inspect machine · " + machineName(item)}
-            onPress={() => inspect(item.peerId)} style={{ ...row, borderRadius: 12, backgroundColor: colors.surface1, minHeight: 56, padding: 12 }}>
+            onPress={() => inspect(item.peerId)} style={{ ...row, borderRadius: 12, backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border, minHeight: 56, padding: 12 }}>
             <Text style={{ ...detail, color: colors.foreground, flexGrow: 1 }}>{machineName(item)}</Text>
             <Text style={detail}>{caption(item)}</Text>
           </Pressable>)}

@@ -4,7 +4,7 @@ import { meshSettings } from "../shared/settings";
 import { messageLimit } from "../shared/events";
 import { offer } from "../shared/pairing";
 import { launchRequest, workerReport } from "../shared/routing";
-import { MeshError, type TaskHost, type HostWorkspace, type Worktree, type GitStatus } from "@agentmesh/core";
+import { MeshError, selectLaunchMode, type TaskHost, type HostWorkspace, type Worktree, type GitStatus } from "@agentmesh/core";
 import { createPaseoClient, type PaseoApi, type PaseoClient } from "@getpaseo/client";
 import { execCommand } from "@getpaseo/plugin/server";
 
@@ -142,20 +142,36 @@ export class PaseoRuntimeAdapter implements TaskHost {
     const { workspaceId, origin, ...options } = request;
     const links = this.links;
     const api = await this.#api();
-    const { defaultProvider, defaultModel, toolPolicy, enableGatewayWrap } = this.policy;
+    const { defaultProvider, defaultModel, toolPolicy } = this.policy;
+    // ADR-0010: re-check provider readiness directly on the executing machine; never substitute or fall back locally.
+    if (typeof api.providers?.listAvailable === "function") {
+      const avail = await api.providers.listAvailable().catch(() => undefined);
+      if (avail && !avail.providers.some(p => p.provider === defaultProvider && p.available)) {
+        throw new MeshError("SPAWN_REJECTED", `Provider ${defaultProvider} is signed out or unavailable on this machine.`);
+      }
+    }
     const model = defaultModel ?? (await api.providers.listModels(defaultProvider)).models?.find(row => row.isDefault && row.isSelectable !== false)?.id;
     if (!model) throw new MeshError("SPAWN_REJECTED", "Configure an inbound model.");
     const full = this.unattendedEligible && await links?.allowsUnattended(origin, origin.project)
         .catch(() => { throw new MeshError("SPAWN_REJECTED", "Verify the trusted peer and unattended project grant."); });
-    if (full && !(await api.providers.listModes(defaultProvider).catch(() => undefined))?.modes?.some(mode => mode.id === "full-access"))
+    const modes = (await api.providers?.listModes?.(defaultProvider).catch(() => undefined))?.modes?.map(m => m.id) ?? [];
+    if (full && !modes.includes("full-access"))
       throw new MeshError("SPAWN_REJECTED", "Codex Full Access is unavailable on this worker.");
     if (!links || links !== this.links || (full && !links.canLaunch(origin, origin.project, full))) throw new MeshError("SPAWN_REJECTED", "Worker settings changed.");
+    const resolvedMode = full
+      ? { modeId: "full-access", source: "member" as const }
+      : modes.length ? selectLaunchMode({ allowUnattended: false }, modes) : undefined;
+    const modeConfig = full
+      ? { modeId: "full-access" }
+      : resolvedMode && resolvedMode.source === "reviewed-auto"
+        ? { modeId: resolvedMode.modeId, toolPolicy }
+        : { toolPolicy };
     const agent = await api.workspaces.ref(workspaceId).agents.create({
-      ...options, config: { provider: defaultProvider + "/" + model, ...(full ? { modeId: "full-access" } : { toolPolicy }) },
+      ...options, config: { provider: defaultProvider + "/" + model, ...modeConfig },
     });
     const provider = agent.current?.()?.provider;
-    // Optional routing metadata must not cause a second launch after successful creation.
-    const launch = launchRequest.safeParse({ provider: defaultProvider, model, gateway: enableGatewayWrap });
+    // ADR-0010: sessions always run on machine-native providers (gateway: false).
+    const launch = launchRequest.safeParse({ provider: defaultProvider, model, gateway: false });
     return { agentId: agent.id, workspaceId, ...(provider ? { provider } : {}),
       ...(launch.success && { launchRequest: launch.data }) };
   }

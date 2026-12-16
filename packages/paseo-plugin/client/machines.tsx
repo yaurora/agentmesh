@@ -8,21 +8,30 @@ import { PairHostButton } from "./pairing";
 import { options } from "./choices";
 import { TrustControls, TrustHistory, relationship, linkLabel, type Relationships } from "./trust";
 import { Diagnostics } from "./settings";
+import { removeMachineRpc } from "../shared/machines";
+
+import { AccentCard, MicroLabel, PulseButton, StatusPill } from "./pulse";
 
 export function machineName(peer: Peer) {
   return peer.labels.hostname || peer.labels.name || peer.labels.host || peer.peerId;
 }
 
 export function ConnectGuide({ theme }: PluginSurfaceProps) {
-  const normal = { color: theme.colors.foreground, fontSize: 14 };
-  return <View style={{ padding: 16, gap: 12, backgroundColor: theme.colors.surface1, borderRadius: 12 }}>
-    <Text style={{ ...normal, fontWeight: "600" }}>Add a machine</Text>
-    <Text style={normal}>1. Install Paseo and Agent Mesh on the other machine.</Text>
-    <Text style={normal}>2. Join both machines to the same mesh. Your mesh administrator provides the enrollment.</Text>
-    <Text style={normal}>3. The machine appears in Machines. Select it and choose Connect. Its owner accepts on their side.</Text>
-    <Text style={{ ...normal, color: theme.colors.foregroundMuted }}>If a machine doesn't appear, check this one:</Text>
+  const normal = { color: theme.colors.foreground, fontSize: theme.fontSize?.base ?? 14 };
+  const muted = { color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 };
+  return <AccentCard theme={theme} tone="accent">
+    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+      <MicroLabel theme={theme} tone="accent">Add another machine · ADR-0009 Auto-Sync</MicroLabel>
+      <StatusPill theme={theme} label="Zero trust prompts" tone="accent" />
+    </View>
+    <Text style={{ ...normal, fontWeight: "700" }}>Add a machine</Text>
+    <Text style={muted}>Adding a host to your Paseo app is the only trust decision. Machines outside your app stay invisible.</Text>
+    <Text style={normal}>1. Add your second host (Mac Studio, Linux box, or laptop) to this Paseo app.</Text>
+    <Text style={normal}>2. Install and enable Agent Mesh on that host with agentmesh-node running.</Text>
+    <Text style={normal}>3. Both hosts introduce automatically in one sync cycle (never copying daemon passwords or relay keys). If the registry is unavailable, open the one-time introduction notification on the other host.</Text>
+    <Text style={muted}>If a machine does not appear, check local host health:</Text>
     <Diagnostics />
-  </View>;
+  </AccentCard>;
 }
 
 export type MachineProps = PluginSurfaceProps & {
@@ -41,6 +50,8 @@ export function MachineCard(props: MachineProps & Relationships & { initialServi
   const trusted = link?.state === "trusted" && advertised.includes(link.service);
   const name = machineName(peer);
   const inspect = useRpc(workerRpc);
+  const removeMachine = useRpc(removeMachineRpc);
+  const [removedNotice, setRemovedNotice] = useState(false);
   const info = useQuery({
     queryKey: ["agentmesh", host.id, "machine", props.caller, peer.peerId, service, link?.requestId], enabled: trusted,
     queryFn: () => inspect({ peerId: peer.peerId, service: service! }), retry: false, gcTime: 0, refetchInterval: 10_000,
@@ -96,6 +107,9 @@ export function MachineCard(props: MachineProps & Relationships & { initialServi
       </Pressable>}
       <PairHostButton key={JSON.stringify([service, trusted])} host={host} theme={props.theme} peerId={peer.peerId}
         service={service ?? ""} trusted={trusted} canRequest={worker?.supportsNativePairing === true} />
+      <PulseButton theme={props.theme} compact danger disabled={removedNotice}
+        label={removedNotice ? "Removed from mesh" : "Remove from mesh"}
+        onPress={() => { void removeMachine({ local: props.caller, peerId: peer.peerId }).then(() => { setRemovedNotice(true); return props.refreshLinks(); }).catch(() => {}); }} />
     </>}
   </View>;
 }

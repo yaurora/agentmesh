@@ -1,4 +1,5 @@
 export { PeerLinks, trustLevel, type TrustLevel, type LinkChange } from "./mcp/links.js";
+export { MeshMachines, type MeshMachineRecord, type RemovedMachineRecord, type IntroNotification, type IntroMethod } from "./mcp/machines.js";
 export type { PeerAccess } from "./mcp/access.js";
 export { AgentMeshClient } from "./client/discovery.js";
 export type { DiscoveryFilter, DiscoverySnapshot, MeshPeer, ServiceType } from "./client/discovery.js";
@@ -18,7 +19,15 @@ export * from "./delivery/quality.js";
 export * from "./delivery/release.js";
 export * from "./delivery/outcomes.js";
 export * from "./delivery/placement.js";
+export * from "./delivery/manifest.js";
+export * from "./delivery/teams.js";
 export * from "./delivery/admission.js";
 export * from "./delivery/coordination.js";
 export * from "./delivery/scope.js";
 export { bindA2ATask } from "./tasks/a2a-membership.js";
+export { TeamStateReplica, teamStateChangeSchema, type TeamStateChange, type TeamStateKind, type FieldConflict, type ScopeView } from "./tasks/team-state.js";
+export {
+  ArtifactStore, assembleArtifactChunks, createGitBundle, receiveGitBundle,
+  artifactChunkRequestSchema, artifactChunkSchema, DEFAULT_MAX_TRANSFER_BYTES, DEFAULT_ARTIFACT_CHUNK_BYTES,
+  type ArtifactMetadata, type ArtifactChunk, type GitBundlePayload,
+} from "./tasks/transfer.js";

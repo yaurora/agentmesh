@@ -144,7 +144,7 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
         </>}
       </SettingsCard>
     </SettingsSection>
-    <SettingsSection title="Delegated tasks">
+    <SettingsSection title="Machine-native providers & launch policy">
       <SettingsCard>
         <SettingsSelect label="Agent provider" value={provider} options={withSaved(providers.data ?? [], [provider])}
           error={providers.isError ? "Could not load available providers." : null}
@@ -153,6 +153,8 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
           options={[{ label: "Provider default", value: "" }, ...withSaved(models.data ?? [], [values.defaultModel ?? ""])]}
           error={models.isError ? "Could not load models for this provider." : null}
           onValueChange={model => change({ defaultModel: model || null })} />
+        <SettingsRow label="Launch mode precedence"
+          hint="Reviewed automatic modes (Codex Auto-review, Claude Auto) run first, then provider default. Full Access requires explicit team-member consent." />
         <SettingsSelect label="Other tool requests" value={policy.unmatched} options={[
           { value: "ask", label: "Ask for approval" }, { value: "deny", label: "Deny" }]}
           onValueChange={unmatched => change({ toolPolicy: { ...policy, unmatched } })} />
@@ -162,13 +164,25 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
             const [server, tool] = name.split(":");
             return tool ? { kind: "mcp", server: server!, tool } : { kind: "tool", name };
           }) } })} />
+        {values.enableGatewayWrap && <SettingsRow label="Legacy LLM gateway wrap retired"
+          hint="Saved gateway wrap settings are ignored under ADR-0010. Sessions launch directly on this machine's signed-in providers." />}
+      </SettingsCard>
+    </SettingsSection>
+    <SettingsSection title="Repositories, worktrees & file exchange">
+      <SettingsCard>
+        <SettingsSwitch label="Allow cloning missing repositories"
+          hint="Clone assigned team repositories on demand using this machine's own Git credentials."
+          value={values.allowCloneMissingRepos}
+          onValueChange={allowCloneMissingRepos => change({ allowCloneMissingRepos })} />
+        <SettingsSwitch label="Push task commits to shared remote"
+          hint="Off by default: code returns as verified Git bundles over the mesh."
+          value={values.pushToSharedRemote}
+          onValueChange={pushToSharedRemote => change({ pushToSharedRemote })} />
       </SettingsCard>
     </SettingsSection>
     <SettingsCard>
-      <SettingsAction label="Gateway and integrations" actionLabel={integrations ? "Hide" : "Show"} onPress={() => showIntegrations(!integrations)} />
+      <SettingsAction label="Integrations" actionLabel={integrations ? "Hide" : "Show"} onPress={() => showIntegrations(!integrations)} />
       {integrations && <>
-        <SettingsSwitch label="Route agents through Mesh Gateway" hint="Requires a compatible provider and node executable."
-          value={values.enableGatewayWrap} onValueChange={enableGatewayWrap => change({ enableGatewayWrap })} />
         <SettingsSwitch label="Give interactive agents direct Mesh tools" hint="Adds the node’s MCP server to agent sessions."
           value={values.exposeRawMeshMcp} onValueChange={exposeRawMeshMcp => change({ exposeRawMeshMcp })} />
       </>}

@@ -13,6 +13,7 @@ test("mesh host settings default to no projects and accept only non-secret local
     nodeTransport: "auto", nodePort: 8080, nodeDataDir: null,
     bridgePort: 6780, paseoPort: null, allowedProjectIds: [], recovery: [],
     enableGatewayWrap: false, exposeRawMeshMcp: false,
+    allowCloneMissingRepos: false, pushToSharedRemote: false,
     pairing: { mode: "off", approvedPeerIds: [], trustedRoles: [], tailscaleUrl: null, relay: false },
     nodePath: null, paseoPath: null, nodeConfigPath: null,
     mcpServiceName: "paseo", a2aServiceName: "paseo-a2a", defaultProvider: "codex", defaultModel: null,

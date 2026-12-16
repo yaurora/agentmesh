@@ -1,0 +1,211 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { act, createElement as h } from "react";
+import { create } from "react-test-renderer";
+import * as query from "@tanstack/react-query";
+import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
+import { entry, serverHost } from "./host.mjs";
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+query.notifyManager.setScheduler(queueMicrotask);
+
+test("server persists teams in TeamStateReplica, imports paseo-agent-team JSON, and publishes normalized capability manifest", async t => {
+  const node = await startNode(t, "tcp", "mbp");
+  const settings = {
+    nodeTransport: "tcp",
+    nodePort: node.server.address().port,
+    allowCloneMissingRepos: true,
+    allowedProjectIds: ["p1"],
+  };
+  const paseo = {
+    projects: {
+      async list() {
+        return { projects: [{ projectId: "p1", projectDisplayName: "Checkout", projectRootPath: "/Users/me/private/checkout" }] };
+      },
+    },
+    providers: {
+      async listAvailable() { return { providers: [{ provider: "codex", available: true }, { provider: "claude", available: true }] }; },
+      async listModels(p) { return { models: [{ id: p + "-v1", isDefault: true, isSelectable: true }] }; },
+      async listModes() { return { modes: [{ id: "auto-review" }, { id: "default" }] }; },
+    },
+  };
+  const host = await serverHost(t, node.dataDir, {
+    settings,
+    paseo,
+    async execCommand(cmd, args) {
+      if (cmd === "git" && args[0] === "config") return { stdout: "git@github.com:Acme/Checkout-API.git\n" };
+      return { stdout: "" };
+    },
+  });
+  await t.waitFor(async () => assert.equal((await host.rpc("mesh.status")).ready, true));
+
+  // Manifest exposes normalized repository IDs and NEVER leaks local paths
+  const manifest = await host.rpc("mesh.manifest");
+  assert.deepEqual(manifest.repositories, ["github.com/acme/checkout-api"]);
+  assert.equal(manifest.allowClone, true);
+  assert.equal(manifest.providers.length, 2);
+  assert.doesNotMatch(JSON.stringify(manifest), /\/Users\/me\/private/);
+
+  // Save a persistent team
+  const saved = await host.rpc("mesh.teams.save", {
+    slug: "core-eng",
+    name: "Core Engineering",
+    leadMemberId: "lead",
+    repositories: ["github.com/acme/checkout-api"],
+    members: [
+      { id: "lead", name: "Lead Architect", instructions: "Coordinate.", providerChoices: [{ provider: "claude" }], placement: { kind: "auto" }, maxConcurrent: 2 },
+      { id: "be", name: "Backend Engineer", instructions: "Ship API.", reportsTo: "lead", providerChoices: [{ provider: "codex" }], placement: { kind: "auto" }, maxConcurrent: 3 },
+    ],
+  });
+  assert.equal(saved.name, "Core Engineering");
+
+  // One-time import from paseo-agent-team JSON
+  const imported = await host.rpc("mesh.teams.import", {
+    raw: {
+      name: "Mobile QA",
+      orchestrator: "qa-lead",
+      roles: [
+        { id: "qa-lead", name: "QA Lead", provider: "claude", instructions: "Verify builds." },
+        { id: "ios", name: "iOS Tester", provider: "codex", folders: ["ios/Tests"] },
+      ],
+    },
+  });
+  assert.equal(imported.team.leadMemberId, "qa-lead");
+  assert.deepEqual(imported.importedFolders["iOS Tester"], ["ios/Tests"]);
+
+  const listed = await host.rpc("mesh.teams.list");
+  assert.equal(listed.teams.length, 2);
+  assert.deepEqual(listed.teams.map(item => item.slug).sort(), ["core-eng", "mobile-qa"]);
+});
+
+test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 4-tab Inspector, and Fleet Matrix", async t => {
+  const client = new query.QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const resolved = [];
+  let Screen, push;
+  const noop = () => () => {};
+  const dispose = entry("index.client.tsx", {
+    "@tanstack/react-query": query,
+    "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
+    "@getpaseo/plugin/client/ui": {
+      SidebarRow: "SidebarRow", ScrollView: "ScrollView", Icon: "Icon", ProviderIcon: "ProviderIcon",
+      SettingsSelect: "SettingsSelect", TextInput: "TextInput",
+      Modal: Object.assign(({ open, children }) => (open ? children : null), { Content: "ModalContent" }),
+      useToast: () => ({ show: () => {}, error: () => {} }),
+    },
+    "@getpaseo/plugin/client": {
+      useSubscription(contract, _, onEvent) {
+        push = payload => onEvent(contract.event.parse(payload));
+        return { status: "live" };
+      },
+      useRpc: contract => async input => {
+        if (contract.name === "mesh.peers") {
+          return {
+            ready: true, localPeerId: "mbp",
+            peers: [{ peerId: "studio", labels: { host: "Mac Studio", os: "darwin", arch: "arm64" }, services: [{ type: "mcp", name: "paseo" }] }],
+          };
+        }
+        if (contract.name === "mesh.status") return { ready: true, localPeerId: "mbp" };
+        if (contract.name === "mesh.links") return { links: [], projects: [], projectsUnavailable: false, unattended: false };
+        if (contract.name === "mesh.teams.list") {
+          return {
+            teams: [{
+              id: "t1", slug: "core-eng", name: "Core Engineering", leadMemberId: "lead",
+              process: ["plan", "build", "verify"], defaultTools: ["git"], defaultSkills: [],
+              repositories: ["github.com/acme/checkout-api"],
+              members: [{ id: "lead", name: "Lead Architect", instructions: "", providerChoices: [], launchModePolicy: {}, requiredTools: [], requiredSkills: [], placement: { kind: "auto" }, maxConcurrent: 2 }],
+              revision: "rev-1",
+            }],
+            conflicts: resolved.length ? [] : [{
+              entityId: "team:core:be",
+              field: "effort",
+              competing: [
+                { changeId: "c1", authorPeerId: "mbp", value: "high" },
+                { changeId: "c2", authorPeerId: "studio", value: "medium" },
+              ],
+            }],
+            memoryCount: 14,
+          };
+        }
+        if (contract.name === "mesh.teams.resolve-conflict") {
+          resolved.push(input);
+          return { ok: true };
+        }
+        if (contract.name === "mesh.paired") return { peerIds: [] };
+        if (contract.name === "mesh.introduce-machine") return { local: "mbp", peerId: "studio", name: "Mac Studio", service: "paseo", introducedAt: 1, introducedBy: "registry" };
+        return contract.output.parse({});
+      },
+      useAgent: () => null,
+      useSettings: () => ({ status: "loading" }),
+    },
+  })({
+    addScreen(item) { Screen = item.Component; return noop(); },
+    addSidebarHeaderItem: noop, addSettingsScreen: noop, addWorkspacePanel: noop,
+    addComposerPillItem: noop, addComposerItem: noop, onNotificationOpen: noop,
+  });
+
+  let root;
+  t.after(async () => { await act(async () => root?.unmount()); client.clear(); dispose(); });
+  const theme = {
+    colors: {
+      surface0: "#06090F", surface1: "#0C111B", surface2: "#131B2A", border: "#334155",
+      foreground: "#F1F5F9", foregroundMuted: "#7C8DA6", accent: "#22D3EE", accentForeground: "#032029",
+      statusSuccess: "#10B981", statusWarning: "#F59E0B", statusDanger: "#FB7185",
+    },
+    fontSize: { sm: 12, base: 14, lg: 16, xl: 20 },
+  };
+  await act(async () => {
+    root = create(h(query.QueryClientProvider, { client }, h(Screen, {
+      host: { id: "mbp", label: "MacBook Pro" }, layout: { platform: "web", compact: false }, theme, params: {},
+    })));
+  });
+
+  const text = () => root.root.findAllByType("Text").map(n => n.children.join("")).join(" ");
+  const press = async label => {
+    await act(async () => {
+      const btn = root.root.findAllByType("Pressable").find(b =>
+        b.props.accessibilityLabel === label || b.findAllByType("Text").some(x => x.children.join("") === label));
+      assert.ok(btn, `Expected button: ${label}`);
+      await btn.props.onPress();
+    });
+  };
+
+  // Switch to Machines -> Fleet Capability Matrix
+  await press("Machines");
+  await press("Matrix");
+  assert.match(text(), /Fleet Capability Matrix/i);
+  assert.match(text(), /Mac Studio/);
+  assert.match(text(), /darwin · arm64/);
+
+  // Switch to Teams -> Persistent Teams bar + ADR-0007 conflict resolution + 4-tab Inspector
+  await press("Teams");
+  await act(async () => push({
+    tasks: [],
+    runs: [{
+      id: "r1", owner: "mbp", lead: "lead", workspaceId: "ws", title: "Checkout", revision: 1, total: 1, completed: 0,
+      members: [{ id: "be", role: "Backend Engineer", peerId: "studio", provider: "codex" }],
+      tasks: [{
+        id: "t1", memberId: "be", title: "Guard retries", projectId: "checkout", state: "working",
+        requires: [], waiting: [], attempts: [], confirmedProvider: "codex", protocol: "mcp", meshTaskId: "m1",
+      }],
+    }],
+  }));
+
+  await t.waitFor(async () => {
+    await act(async () => { await new Promise(r => setImmediate(r)); });
+    assert.match(text(), /Core Engineering/);
+    assert.match(text(), /Team-state edit conflict/);
+  });
+
+  await press("Keep high (mbp)");
+  assert.equal(resolved.length, 1);
+  assert.equal(resolved[0].value, "high");
+  assert.deepEqual(resolved[0].parents, ["c1", "c2"]);
+
+  // Open task inspector and switch across Pulse Mesh 4-tab focus bar
+  await press("Inspect Guard retries · t1");
+  assert.match(text(), /Provider & Execution/);
+  await press("Inspector · Recovery");
+  assert.match(text(), /No verified checkpoint/);
+  await press("Inspector · All");
+  assert.match(text(), /Confirmed · codex/);
+});

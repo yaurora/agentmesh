@@ -1,5 +1,5 @@
 import {
-  useAgent, useRpc, useSettings, useSubscription, useWorkspace,
+  useAgent, useRpc, useSubscription, useWorkspace,
   type PluginComposerPillItemProps, type PluginComposerPillPopoverProps,
   type PluginSurfaceProps, type PluginWorkspacePanelProps,
 } from "@getpaseo/plugin/client";
@@ -10,7 +10,6 @@ import { Pressable, Text, View } from "react-native";
 import { Teams } from "./teams";
 import { Conversation, type Decision } from "./conversation";
 import { actionRpc, events, type Work, type Run, type Task } from "../shared/events";
-import { meshSettings } from "../shared/settings";
 import { respondPermissionRpc } from "../shared/tasks";
 
 type ScopedTask = Task & { scope: string };
@@ -176,11 +175,8 @@ function TaskPopover(props: PluginComposerPillPopoverProps) {
 
 export function TaskPill(props: PluginComposerPillItemProps) {
   const { tasks } = useTasks(props.host.id);
-  const wrap = useAgent(props.agentId, agent => agent.metadata["agentmesh.wrap"] === true);
-  const settings = useSettings(meshSettings);
-  const wrapped = wrap || (settings.status === "ready" && "enableGatewayWrap" in settings.values && settings.values.enableGatewayWrap);
   const count = tasks.filter(task => task.agentId === props.agentId && active(task)).length;
-  if (!count && !wrapped) return null;
-  const label = [count ? `${count} remote task${count === 1 ? "" : "s"}` : "", wrapped ? "Gateway wrap" : ""].filter(Boolean).join(" · ");
+  if (!count) return null;
+  const label = `${count} remote task${count === 1 ? "" : "s"}`;
   return <ComposerPill icon="Network" label={label} onPress={() => props.openPopover(TaskPopover)} />;
 }

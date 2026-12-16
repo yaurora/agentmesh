@@ -21,8 +21,11 @@ export const meshSettings = defineSettings({
     nodePort: port.default(8080),
     nodeDataDir: path,
     pairing: pairingSettings,
+    /** Legacy ADR-0010 retired field: accepted for migration, ignored with a one-time notice. */
     enableGatewayWrap: z.boolean().default(false),
     exposeRawMeshMcp: z.boolean().default(false),
+    allowCloneMissingRepos: z.boolean().default(false),
+    pushToSharedRemote: z.boolean().default(false),
     nodeConfigPath: path,
     nodePath: path,
     paseoPath: path,
