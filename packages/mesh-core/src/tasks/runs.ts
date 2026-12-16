@@ -47,7 +47,11 @@ export const teamPlan = z.strictObject({
   title: label, members: z.array(member).min(1).max(64), tasks: z.array(job).max(128),
 });
 export type TeamPlan = z.output<typeof teamPlan>;
+const integration = z.strictObject({
+  digest: z.string().regex(/^[a-f0-9]{64}$/), head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+});
 export const runSchema = teamPlan.extend({
+  integrated: z.array(integration).max(128).optional(),
   leadHistory: z.array(z.strictObject({
     previous: teamId, next: teamId, changedAt: z.iso.datetime(),
   })).optional(),
@@ -153,6 +157,28 @@ export class RunBook {
     });
   }
 
+  reviseProposal(owner: string, id: string, revision: number, lead: string, workspaceId: string | null, plan: TeamPlan) {
+    return this.commit(() => {
+      const current = this.runs.find(r => r.owner === owner && r.id === id);
+      if (!current?.schedule?.proposal || current.approval !== "pending" || current.revision !== revision ||
+          current.lead !== lead || current.workspaceId !== workspaceId || current.title !== plan.title ||
+          !plan.schedule?.proposal || current.tasks.length !== plan.tasks.length ||
+          current.tasks.some(t => !plan.tasks.some(next => next.id === t.id && next.projectId === t.projectId &&
+            next.baseCommit === t.baseCommit && next.requiredOS === t.requiredOS)))
+        throw new MeshError("FORBIDDEN", "Review the current pending proposal.");
+      return runSchema.parse({ ...current, ...teamPlan.parse(plan), revision: revision + 1 });
+    });
+  }
+
+  recordIntegration(owner: string, id: string, revision: number, digest: string, head: string) {
+    return this.commit(() => {
+      const run = this.runs.find(r => r.id === id && r.owner === owner && r.revision === revision);
+      if (!run || run.approval !== "approved" || run.cancelRequested || run.integrated?.some(i => i.digest === digest))
+        throw new MeshError("FORBIDDEN", "Review the current plan and inputs.");
+      return runSchema.parse({ ...run, integrated: [...(run.integrated ?? []), { digest, head }] });
+    });
+  }
+
   approved(owner: string, id: string, revision: number, operator: string) {
     const run = this.runs.find(r => r.owner === owner && r.id === id);
     return !!run?.schedule && run.revision === revision && run.approval === "approved" &&
@@ -199,7 +225,7 @@ export class RunBook {
       if (!run || run.cancelRequested || run.revision !== revision || run.lead !== previous || assignedByLead(run, next))
         throw new MeshError("FORBIDDEN", "Lead changed. Review the current team.");
       const transition = { previous, next, changedAt: new Date().toISOString() };
-      const updated = runSchema.parse({ ...run, lead: next, leadHistory: [...(run.leadHistory ?? []), transition] });
+      const updated = runSchema.parse({ ...run, revision: revision + 1, lead: next, leadHistory: [...(run.leadHistory ?? []), transition] });
       if (updated.approval === "approved") {
         updated.approval = "paused";
         delete updated.approvalDigest;

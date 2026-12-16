@@ -309,9 +309,9 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { writeFile } from "node:fs/promises";
 
-for (const mode of ["unmanaged", "coordinated", "rejected"])
+for (const mode of ["unmanaged", "coordinated", "rejected", "unmanaged-rejected"])
 test(mode + " verified checkpoint recovery preserves a single attempt and settles known refusals", async t => {
-  const coordinated = mode !== "unmanaged";
+  const coordinated = !mode.startsWith("unmanaged");
   const {a,b} = await taskPair(t,true,coordinated);
   const cwd = join(b.node.dataDir, "repo"), restored = join(b.node.dataDir, "fresh");
   const git = (...args: string[]) => promisify(execFile)("git",args,{cwd:b.node.dataDir});
@@ -338,11 +338,12 @@ test(mode + " verified checkpoint recovery preserves a single attempt and settle
   a.config.recovery[0]!.repositoryId = "example";
   const plan = await a.tasks.prepareRecovery(meshTaskId,destination);
   await assert.rejects(a.tasks.recover(plan.confirmation,false));
-  if (mode === "rejected") {
+  if (mode.endsWith("rejected")) {
     b.host.spawnAgent = async () => { throw new MeshError("SPAWN_REJECTED", "Provider refused"); };
     await assert.rejects(a.tasks.recover(plan.confirmation,true));
-    assert.deepEqual(a.tasks.coordination().map(row => row.state), ["released", "stopped"]);
-    assert.ok(b.store.admission.reservations(run.id).every(r => r.settled));
+    if (coordinated) assert.deepEqual(a.tasks.coordination().map(row => row.state), ["released", "stopped"]);
+    const slots = b.store.admission.reservations(run.id);
+    assert.ok(slots.length && slots.every(r => r.settled));
     assert.equal(a.tasks.teams()[0]?.tasks[0]?.state, "failed");
     return;
   }
@@ -404,6 +405,46 @@ test("a portable copy never authorizes a direct restore or replay while the sour
   }
   assert.equal(c.host.created.length, 0);
   assert.equal(c.host.spawns.length, 0);
+});
+
+test("unrelated recoveries compete for a single worker slot until terminal status", async t => {
+  const { a, b, c, meshTaskId, prepare, target } = await portableTeam(t);
+  for (const [worker, directory] of [[b, b.host.worktreePaths[0]!], [c, target]] as const) {
+    const second = join(worker.node.dataDir, "second");
+    await promisify(execFile)("git", ["-C", directory, "worktree", "add", "-q", "--detach", second, "HEAD"]);
+    worker.host.worktreePaths.push(second);
+  }
+  const other = await a.tasks.plan("lead", { title: "Other", members: [{ id: "dev", role: "Dev", peerId: "b" }],
+    tasks: [{ id: "fix", title: "Other fix", projectId: "alpha", memberId: "dev", requires: [] }] }, null);
+  const second = await a.tasks.spawn("lead", { ...spawn, assignment: { runId: other.id, taskId: "fix", revision: 1 } });
+  b.host.dead = true;
+  for (const [agent, id] of [["agent-1", meshTaskId], ["agent-2", second.meshTaskId]] as const) {
+    await b.tasks.settle(agent, "failed", "Closed");
+    await t.waitFor(() => assert.equal(a.store.get(id)?.state, "failed"));
+    await a.tasks.checkpoint(id);
+  }
+  const plans = [await prepare(), await a.tasks.prepareRecovery(second.meshTaskId,
+    { peerId: "c", projectId: "alpha", provider: "replacement" })];
+  const results = await Promise.allSettled(plans.map(plan => a.tasks.recover(plan.confirmation, true)));
+  assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
+  assert.equal(c.host.created.length, 1);
+  assert.equal(c.host.spawns.length, 1);
+  assert.equal(c.store.admission.freeSlots("c", 1), 0);
+  await c.tasks.settle("agent-1", "completed", "Done");
+  assert.equal(c.store.admission.freeSlots("c", 1), 1);
+});
+
+test("recovery checks the exact commit before retiring the old worker", async t => {
+  const { a, b, c, meshTaskId, prepare } = await portableTeam(t);
+  b.host.dead = true;
+  await b.tasks.settle("agent-1", "failed", "Closed");
+  await t.waitFor(() => assert.equal(a.store.get(meshTaskId)?.state, "failed"));
+  await a.tasks.checkpoint(meshTaskId);
+  c.host.worktreePaths = [];
+  await assert.rejects(a.tasks.recover((await prepare()).confirmation, true));
+  assert.ok(!a.node.scoped.includes("mesh_retire"));
+  assert.equal(a.tasks.teams()[0]?.tasks[0]?.meshTaskId, meshTaskId);
+  assert.equal(c.host.created.length, 0);
 });
 
 test("losing a newer publication leaves the last acknowledged copy usable for retirement", async t => {
@@ -511,8 +552,9 @@ test("lead replacement pauses approved dispatch and cannot reopen a canceled pla
   await a.tasks.replaceLead(review.confirmation);
   assert.equal(a.tasks.teams()[0]?.approval, "paused");
   await assert.rejects(a.tasks.release(run.id, 2));
-  await a.tasks.cancelPlan(run.id, 2);
-  await assert.rejects(a.tasks.reviewLead(run.id, 3, "newer"));
+  await assert.rejects(a.tasks.reviewPlan(run.id, 2, "approve"));
+  await a.tasks.cancelPlan(run.id, 3);
+  await assert.rejects(a.tasks.reviewLead(run.id, 4, "newer"));
 });
 
 test("lead replacement preserves active workers, pending decisions, reviewed context and current role scope", async t => {
@@ -552,7 +594,7 @@ test("lead replacement preserves active workers, pending decisions, reviewed con
   const reopened = new TaskCoordinator({ ...a.config, store: await MeshTaskStore.open(a.node.dataDir) });
   const after = reopened.teams()[0]!;
   assert.equal(after.id, run!.id);
-  assert.equal(after.revision, run!.revision);
+  assert.equal(after.revision, run!.revision + 1);
   assert.equal(after.owner, run!.owner);
   assert.equal(after.lead, "successor");
   assert.equal(after.leadHistory?.[0]?.previous, "lead");
@@ -748,5 +790,21 @@ test("losing the initial scheduled spawn acknowledgement keeps a single claim th
   await reopened.reconcile();
   assert.equal(reopened.teams()[0]?.tasks[0]?.state, "working");
   assert.equal(reopened.teams()[0]?.tasks[0]?.attempts.length, 1);
+  assert.equal(b.host.spawns.length, 1);
+});
+
+test("a proposal rechecks placement against the injected host runtime", async t => {
+  const { a, b } = await taskPair(t);
+  const baseCommit = "a".repeat(40);
+  a.node.catalog.mcp.push({ peer_id: "b", srv_name: "memory" });
+  const info = await b.host.getNodeCapabilities();
+  b.host.getNodeCapabilities = async () => ({ ...info, placement: { bases: { alpha: baseCommit }, providers: [{ id: "model" }] } });
+  a.node.targets.set("/mesh/b/mcp/memory", b.target);
+  const plan = await a.tasks.plan("lead", { title: "Build", schedule: { proposal: true, source: "Goal",
+    digest: "a".repeat(64), requirements: [{ id: "r", text: "Build", criteria: ["passes"] }], maxParallel: 1 },
+    members: [{ id: "dev", role: "Engineer", peerId: "b", service: "memory", provider: "model" }],
+    tasks: [{ id: "build", title: "Build", projectId: "alpha", memberId: "dev", baseCommit, criteria: ["passes"], requires: [] }] }, null);
+  await a.tasks.reviewPlan(plan.id, 1, "approve");
+  assert.equal((await a.tasks.release(plan.id, 2))[0]?.status, "fulfilled");
   assert.equal(b.host.spawns.length, 1);
 });

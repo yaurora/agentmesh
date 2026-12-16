@@ -71,8 +71,14 @@ function Attempt({ run, task, meshTaskId, theme: { colors, fontSize } }: Props &
       <Text style={detail}>Requires a verified checkpoint, stop confirmation and recovery mappings on both hosts.</Text>
       {!saved && !task.stale && button("Request checkpoint", { ...scope, action: "capture" })}
       {reply?.status === "eligible" && <View style={{ gap: 6 }}>
-        <Text style={detail}>{reply.destinations.length ? "Eligible machine · project · provider" :
-          "No verified destination. Check project access, capacity and handoff grants."}</Text>
+        {reply.issues.includes("denied") && <Text style={{ color: colors.statusWarning }}>
+          Access denied on some machines. Check mesh credentials and inspection policy.
+        </Text>}
+        {reply.issues.includes("unavailable") && <Text style={{ color: colors.statusWarning }}>
+          Could not reach or verify some machines. Check their connections and refresh.
+        </Text>}
+        {reply.destinations.length > 0 ? <Text style={detail}>Eligible machine · project · provider</Text> :
+          !reply.issues.length && <Text style={detail}>No verified destination. Check the Git base, project access, capacity and handoff grants.</Text>}
         {reply.destinations.map(destination => button(
           "Select " + [destination.peerId, destination.projectId, destination.provider].join(" · "),
           { ...scope, action: "prepare", destination }))}

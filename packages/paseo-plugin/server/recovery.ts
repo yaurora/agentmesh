@@ -5,6 +5,11 @@ import type { registerBridge } from "./bridge";
 import { recoveryRpc } from "../shared/recovery";
 import { remoteInfo } from "../shared/discovery";
 
+function issue(error: unknown) {
+  return error instanceof MeshError && (error.code === "UNAUTHORIZED" || error.code === "FORBIDDEN")
+    ? "denied" as const : "unavailable" as const;
+}
+
 async function eligibleDestinations(runtime: ReturnType<typeof registerBridge>, owner: string,
     row: import("@agentmesh/core").MeshTaskRecord, requiredOS?: string) {
   const client = runtime.client;
@@ -14,16 +19,16 @@ async function eligibleDestinations(runtime: ReturnType<typeof registerBridge>, 
   const snapshot = client.snapshot({ type: "mcp", ...(requiredOS && { labels: { os: requiredOS } }) });
   if (!snapshot.ready || snapshot.localPeerId !== owner || runtime.client !== client) throw new Error();
   const grants = runtime.values?.recovery ?? [];
-  const matches = await Promise.all(snapshot.peers.map(async ({ peerId, services }) => {
+  const issues = new Set<ReturnType<typeof issue>>();
+  const matches = await Promise.all(snapshot.peers.flatMap(({ peerId, services }) => {
     const service = row.calleeServiceName;
     if (peerId === owner || !services.some(s => s.name === service)) return [];
     const local = grants.filter(rule => rule.peerId === peerId && rule.repositoryId === copy.repositoryId &&
       (copy.availability === "portable" ? rule.mode === "portable" : peerId === row.calleePeerId && rule.projectId === row.projectId));
-    if (!local.length) return [];
-    try {
-      const remote = remoteInfo.parse(await client.callMcp(peerId, service, "mesh_node_info", {}));
-      if (remote.peerId !== peerId || remote.runtime !== "paseo") return [];
-      return local.flatMap(({ projectId, repositoryId }) => {
+    return local.map(async ({ projectId, repositoryId }) => {
+      try {
+        const remote = remoteInfo.parse(await client.callMcp(peerId, service, "mesh_node_info", { projectId, baseCommit: copy.base }));
+        if (remote.peerId !== peerId || remote.runtime !== "paseo" || remote.placement?.bases?.[projectId] !== copy.base) return [];
         const remoteGrants = remote.handoffs?.filter(g => g.projectId === projectId);
         if (grants.filter(g => g.peerId === peerId && g.projectId === projectId).length !== 1 ||
             !remote.allowlistedProjects.some(p => p.projectId === projectId) ||
@@ -31,14 +36,14 @@ async function eligibleDestinations(runtime: ReturnType<typeof registerBridge>, 
             (copy.availability === "portable" && remoteGrants[0].mode !== "portable")) return [];
         return remote.placement?.providers.filter(p => p.freeSlots && p.freeSlots > 0)
           .map(p => ({ peerId, projectId, provider: p.id })) ?? [];
-      });
-    } catch {
-      // Unreachable or denied peers contribute no identities or project details.
-      return [];
-    }
+      } catch (error) {
+        issues.add(issue(error));
+        return [];
+      }
+    });
   }));
   if (runtime.client !== client || runtime.tasks?.store.get(row.meshTaskId)?.checkpoint?.digest !== copy.digest) throw new Error();
-  return matches.flat();
+  return { destinations: matches.flat(), issues: [...issues].sort() };
 }
 
 export function registerRecovery(server: PluginServerContext, runtime: ReturnType<typeof registerBridge>) {
@@ -77,10 +82,10 @@ export function registerRecovery(server: PluginServerContext, runtime: ReturnTyp
       const copy = task.checkpoint;
       if (!copy) return { status: "blocked" as const, reason: "Review the current checkpoint and recovery grants." };
       const destinations = () => eligibleDestinations(runtime, run.owner, row, task.requiredOS);
-      if (input.action === "destinations") return { status: "eligible" as const, destinations: await destinations() };
+      if (input.action === "destinations") return { status: "eligible" as const, ...await destinations() };
       const { destination } = input;
       const binding = JSON.stringify([runId, revision, taskId, meshTaskId, copy.digest, run.lead, destination]);
-      const eligible = async () => (await destinations()).some(d =>
+      const eligible = async () => (await destinations()).destinations.some(d =>
         d.peerId === destination.peerId && d.projectId === destination.projectId && d.provider === destination.provider);
       const unavailable = { status: "blocked" as const, reason: "Refresh recovery destinations and verify access, provider and capacity." };
       if (input.action === "prepare") {
@@ -107,6 +112,10 @@ export function registerRecovery(server: PluginServerContext, runtime: ReturnTyp
       if (error instanceof MeshError && (error.message === "Waiting for stop confirmation." ||
           error.message === "Waiting for stop confirmation and a verified checkpoint."))
         return { status: "blocked" as const, reason: error.message };
+      if (input.action === "destinations")
+        return { status: "blocked" as const, reason: issue(error) === "denied"
+          ? "Access denied. Check mesh credentials and discovery policy."
+          : "Could not reach the mesh. Check the connection and refresh." };
       if (input.action === "inspect")
         return { status: "blocked" as const, reason: "Check permission and the integrity of the saved copy." };
       if (input.action === "capture" && error instanceof MeshError &&

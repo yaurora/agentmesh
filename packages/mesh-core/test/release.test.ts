@@ -269,3 +269,44 @@ test("a lost push receipt holds the affected branch across restart until the bro
   assert.equal(reopened.pendingEffect(run.id, "qa"), undefined);
   assert.equal(host.effects.length, 1);
 });
+
+test("reviewed parallel commits yield one exact consumer base and result until an input changes", async t => {
+  const { dir, host, tasks: changes, client: ui, base, git } = await repository(t);
+  const { client } = await startNode(t, "tcp", "lead");
+  await client.refresh();
+  const open = async () => new TaskCoordinator({ client, host, store: await MeshTaskStore.open(dir),
+    allowedProjectIds: ["app"], serviceName: "paseo" });
+  const tasks = await open();
+  const members = ["api", "client", "qa"].map(id => ({ id, peerId: id, provider: "model", role: id }));
+  const run = await tasks.plan("owner", { title: "Protect checkout", members,
+    schedule: { source: "Issue", digest: "e".repeat(64), maxParallel: 2,
+      requirements: members.map(m => ({ id: m.id, text: m.id, criteria: [m.id] })) },
+    tasks: members.map(m => ({ id: m.id, title: m.id, memberId: m.id, projectId: "app", baseCommit: base,
+      writes: [m.id === "client" ? "ui" : m.id], requires: m.id === "qa" ? ["api", "client"] : [], criteria: [m.id] })) }, null);
+  await tasks.reviewPlan(run.id, 1, "approve");
+  const now = new Date().toISOString();
+  async function complete(id: string, head: string) {
+    await tasks.store.put({ direction: "outbound", protocol: "mcp", projectId: "app", meshTaskId: id,
+      callerPeerId: "lead", callerAgentId: "owner", calleePeerId: id, calleeServiceName: "paseo", remoteAgentId: "agent",
+      assignment: { runId: run.id, taskId: id, revision: 2 }, git: { headSha: head, dirty: false }, state: "completed",
+      lastSeq: 1, createdAt: now, updatedAt: now });
+    await tasks.acceptOutput(run.id, id, id, head);
+  }
+  await complete("api", changes[0]!.head);
+  await complete("client", ui);
+  const review = tasks.teams()[0]!;
+  assert.equal(review.tasks[2]?.state, "blocked");
+  const selected = review.combinations[0]!;
+  await assert.rejects(tasks.combine(run.id, 2, "0".repeat(64)));
+  const head = await tasks.combine(run.id, 2, selected.digest);
+  assert.equal(await git("show", head + ":api"), "v2");
+  assert.equal(await git("show", head + ":ui"), "v2");
+  assert.equal(tasks.teams()[0]?.tasks[2]?.dispatchBase, head);
+  await complete("qa", head);
+  const reloaded = await open();
+  assert.equal(reloaded.teams()[0]?.combinations[0]?.head, head);
+  await reloaded.store.put({ ...reloaded.store.get("api")!, git: { headSha: base, dirty: false } });
+  assert.equal(reloaded.teams()[0]?.combinations.length, 0);
+  assert.equal(reloaded.acceptedOutput(run.id, "qa"), undefined);
+  assert.equal(reloaded.acceptedOutput(run.id, "client"), ui);
+});

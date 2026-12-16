@@ -4,6 +4,11 @@ import { z } from "zod";
 export const inspectionCell = "inspection";
 const runId = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
+export const combineRpc = defineRpc({
+  name: "mesh.combine",
+  input: z.strictObject({ runId, revision: z.int().positive(), digest }),
+  output: z.object({ head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/) }),
+});
 export const acceptOutputRpc = defineRpc({
   name: "mesh.accept-output",
   input: z.strictObject({ runId, revision: z.int().positive(), taskId: z.string(), meshTaskId: z.string(),

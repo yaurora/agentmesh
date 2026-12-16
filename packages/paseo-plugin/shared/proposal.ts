@@ -12,7 +12,7 @@ export type ProposedRole = z.output<typeof role>;
 export const objective = z.strictObject({ title: text, projectId: id, baseCommit: commitId });
 export const proposeRunRpc = defineRpc({
   name: "mesh.propose-run",
-  input: objective.extend({ lead: id, runId: z.uuid().optional(), save: z.boolean().optional(),
+  input: objective.extend({ lead: id, runId: z.uuid().optional(), revision: z.int().positive().optional(), save: z.boolean().optional(),
     roles: z.array(role).min(1).max(32).optional() }),
   output: z.object({ runId: z.uuid(), blockers: z.array(z.string()),
     roles: z.array(role.extend({ reason: z.string() })) }),

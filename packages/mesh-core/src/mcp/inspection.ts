@@ -9,7 +9,9 @@ export const tools = [
   name, description, inputSchema: {
     type: "object", additionalProperties: false,
     properties: name === "mesh_list_workspaces" ? { projectId: { type: "string" } } :
-      name === "mesh_node_info" ? { includeBases: { type: "boolean" } } : {},
+      name === "mesh_node_info" ? {
+        includeBases: { type: "boolean" }, projectId: { type: "string" }, baseCommit: { type: "string" },
+      } : {},
     required: name === "mesh_list_workspaces" ? ["projectId"] : [],
   },
 }));
@@ -25,7 +27,12 @@ export async function inspect(config: InspectionConfig, params: Record<string, u
   const args = params.arguments === undefined ? {} : params.arguments;
   const workspace = params.name === "mesh_list_workspaces";
   const denied = () => ({ status: 403, error: { code: -32003, message: "Use an allowed project ID. Paths are forbidden." } });
-  if (!object(args) || Object.keys(args).some(key =>
+  if (!object(args)) return denied();
+  const probe = caller && params.name === "mesh_node_info" && Object.keys(args).length === 2 &&
+    typeof args.projectId === "string" && allowedProjectIds.includes(args.projectId) &&
+    typeof args.baseCommit === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(args.baseCommit)
+    ? { projectId: args.projectId, baseCommit: args.baseCommit } : undefined;
+  if (!probe && Object.keys(args).some(key =>
       !(workspace && key === "projectId") &&
       !(caller && params.name === "mesh_node_info" && key === "includeBases" && typeof args.includeBases === "boolean"))) return denied();
   const projectId = args.projectId;
@@ -48,7 +55,11 @@ export async function inspect(config: InspectionConfig, params: Record<string, u
   if (placement && access) for (const provider of placement.providers) {
     provider.freeSlots = Math.min(provider.freeSlots ?? access.freeSlots, access.freeSlots);
   }
-  if (placement?.bases) {
+  if (probe) {
+    if (!projects.some(project => project.projectId === probe.projectId)) return denied();
+    if (placement) placement.bases = await host.hasCommit?.(probe.projectId, probe.baseCommit)
+      ? { [probe.projectId]: probe.baseCommit } : {};
+  } else if (placement?.bases) {
     placement.bases = Object.fromEntries(Object.entries(placement.bases)
       .filter(([projectId]) => projects.some(p => p.projectId === projectId)));
   }

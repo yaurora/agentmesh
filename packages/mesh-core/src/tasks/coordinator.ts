@@ -1,4 +1,5 @@
-import { evaluateOutputs } from "./outputs.js";
+import { integrateChanges } from "../delivery/release.js";
+import { evaluateOutputs, integrationChoices } from "./outputs.js";
 import { plainText } from "./brief.js";
 import type { ProtectedRun } from "./replica.js";
 import { recommendWorkers } from "../delivery/placement.js";
@@ -223,6 +224,31 @@ export class TaskCoordinator {
     return this.teams().find(r => r.id === runId)?.tasks.find(t => t.id === taskId)?.pendingEffect;
   }
 
+  combine(runId: string, revision: number, digest: string) {
+    return this.#exclusive("run:" + runId, async () => {
+      const current = () => {
+        const run = this.teams().find(r => r.id === runId && r.revision === revision);
+        const choice = run?.combinations.find(item => item.digest === digest);
+        if (!run || !choice || choice.head || !this.config.allowedProjectIds.includes(choice.projectId)) denied();
+        return choice.inputs.map(input => {
+          const task = run.tasks.find(t => t.id === input.taskId)!;
+          return { taskId: task.id, projectId: choice.projectId, base: task.baseCommit, head: input.head,
+            requires: task.requires.filter(key => choice.inputs.some(i => i.taskId === key)), paths: task.writes,
+            current: true, verified: true, exportAllowed: true };
+        });
+      };
+      const candidate = await integrateChanges({
+        listProjects: () => this.config.host.listProjects(),
+        approvedChanges: async () => current(),
+      }, runId);
+      const head = candidate.repositories[0]?.head;
+      if (!head || candidate.repositories.length !== 1) denied();
+      current();
+      await this.store.runs.recordIntegration(this.#local(), runId, revision, digest, head);
+      return head;
+    });
+  }
+
   acceptedOutput(runId: string, taskId: string) {
     return this.teams().find(r => r.id === runId)?.tasks.find(t => t.id === taskId)?.acceptedHead;
   }
@@ -310,11 +336,16 @@ export class TaskCoordinator {
     if (task.work) await this.#report(task, "unused");
   }
 
-  async plan(lead: string, plan: TeamPlan, workspace: string | null, runId?: string) {
+  async plan(lead: string, plan: TeamPlan, workspace: string | null, runId?: string, revision?: number) {
     const policy = this.config.coordination;
     if (policy) for (const task of plan.tasks) {
       const member = plan.members.find(m => m.id === task.memberId);
       if (!task.baseCommit || !policy.projects.some(p => p.peerId === member?.peerId && p.projectId === task.projectId)) denied();
+    }
+    if (revision !== undefined) {
+      if (!runId) denied();
+      return this.#exclusive("run:" + runId, () =>
+        this.store.runs.reviseProposal(this.#local(), runId, revision, lead, workspace, plan));
     }
     return this.store.runs.create(this.#local(), lead, workspace, plan, runId);
   }
@@ -337,6 +368,7 @@ export class TaskCoordinator {
       const attempts = records.filter(row => row.assignment?.runId === run.id && assignedByLead(run, row.callerAgentId));
       const latest = (id: string) => attempts.findLast(row => row.assignment!.taskId === id);
       const outputs = evaluateOutputs(run, latest, this.store.releases, this.config.allowedProjectIds);
+      const combinations = integrationChoices(run, outputs);
       const tasks = run.tasks.map(task => {
         const row = latest(task.id);
         const similarGoal = !row && policy?.authority === status.localPeerId && this.store.registry.similarGoal(
@@ -348,7 +380,8 @@ export class TaskCoordinator {
           const head = outputs.get(key)?.acceptedHead;
           return head && run.tasks.some(t => t.id === key && t.projectId === task.projectId) ? [head] : [];
         }));
-        const dispatchBase = run.schedule ? heads.size > 1 ? undefined : [...heads][0] ?? task.baseCommit : undefined;
+        const combined = combinations.find(item => item.consumers.includes(task.id));
+        const dispatchBase = run.schedule ? heads.size > 1 ? combined?.head : [...heads][0] ?? task.baseCommit : undefined;
         const dispatchBlocker = !run.schedule || row ? undefined : waiting.length ? "Waiting for accepted prerequisite checks"
           : !dispatchBase ? "Waiting for one verified combined revision" : undefined;
         return {
@@ -366,7 +399,7 @@ export class TaskCoordinator {
         };
       });
       const leaves = tasks.filter(t => !tasks.some(c => c.parentId === t.id));
-      return { ...run, ...(this.config.host.protection && { authorityManaged: true }),
+      return { ...run, combinations, ...(this.config.host.protection && { authorityManaged: true }),
         tasks, completed: leaves.filter(t => t.state === "completed").length, total: leaves.length };
     });
   }
@@ -476,7 +509,7 @@ export class TaskCoordinator {
       member: { service?: string | undefined }) {
     const result = await recommendWorkers(this.config.client, {
       projectId: task.projectId, baseCommit: task.dispatchBase, serviceName: member.service,
-      ...(task.requiredOS && { labels: { os: task.requiredOS } }), runtime: "paseo", minFreeSlots: 1,
+      ...(task.requiredOS && { labels: { os: task.requiredOS } }), runtime: this.config.host.runtimeName, minFreeSlots: 1,
     });
     const policy = this.config.coordination;
     if (policy) result.workers = result.workers.filter(w =>

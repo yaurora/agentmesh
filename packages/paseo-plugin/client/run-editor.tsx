@@ -3,7 +3,7 @@ import { Pressable, Text, View } from "react-native";
 import { usePaseo, useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { Icon, ProviderIcon, SettingsAction, SettingsCard, SettingsInput, TextInput } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { type Peer, workerRpc } from "../shared/discovery";
+import { type Peer, peersRpc, workerRpc } from "../shared/discovery";
 import { type AssignmentDraft, createRunRpc, writePaths, resources, dispatchRpc, type Run } from "../shared/events";
 import { proposeRunRpc, type ProposedRole } from "../shared/proposal";
 import { options, type Option } from "./choices";
@@ -267,16 +267,30 @@ export function StartTask({ run, task }: { run: Run; task: Run["tasks"][number] 
   </SettingsCard>;
 }
 
-function GoalPlan({ host, theme, machines, lead, title, close }: PluginSurfaceProps & {
-  machines: Peer[]; lead: string; title: string; close: (id?: string) => void;
+export function PendingProposal(props: PluginSurfaceProps & { run: Run; close: () => void }) {
+  const { run, host } = props;
+  const peers = useRpc(peersRpc);
+  const discovery = useQuery({ queryKey: ["agentmesh", host.id, "edit", run.id, run.revision],
+    queryFn: () => peers({ type: "mcp" }), retry: false, gcTime: 0 });
+  return <GoalPlan {...props} machines={discovery.isSuccess && discovery.data.ready ? discovery.data.peers : []}
+    lead={run.lead} title={run.title} pending={run} />;
+}
+
+function GoalPlan({ host, theme, machines, lead, title, close, pending }: PluginSurfaceProps & {
+  machines: Peer[]; lead: string; title: string; close: (id?: string) => void; pending?: Run;
 }) {
   const { colors } = theme;
   const inspect = useRpc(workerRpc);
   const propose = useRpc(proposeRunRpc);
-  const [project, select] = useState("");
-  const [roles, update] = useState<ProposedRole[]>([]);
+  const first = pending?.tasks[0];
+  const [project, select] = useState(first ? first.projectId + ":" + first.baseCommit : "");
+  const [roles, update] = useState<ProposedRole[]>(() => pending?.tasks.map(task => {
+    const member = pending.members.find(m => m.id === task.memberId);
+    return { id: task.id, title: task.title, role: member?.role ?? "", check: task.criteria?.[0] ?? "",
+      peerId: member?.peerId, provider: member?.provider, os: task.requiredOS, writes: task.writes ?? [], requires: task.requires };
+  }) ?? []);
   const [preview, show] = useState<Awaited<ReturnType<typeof propose>>>();
-  const [original, remember] = useState<ProposedRole[]>([]);
+  const [original, remember] = useState<ProposedRole[]>(roles);
   const candidates = machines.filter(p => p.services.some(s => s.type === "mcp" && s.name === "paseo"));
   const inventory = useQuery({ queryKey: ["agentmesh", host.id, "proposal", candidates.map(p => p.peerId)],
     retry: false, gcTime: 0, refetchInterval: 15_000, queryFn: async () => {
@@ -291,12 +305,12 @@ function GoalPlan({ host, theme, machines, lead, title, close }: PluginSurfacePr
   }
   const [projectId, baseCommit] = project.split(":");
   const input = { lead, title, projectId: projectId!, baseCommit: baseCommit!,
-    ...(preview && { runId: preview.runId, roles }) };
+    ...(pending ? { runId: pending.id, revision: pending.revision, roles } : preview && { runId: preview.runId, roles }) };
   const request = useMutation({ retry: false, mutationFn: (save: boolean) => propose({ ...input, save }),
     onSuccess: (data, save) => {
       if (save) return close(data.runId);
       const assignments = data.roles.map(({ reason, ...role }) => role);
-      if (!preview) remember(assignments);
+      if (!preview && !pending) remember(assignments);
       show(data);
       update(assignments);
     } });
@@ -304,10 +318,10 @@ function GoalPlan({ host, theme, machines, lead, title, close }: PluginSurfacePr
   const muted = { color: colors.foregroundMuted, fontSize: 13 };
   const dirty = preview && JSON.stringify(roles) !== JSON.stringify(preview.roles.map(({ reason, ...role }) => role));
   const save = !!preview && !dirty && !preview.blockers.length;
-  const action = !preview ? "Preview team" : save ? "Save for approval" : "Review changes";
+  const action = !preview && !pending ? "Preview team" : save ? "Save for approval" : "Review changes";
   const valid = !request.isPending && projects.has(project) && proposeRunRpc.input.safeParse(input).success;
   return <View style={{ gap: 12 }}>
-    <Picker theme={theme} label="Project and base" value={project}
+    <Picker theme={theme} label="Project and base" value={project} disabled={!!pending}
       items={Array.from(projects, ([value,label]) => ({ value, label }))} placeholder="Choose a shared revision"
       choose={value => { select(value); show(undefined); update([]); }} />
     {!projects.size && !inventory.isPending && <Text style={muted}>No verified shared revisions. Check project access and machine connectivity.</Text>}

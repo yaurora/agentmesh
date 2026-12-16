@@ -51,7 +51,7 @@ test("recovery requires reviewing the destination and reconciling effects again 
       useRpc: contract => async input => {
         assert.equal(contract.name, "mesh.recovery");
         calls.push(contract.input.parse(input));
-        if (input.action === "destinations") return contract.output.parse({ status: "eligible", destinations:
+        if (input.action === "destinations") return contract.output.parse({ status: "eligible", issues: ["denied", "unavailable"], destinations:
           ["pi", "codex"].map(provider => ({ peerId: "builder", projectId: "alpha", provider })) });
         if (input.action === "confirm") return { status: "started", meshTaskId: "second" };
         const checkpoint = { base: "a".repeat(40), tree: "b".repeat(40), digest: "c".repeat(64), availability: "portable" };
@@ -87,6 +87,8 @@ test("recovery requires reviewing the destination and reconciling effects again 
       base: "a".repeat(40), tree: "b".repeat(40), digest: "c".repeat(64), availability: "portable",
       acknowledgedAt: "2026-12-15T12:00:00Z" } }] }] }));
     await choose("Review recovery");
+    assert.match(JSON.stringify(root.toJSON()), /Access denied/);
+    assert.match(JSON.stringify(root.toJSON()), /Could not reach/);
     await choose("Select builder · alpha · pi");
     assert.match(JSON.stringify(root.toJSON()), /Test timeout/);
     assert.match(JSON.stringify(root.toJSON()), /Push 52/);
@@ -227,8 +229,29 @@ async function recoverWorker(t, mode) {
     assert.equal((await recover({ action: "prepare", destination })).status, "blocked");
     destination.peerId = "builder";
   }
+  if (portable) {
+    // A different project HEAD must still be able to verify the exact older commit.
+    await git("-C", fresh, "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "next", "--allow-empty");
+    const probe = baseCommit => lead.client.callMcp("replacement", "paseo", "mesh_node_info", { projectId: "alpha", baseCommit });
+    await lead.client.refresh();
+    assert.equal((await probe(base)).placement.bases.alpha, base);
+    assert.equal((await probe("a".repeat(40))).placement.bases.alpha, undefined);
+    await assert.rejects(probe("HEAD"), { code: "FORBIDDEN" });
+    await assert.rejects(lead.client.callMcp("replacement", "paseo", "mesh_node_info",
+      { projectId: "hidden", baseCommit: base }), { code: "FORBIDDEN" });
+    for (const [status, issue] of [[403, "denied"], [401, "denied"], [503, "unavailable"]]) {
+      lead.faults.set("/mesh/replacement/mcp/paseo", { status, body: { message: "private detail" } });
+      const partial = await recover({ action: "destinations" });
+      assert.deepEqual(partial.issues, [issue]);
+      assert.deepEqual(partial.destinations, [{ ...destination, peerId: "builder" }]);
+      assert.doesNotMatch(JSON.stringify(partial), /replacement|private detail/);
+    }
+    lead.faults.clear();
+    await git("-C", fresh, "checkout", "-q", "--detach", base);
+  }
   const choices = await recover({ action: "destinations" });
   assert.equal(choices.status, "eligible", choices.reason);
+  assert.deepEqual(choices.issues, []);
   assert.deepEqual(choices.destinations, portable ? [{ ...destination, peerId: "builder" }, destination] : [destination]);
   const review = await recover({ action: "prepare", destination });
   assert.equal(review.status, "prepared", review.reason);

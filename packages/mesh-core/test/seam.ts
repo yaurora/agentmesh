@@ -52,6 +52,14 @@ export class MemoryHost implements HostRuntimeAdapter {
     return { workspaceId: "worktree-" + this.created.length, name: "test", cwd: this.worktreePaths[this.created.length - 1] ?? "/test", projectId };
   }
 
+  async hasCommit(projectId: string, baseCommit: string) {
+    const facts: Awaited<ReturnType<HostRuntimeAdapter["getNodeCapabilities"]>> = await this.getNodeCapabilities();
+    if (facts.placement?.bases?.[projectId] === baseCommit) return true;
+    const cwd = this.worktreePaths[0];
+    if (!cwd) return false;
+    const result = await promisify(execFile)("git", ["-C", cwd, "rev-parse", "--verify", baseCommit + "^{commit}"]).catch(() => undefined);
+    return result?.stdout.trim() === baseCommit;
+  }
   async verifyBase(_workspace: unknown, base: string) { return base === "a".repeat(40); }
   async acceptsProvider(provider: string) { return this.providers[0] === provider; }
   async spawnAgent({ workspaceId, prompt }: { workspaceId: string; prompt?: string }) {
