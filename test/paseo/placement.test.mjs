@@ -19,7 +19,9 @@ test("recommendations inspect the remote host's permitted runtime without dispat
       projects: { async list() { return { projects: [{ projectId: "repo", projectRootPath: "/private", projectDisplayName: "Hidden name" }] }; } },
     },
   });
-  const host = await serverHost(t, lead.dataDir, { settings: options(lead) });
+  const host = await serverHost(t, lead.dataDir, { settings: options(lead), paseo: {
+    agents: { ref: id => ({ refresh: async () => ({ agent: { id, workspaceId: "workspace" } }) }) },
+  } });
   for (const server of [host, provider]) await t.waitFor(async () => assert.ok((await server.rpc("mesh.status")).ready));
   lead.targets.set("/mesh/builder/mcp/paseo", { token: await readFile(provider.tokenFile, "utf8"), port: provider.bridgePort });
   const name = "mesh_recommend_workers";
@@ -31,6 +33,20 @@ test("recommendations inspect the remote host's permitted runtime without dispat
   assert.deepEqual(result.structuredContent.workers.map(w => [w.peerId, w.provider]), [["builder", "pi"]]);
   assert.doesNotMatch(result.text, /private|Hidden name/);
   assert.deepEqual((await host.execute(tool, { projectId: "repo", provider: "codex" })).structuredContent.workers, []);
+  const target = { peerId: "builder", service: "paseo" };
+  const info = await host.rpc("mesh.worker", target);
+  assert.deepEqual(info.allowlistedProjects, [{ projectId: "repo", name: "Hidden name" }]);
+  await assert.rejects(host.rpc("mesh.worker", { ...target, service: "unknown" }));
+  const assignment = { ...target, title: "Review", role: "Reviewer", projectId: "repo", provider: "pi", requires: [] };
+  const create = row => host.rpc("mesh.create-run", { title: "Delivery", lead: "local-agent", assignments: [row] });
+  await assert.rejects(create({ ...assignment, projectId: "private" }));
+  await assert.rejects(create({ ...assignment, provider: "codex" }));
+  const { id } = await create(assignment);
+  const status = (await host.open()).tools.find(t => t.name === "mesh_run_status");
+  const run = (await host.execute(status, { runId: id })).structuredContent;
+  assert.equal(run.tasks[0].state, "ready");
+  assert.equal(run.tasks[0].attempts.length, 0);
+  await assert.rejects(host.rpc("mesh.start-assignment", { runId: id, taskId: "task-0", revision: 2, prompt: "Review" }));
   lead.faults.set("/readyz", { status: 503 });
   assert.equal((await host.execute(tool, { projectId: "repo" })).isError, true);
 });

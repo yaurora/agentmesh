@@ -13,7 +13,7 @@ export function Quality(props: Props) {
   return <View style={{ gap: 8 }}>
     <Pressable accessibilityRole="button" accessibilityLabel="Evidence" accessibilityState={{ expanded: open }}
       onPress={() => toggle(!open)} style={{ padding: 10, borderRadius: 8, backgroundColor: colors.surface2 }}>
-      <Text style={{ color: colors.accent }}>Evidence · {open ? "Hide checks" : "Inspect checks"}</Text>
+      <Text style={{ color: colors.foreground }}>Evidence · {open ? "Hide checks" : "Inspect checks"}</Text>
     </Pressable>
     {open && !props.stale && <Evidence {...props} key={props.host.id + ":" + props.run.id + ":" + props.run.revision} />}
   </View>;

@@ -47,30 +47,43 @@ test("Doctor recognizes upstream node development builds without accepting them 
 });
 
 import { act, createElement as h } from "react";
+import * as query from "@tanstack/react-query";
 import { create } from "react-test-renderer";
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 test("compact and wide settings keep drafts on conflicts, reset invalid values, and copy saved config", async t => {
   const host = await serverHost(t);
   const actions = [];
+  query.notifyManager.setScheduler(queueMicrotask);
+  const client = new query.QueryClient();
+  const api = {
+    projects: { list: async () => ({ projects: [{ projectId: "repo", projectDisplayName: "Checkout" }] }) },
+    providers: {
+      listAvailable: async () => ({ providers: [{ provider: "codex", available: true }, { provider: "pi", available: true }] }),
+      listModels: async provider => ({ models: [{ id: provider + "-model" }] }),
+    },
+  };
   const ui = Object.fromEntries(["SettingsCard", "SettingsSection", "SettingsInput", "SettingsSelect",
     "SettingsAction", "SettingsRow", "SettingsSwitch", "ScrollView"].map(name => [name, name]));
   let state = { status: "loading" };
   let screen, tree;
   const add = () => () => {};
   const dispose = entry("index.client.tsx", {
+    "@tanstack/react-query": query,
     "react-native": { Text: "Text", View: "View" },
     "@getpaseo/plugin/client/ui": {
       ...ui, copyText: async value => actions.push(value), useToast: () => ({ show: msg => actions.push(msg), error: assert.fail }),
     },
     "@getpaseo/plugin/client": {
+      usePaseo: () => api,
+      useSubscription: () => ({ status: "live" }),
       useSettings: () => state,
       useRpc: () => async () => ({ yaml: "services: []" }),
     },
   })({ onNotificationOpen: add, addWorkspacePanel: add, addComposerPillItem: add, addSettingsScreen(item) { screen = item; return () => {}; }, addScreen: add, addComposerItem: add, addSidebarHeaderItem: add });
-  t.after(async () => { await act(() => tree?.unmount()); dispose(); });
+  t.after(async () => { await act(() => tree?.unmount()); client.clear(); dispose(); });
   const render = async compact => act(async () => {
-    const view = h(screen.Component, { host: { id: "a" }, layout: { compact }, theme: { colors: {} } });
+    const view = h(query.QueryClientProvider, { client }, h(screen.Component, { host: { id: "a" }, layout: { compact }, theme: { colors: {} } }));
     if (tree) tree.update(view);
     else tree = create(view);
   });
@@ -85,6 +98,10 @@ test("compact and wide settings keep drafts on conflicts, reset invalid values, 
   state = { status: "ready", revision: "1", values: host.definition.schema.parse({}), save };
   await render(true);
   const input = () => tree.root.findAllByType("SettingsInput").find(item => item.props.label === "Bridge port");
+  assert.equal(input(), undefined);
+  await act(() => action("Advanced").props.onPress());
+  await act(() => { input().props.onChangeText("70000"); });
+  assert.ok(action("Save").props.disabled);
   await act(() => { input().props.onChangeText("7890"); });
   await act(async () => action("Save").props.onPress());
   state = { ...state, revision: "2" };
@@ -92,5 +109,13 @@ test("compact and wide settings keep drafts on conflicts, reset invalid values, 
   assert.equal(input().props.initialValue, "7890");
   assert.match(JSON.stringify(tree.toJSON()), /changed/);
   await act(async () => action("Copy YAML").props.onPress());
+  await act(() => action("Choose").props.onPress());
+  const project = tree.root.findAllByType("SettingsSwitch").find(item => item.props.label === "Checkout");
+  assert.ok(project);
+  await act(() => project.props.onValueChange(true));
+  const select = label => tree.root.findAllByType("SettingsSelect").find(item => item.props.label === label);
+  await act(() => select("Model").props.onValueChange("codex-model"));
+  await act(() => select("Agent provider").props.onValueChange("pi"));
+  assert.equal(select("Model").props.value, "");
   assert.deepEqual(actions.slice(0, 3), ["reset", [7890, "1"], "services: []"]);
 });

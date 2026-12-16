@@ -19,7 +19,7 @@ export function Release({ host, theme, run, layout, stale }: PluginSurfaceProps 
   return <View style={{ gap: 8 }}>
     <Pressable accessibilityRole="button" accessibilityLabel="Delivery" accessibilityState={{ expanded: open }}
       onPress={() => toggle(!open)} style={{ padding: 10, backgroundColor: colors.surface2, borderRadius: 8 }}>
-      <Text style={{ ...normal, color: colors.accent }}>Delivery · {open ? "Hide drafts" : "Preview drafts"}</Text>
+      <Text style={{ ...normal, color: colors.foreground }}>Delivery · {open ? "Hide drafts" : "Preview drafts"}</Text>
     </Pressable>
     {open && (stale || isError ? <Text style={detail}>Check the host connection and project access.</Text>
       : !data ? <Text style={detail}>Checking integration evidence…</Text>

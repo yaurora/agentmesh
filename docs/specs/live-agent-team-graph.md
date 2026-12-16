@@ -6,7 +6,7 @@ When I ask Codex to lead a change across machines, a list of peers tells me wher
 
 ## Solution
 
-Open **Team** from the Paseo Mesh screen or the current workspace. Pick a run and see its lead, every authorized participant, the machines they use, and the work connecting them. Switch between **Team**, **Machines** and **Dependencies** without losing the selection. Select an agent or task to inspect the latest confirmed progress, request for input, activity and Git state. The same controls are reachable from a compact list on a phone.
+Open **Teams** from the Paseo Mesh screen or view team runs in the current workspace’s **Mesh tasks** panel. In Teams, select **Create team run**, choose a local lead, and add assignments with a remote machine, shared project, provider, role and task. Record delegation and prerequisites separately. Save the plan, then select a ready task to review instructions and delegate it in a new worktree. Pick a run and see its lead, every authorized participant, the machines they use, and the work connecting them. Switch between **Team**, **Machines** and **Dependencies** without losing the selection. Select an agent or task to inspect the latest confirmed progress, request for input, activity and Git state. The same controls are reachable from a compact list on a phone.
 
 For example, Codex leads a release, Antigravity implements a service and Pi handles QA. Pi is waiting for the service contract. An offline Antigravity host leaves a visible last-known assignment. If the task later moves to a replacement, the graph keeps its history and shows one current owner. These are example assignments, not privileged roles.
 

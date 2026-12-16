@@ -54,3 +54,25 @@ export const actionRpc = defineRpc({
   input: z.strictObject({ meshTaskId: z.string(), action: z.enum(["activity", "cancel"]) }),
   output: z.object({ entries: z.array(z.string()) }),
 });
+
+const identifier = z.string().regex(/^[\w-][\w.-]{0,127}$/);
+const title = z.string().trim().min(1).max(120).regex(/^[^\x00-\x1f]+$/);
+export const createRunRpc = defineRpc({
+  name: "mesh.create-run",
+  input: z.strictObject({
+    title, lead: identifier,
+    assignments: z.array(z.strictObject({
+      peerId: identifier, service: identifier, projectId: identifier, role: title, title,
+      provider: identifier.optional(), parentId: identifier.optional(), requires: z.array(identifier),
+    })).min(1).max(64),
+  }),
+  output: z.object({ id: z.uuid() }),
+});
+export type AssignmentDraft = z.input<typeof createRunRpc.input>["assignments"][number];
+
+export const dispatchRpc = defineRpc({
+  name: "mesh.start-assignment",
+  input: z.strictObject({ runId: z.uuid(), revision: z.int().positive(), taskId: identifier,
+    prompt: z.string().trim().min(1).max(48000) }),
+  output: z.object({ started: z.literal(true) }),
+});

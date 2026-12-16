@@ -24,7 +24,7 @@ export function Knowledge(props: Props) {
   return <View style={{ gap: 8 }}>
     <Pressable accessibilityRole="button" accessibilityLabel="Knowledge and outcomes"
       accessibilityState={{ expanded: open }} onPress={() => toggle(!open)} style={{ paddingVertical: 8 }}>
-      <Text style={{ color: colors.accent, fontSize: 14 }}>Knowledge and outcomes {open ? "−" : "+"}</Text>
+      <Text style={{ color: colors.foreground, fontSize: 14 }}>Knowledge and outcomes {open ? "−" : "+"}</Text>
     </Pressable>
     {open && <>
       {projects.length > 1 && <SettingsSelect label="Project" value={projectId} onValueChange={select}
@@ -66,7 +66,7 @@ function ProjectKnowledge({ theme: { colors }, run, host, projectId }: Props & {
     [item.kind, item.claim, ...item.revisions].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
   const action = (label: string, command: KnowledgeCommand) => <Pressable accessibilityRole="button"
     accessibilityLabel={label} disabled={change.isPending} onPress={() => change.mutate(command)} style={{ padding: 8 }}>
-    <Text style={{ ...text, color: colors.accent }}>{label}</Text>
+    <Text style={{ ...text, color: colors.foreground }}>{label}</Text>
   </Pressable>;
   return <View style={{ gap: 8 }}>
     <Text style={{ ...text, fontWeight: "600" }} accessibilityRole="header">Knowledge · {projectId}</Text>

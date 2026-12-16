@@ -12,7 +12,7 @@ import { actionRpc, events, type Run, type Task } from "../shared/events";
 import { meshSettings } from "../shared/settings";
 import { respondPermissionRpc } from "../shared/tasks";
 
-function useTasks(hostId: string) {
+export function useTasks(hostId: string) {
   const [snapshot, set] = useState<{
     hostId: string; tasks: Task[]; runs: Run[]; streamId?: string; revision?: number;
   }>();
@@ -30,7 +30,7 @@ function active(task: Task) {
 
 type CardProps = PluginSurfaceProps & { task: Task; workspaceId?: string };
 
-function TaskCard({ task, theme, navigation, workspaceId, layout }: CardProps) {
+export function TaskCard({ task, theme, navigation, workspaceId, layout }: CardProps) {
   const { meshTaskId, pendingPermission: permission, git, agentId } = task;
   const agentWorkspace = useAgent(agentId ?? "", agent => agent.workspaceId);
   const [chat, setChat] = useState(false);
@@ -101,9 +101,14 @@ export function Tasks(props: PluginSurfaceProps & { workspaceId?: string; agentI
   const { colors, fontSize } = props.theme;
   const filtered = tasks.filter(t => (!props.agentId || t.agentId === props.agentId) &&
     (!props.workspaceId || !t.workspaceId || t.workspaceId === props.workspaceId));
+  const visibleRuns = runs.filter(r => !props.workspaceId || r.workspaceId === props.workspaceId);
+  const showTeams = (!props.agentId || props.workspaceId) && visibleRuns.length > 0;
   return <View style={{ gap: 10 }}>
-    {(!props.agentId || props.workspaceId) && <Teams key={props.host.id} {...props} stale={status !== "live"}
-      runs={runs.filter(r => !props.workspaceId || r.workspaceId === props.workspaceId)} />}
+    {showTeams && <Teams key={props.host.id} {...props} stale={status !== "live"} runs={visibleRuns}
+      renderTask={id => {
+        const task = filtered.find(t => t.meshTaskId === id);
+        return task && <TaskCard key={id} {...props} task={task} />;
+      }} />}
     <Text accessibilityRole="header" style={{ fontSize: fontSize?.xl ?? 20, color: colors.foreground, fontWeight: "600" }}>Tasks</Text>
     {!filtered.length && <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 }}>
       {status === "live" ? "No tasks yet." : status === "connecting" ? "Connecting…" : "Task updates unavailable."}

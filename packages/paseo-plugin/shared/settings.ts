@@ -47,3 +47,8 @@ export const doctorRpc = defineRpc({
   name: "mesh.doctor", input: z.strictObject({}),
   output: z.object({ checks: z.array(z.object({ check: z.string(), ok: z.boolean(), detail: z.string() })) }),
 });
+
+export const rolesRpc = defineRpc({
+  name: "mesh.verified-roles", input: z.strictObject({ peerId: z.string().min(1) }),
+  output: z.object({ roles: z.array(tool) }),
+});

@@ -8,7 +8,7 @@ type Props = Pick<PluginSurfaceProps, "theme" | "layout"> & {
 };
 
 // Group siblings even when a child arrived before its parent in a snapshot.
-function levels(tasks: Task[], parents: (task: Task) => string[]) {
+export function levels(tasks: Task[], parents: (task: Task) => string[]) {
   const pending = new Map(tasks.map(task => [task.id, task]));
   const rows: Task[][] = [];
   while (pending.size) {
@@ -32,14 +32,16 @@ export function TeamGraph({ run, theme, layout, mode, selection, select }: Props
   const parents = (task: Task) => dependencies ? task.requires : task.parentId ? [task.parentId] : [];
   const idle = run.members.filter(m => !run.tasks.some(task => task.memberId === m.id));
 
+  const selected = run.tasks.find(t => t.id === selection);
   function card(task: Task) {
     const owner = members.get(task.memberId);
     const peer = task.currentPeer ?? owner?.peerId;
     const active = selection === task.id;
+    const related = selected && !machines && (parents(selected).includes(task.id) || parents(task).includes(selected.id));
     const milestones = task.progress?.milestones ?? [];
     const done = milestones.filter(m => m.done).length;
     const color = task.state === "failed" ? colors.statusDanger : task.state === "completed" ? colors.statusSuccess :
-      task.waiting.length || task.state === "input_required" ? colors.statusWarning : colors.accent;
+      task.waiting.length || task.state === "input_required" ? colors.statusWarning : colors.foreground;
     const state = task.state.replace("_", " ");
     const label = dependencies ? task.waiting.length ? "Needs · " + task.waiting.map(id => names.get(id)).join(", ")
       : task.requires.length ? "Satisfied prerequisite · " + task.requires.map(id => names.get(id)).join(", ") : "No prerequisites"
@@ -51,7 +53,7 @@ export function TeamGraph({ run, theme, layout, mode, selection, select }: Props
       <Pressable accessibilityRole="button" accessibilityLabel={"Inspect " + task.title + " · " + task.id}
         accessibilityHint={[owner?.role, peer, provider, state, label, task.progress?.phase].join(", ")}
         accessibilityState={{ selected: active }} onPress={() => select(task.id)}
-        style={{ width: "100%", borderWidth: 1, borderColor: active ? colors.accent : colors.border,
+        style={{ width: "100%", borderWidth: 1, borderColor: active || related ? colors.accent : colors.border,
           borderRadius: 10, padding: 12, gap: 6, backgroundColor: active ? colors.surface2 : colors.surface1 }}>
         <Text style={detail}>↓ {label}</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
@@ -62,6 +64,12 @@ export function TeamGraph({ run, theme, layout, mode, selection, select }: Props
         <Text style={detail}>{peer}{task.agentId ? " · " + task.agentId : ""}</Text>
         <Text style={detail}>{provider}</Text>
         <Text style={title}>{task.title}</Text>
+        {task.stale && <Text style={{ ...detail, color: colors.statusWarning }}>Stale · last confirmed state</Text>}
+        {task.updatedAt && <Text style={detail}>Updated · {task.updatedAt}</Text>}
+        {task.relayed && <Text style={detail}>Relayed · {task.relayed.role} on {task.relayed.peerId} · {task.relayed.phase} · {task.relayed.asOf}</Text>}
+        {!!task.waiting.length && <Text style={{ ...detail, color: colors.statusWarning }}>
+          Waiting for {task.waiting.map(id => names.get(id) ?? id).join(", ")}
+        </Text>}
         {task.progress && <Text style={detail}>Reported · {task.progress.phase}</Text>}
         {milestones.length > 0 && <>
           <View style={{ backgroundColor: colors.border, height: 4, borderRadius: 2 }}>
@@ -70,6 +78,19 @@ export function TeamGraph({ run, theme, layout, mode, selection, select }: Props
           <Text style={detail}>{done} of {milestones.length} milestones</Text>
         </>}
       </Pressable>
+    </View>;
+  }
+
+  function branch(task: Task) {
+    const children = run.tasks.filter(child => child.parentId === task.id);
+    return <View key={task.id} style={{ flexBasis: 210, flexGrow: 1, flexShrink: 1 }}>
+      <View style={{ flexDirection: "row" }}>{card(task)}</View>
+      {!!children.length && <>
+        <View style={{ alignSelf: "center", width: 2, height: 12, backgroundColor: colors.border }} />
+        <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 10, borderTopWidth: 1, borderColor: colors.border }}>
+          {children.map(branch)}
+        </View>
+      </>}
     </View>;
   }
 
@@ -89,10 +110,12 @@ export function TeamGraph({ run, theme, layout, mode, selection, select }: Props
         {idle.filter(m => m.peerId === peer).map(m =>
           <Text key={m.id} style={{ ...detail, marginTop: 8 }}>{m.role} · Idle</Text>)}
       </View>)}
-    </View> : levels(run.tasks, parents).map((row, index) => <View key={index} style={{ alignItems: "center" }}>
-      <View style={{ width: 2, height: 12, backgroundColor: colors.border }} />
+    </View> : !dependencies ? <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 12 }}>
+      {run.tasks.filter(task => !task.parentId).map(branch)}
+    </View> : levels(run.tasks, parents).map((row, index) => <View key={index} style={{ marginTop: 12 }}>
+      <Text style={detail}>{index === 0 ? "Independent tasks" : "After prerequisites · stage " + (index + 1)}</Text>
       <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 10, width: "100%",
-        borderTopColor: colors.border, borderTopWidth: row.length > 1 ? 1 : 0 }}>
+        rowGap: 8 }}>
         {row.map(card)}
       </View>
     </View>)}

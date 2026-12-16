@@ -2,7 +2,7 @@ import { diagnoseNode, generateNodeConfig, type Diagnostic } from "@agentmesh/co
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import { join } from "node:path";
 import { pairingChecks } from "./pairing";
-import { configRpc, doctorRpc } from "../shared/settings";
+import { configRpc, doctorRpc, rolesRpc } from "../shared/settings";
 import type { registerBridge } from "./bridge";
 
 async function binary(check: string, path: string | null): Promise<Diagnostic> {
@@ -24,6 +24,13 @@ async function binary(check: string, path: string | null): Promise<Diagnostic> {
 }
 
 export function registerSetup(server: PluginServerContext, runtime: ReturnType<typeof registerBridge>) {
+  server.handle(rolesRpc, async ({ peerId }) => {
+    const { client } = runtime;
+    if (!client?.snapshot({}).peers.some(peer => peer.peerId === peerId)) throw new Error("Refresh discovery.");
+    const roles = await client.verifiedRoles(peerId);
+    if (client !== runtime.client) throw new Error("Refresh discovery.");
+    return { roles };
+  });
   const tokenPath = join(runtime.dataDir, "bridge.token");
   server.handle(configRpc, (_, { paseo }) => {
     runtime.host.capture(paseo);

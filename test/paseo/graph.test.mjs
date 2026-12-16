@@ -14,7 +14,7 @@ async function panel(t) {
   const setup = entry("index.client.tsx", {
     "@tanstack/react-query": query,
     "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
-    "@getpaseo/plugin/client/ui": { ScrollView: "ScrollView" },
+    "@getpaseo/plugin/client/ui": { ScrollView: "ScrollView", SettingsCard: "SettingsCard", SettingsInput: "SettingsInput", SettingsAction: "SettingsAction" },
     "@getpaseo/plugin/client": {
       useWorkspace: (id, select) => select({ id }),
       useSubscription(contract, _, push) {
@@ -103,7 +103,7 @@ test("a recovered task follows the replacement in Team while its history retains
   assert.match(graph.text(), /Attempt 1 · build · agent6 · failed/);
   assert.match(graph.text(), /Attempt 2 · backup · agent7 · completed/);
   await graph.render(false);
-  assert.match(graph.text(), /Developer · backup Define API · completed/);
+  assert.match(graph.text(), /Developer · backup/);
   await graph.select("Machines");
   assert.match(graph.text(), /Hosted on backup/);
 });

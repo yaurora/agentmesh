@@ -160,7 +160,7 @@ test("team, machine and dependency views retain selection, progress and workspac
     assert.match(text(view), /Release/);
     assert.doesNotMatch(text(view), /Other run/);
     const choose = name => act(async () => view.root.findAllByType("Pressable").find(p => p.props.accessibilityLabel === name).props.onPress());
-    await choose("Build API");
+    await choose(compact ? "Build API" : "Inspect Build API · api");
     await choose("Machines");
     assert.match(text(view), /Type checking/);
     assert.match(text(view), /Confirmed · codex/);

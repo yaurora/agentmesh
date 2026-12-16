@@ -81,12 +81,27 @@ async function expectText(t, view, pattern) {
   }, { timeout: 1000 });
 }
 
+async function press(view, label) {
+  await act(async () => {
+    const button = view.root.findAllByType("Pressable").find(node =>
+      node.props.accessibilityLabel === label || node.findAllByType("Text").some(text => text.children.join("") === label));
+    assert.ok(button, label);
+    await button.props.onPress();
+  });
+}
+
 test("the screen reads verified services through the server entry and the local node", { skip: process.platform === "win32" }, async t => {
   const node = await startNode(t, "unix");
   const server = await serverHost(t, node.dataDir);
   await t.waitFor(async () => assert.equal((await server.rpc("mesh.status")).ready, true));
   const host = clientHost(t, server.rpc);
   const view = await host.render(host.screens.get("mesh").Component, props(false));
+  await press(view, "Machines");
+  await expectText(t, view, /Services and access/);
+  for (const button of view.root.findAllByType("Pressable").filter(node =>
+    node.findAllByType("Text").some(text => text.children.join("") === "Services and access"))) {
+    await act(async () => button.props.onPress());
+  }
   await expectText(t, view, /mcp:\/\/memory/);
   assert.match(visible(view), /team=ops/);
   assert.match(visible(view), /inference:\/\/model/);
@@ -107,7 +122,9 @@ test("wide and compact Mesh screens show the local ID, verified labels and adver
   });
   for (const compact of [false, true]) {
     const view = await host.render(host.screens.get("mesh").Component, props(compact));
+    await press(view, "Machines");
     await expectText(t, view, /builder/);
+    if (!visible(view).includes("team=dev")) await press(view, "Services and access");
     await expectText(t, view, /Trust zone · mesh/);
     assert.match(visible(view), /Organization policy enforced/);
     assert.match(visible(view), /Visible providers · 2/);
@@ -135,6 +152,9 @@ test("the screen distinguishes startup, failure and zero matches across host swi
   assert.match(visible(view), /FORBIDDEN/);
   assert.match(visible(view), /403/);
   assert.doesNotMatch(visible(view), /No peers/);
+  await press(view, "Teams");
+  assert.match(visible(view), /Create team run/);
+  assert.match(visible(view), /Discovery unavailable/);
   data = { ready: true, localPeerId: "three", peers: [] };
   await host.render(screen, { ...props(true), host: { id: "three", label: "Third" } });
   await expectText(t, view, /No peers/);
@@ -155,13 +175,14 @@ test("Mesh identity mismatch requires tapping the confirmation modal before repl
     ] };
   });
   const view = await host.render(host.screens.get("mesh").Component, props(true));
+  await press(view, "Machines");
+  await expectText(t, view, /Services and access/);
+  await press(view, "Services and access");
   await expectText(t, view, /Unpair/);
-  const press = async label => act(async () => view.root.findAllByType("Pressable")
-    .find(node => node.props.accessibilityLabel === label).props.onPress());
-  await press("Refresh Native Host");
+  await press(view, "Refresh Native Host");
   await expectText(t, view, /srv_changed/);
   assert.deepEqual(requests, [{ peerId: "builder", service: "paseo" }]);
-  await press("Replace verified identity");
+  await press(view, "Replace verified identity");
   assert.equal(requests[1].confirmServerId, "srv_changed");
   assert.equal(requests[1].confirmationId, "change1");
 });

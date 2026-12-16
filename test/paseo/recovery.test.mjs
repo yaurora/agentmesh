@@ -76,7 +76,7 @@ test("recovery requires reviewing the destination and reconciling effects again 
       assert.ok(action && !action.props.disabled, label);
       await action.props.onPress();
     });
-    await choose("Login");
+    await choose(compact ? "Login" : "Inspect Login · feature");
     await choose("Request checkpoint");
     assert.equal(calls.at(-1).action, "capture");
     await choose("Review recovery");
