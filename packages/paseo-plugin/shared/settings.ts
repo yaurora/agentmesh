@@ -2,6 +2,7 @@ import { defineSettings, defineRpc } from "@getpaseo/plugin";
 import { pairingSettings } from "./pairing";
 import { z } from "zod";
 
+const mappingId = z.string().regex(/^[\w-][\w.-]{0,127}$/);
 const port = z.int().min(1).max(65535);
 const path = z.string().trim().regex(/^(?:[A-Za-z]:[\\/]|\/)[^\x00-\x1f]+$/).nullable().default(null);
 const service = z.string().regex(/^[A-Za-z0-9_][\w-]{0,62}(?:\.[A-Za-z0-9_][\w-]{0,62})*$/);
@@ -10,10 +11,10 @@ export const meshSettings = defineSettings({
   id: "mesh", scope: "host", version: 1,
   schema: z.strictObject({
     coordination: z.strictObject({
-      authority: z.string().regex(/^[\w-][\w.-]{0,127}$/),
+      authority: mappingId,
       projects: z.array(z.strictObject({
-        peerId: z.string().regex(/^[\w-][\w.-]{0,127}$/), projectId: z.string().regex(/^[\w-][\w.-]{0,127}$/),
-        repositoryId: z.string().regex(/^[\w-][\w.-]{0,127}$/),
+        peerId: mappingId, projectId: mappingId,
+        repositoryId: mappingId,
       })).min(1).max(256),
     }).refine(v => new Set(v.projects.map(p => p.peerId + ":" + p.projectId)).size === v.projects.length).optional(),
     nodeTransport: z.enum(["auto", "unix", "tcp"]).default("auto"),

@@ -47,10 +47,15 @@ const work = z.object({
   assignment: z.object({ runId: z.string(), taskId: z.string() }).optional(),
 });
 export type Work = z.output<typeof work>;
+const identifier = z.string().regex(/^[\w-][\w.-]{0,127}$/);
+export const commitId = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+export const writePaths = z.array(z.string().max(240).regex(/^[\w.-]+(?:\/[\w.-]+)*$/)
+  .refine(path => path.split("/").every(part => ![".", "..", ".git"].includes(part.toLowerCase()) && !part.endsWith(".")))).max(64);
+export const resources = z.array(z.string().regex(/^(?:(?:contract|migration|environment|deployment):)?[\w-][\w.-]{0,127}$/)).max(32);
 export const coordinateRpc = defineRpc({
   name: "mesh.coordinate",
-  input: z.strictObject({ attempt: z.string(), version: z.uuid(), action: z.enum(["queue","split","consolidate","release"]),
-    base: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).optional() }),
+  input: z.strictObject({ attempt: identifier, version: z.uuid(), action: z.enum(["queue","split","consolidate","release"]),
+    base: commitId.optional() }),
   output: z.object({ version: z.uuid() }),
 });
 export const events = defineSubscription({
@@ -70,7 +75,6 @@ export const actionRpc = defineRpc({
   output: z.object({ entries: z.array(z.string()) }),
 });
 
-const identifier = z.string().regex(/^[\w-][\w.-]{0,127}$/);
 const title = z.string().trim().min(1).max(120).regex(/^[^\x00-\x1f]+$/);
 export const createRunRpc = defineRpc({
   name: "mesh.create-run",
@@ -78,9 +82,9 @@ export const createRunRpc = defineRpc({
     title, lead: identifier,
     assignments: z.array(z.strictObject({
       peerId: identifier, service: identifier, projectId: identifier, role: title, title,
-      baseCommit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).optional(),
+      baseCommit: commitId.optional(),
       workReceipts: z.array(z.uuid()).max(64).optional(),
-      writes: z.array(z.string().max(240)).max(64).optional(), contracts: z.array(z.string().max(140)).max(32).optional(),
+      writes: writePaths.optional(), contracts: resources.optional(),
       provider: identifier.optional(), parentId: identifier.optional(), requires: z.array(identifier),
     })).min(1).max(64),
   }),

@@ -4,7 +4,7 @@ import { usePaseo, useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/clie
 import { Icon, ProviderIcon, SettingsAction, SettingsCard, SettingsInput, TextInput } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { type Peer, workerRpc } from "../shared/discovery";
-import { type AssignmentDraft, createRunRpc, dispatchRpc, type Run } from "../shared/events";
+import { type AssignmentDraft, createRunRpc, writePaths, resources, dispatchRpc, type Run } from "../shared/events";
 import { options, type Option } from "./choices";
 import { machineName } from "./machines";
 
@@ -49,17 +49,21 @@ function Picker({ theme: { colors }, label, value, items, choose, placeholder, d
   </View>;
 }
 
-function Field({ theme: { colors }, label, value, change, placeholder, multiline = false }: {
-  theme: Theme; label: string; value: string; change: (value: string) => void; placeholder: string; multiline?: boolean;
+function Field({ theme: { colors }, label, value, change, placeholder, list = false, multiline = false }: {
+  theme: Theme; label: string; value: string; change: (value: string) => void; placeholder: string; list?: boolean; multiline?: boolean;
 }) {
   return <View style={{ gap: 6 }}>
     <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>{label}</Text>
     <TextInput accessibilityLabel={label} value={value} placeholder={placeholder} multiline={multiline}
-      placeholderTextColor={colors.foregroundMuted} maxLength={label === "Work receipts" ? 2500 : 120} onChangeText={text => change(text.replace(/[\r\n]/g, " "))}
+      placeholderTextColor={colors.foregroundMuted} maxLength={list ? undefined : 120} onChangeText={text => change(text.replace(/[\r\n]/g, " "))}
       style={{ fontSize: 14, color: colors.foreground, padding: 11, minHeight: multiline ? 70 : 42,
         textAlignVertical: multiline ? "top" : "center", backgroundColor: colors.surface0, borderWidth: 1,
         borderRadius: 8, borderColor: colors.border }} />
   </View>;
+}
+
+function entries(values: string[]) {
+  return values.map(value => value.trim()).filter(Boolean);
 }
 
 function RoleEditor({ host, theme, row, previous, machines, update, remove, linked }: PluginSurfaceProps & {
@@ -120,12 +124,16 @@ function RoleEditor({ host, theme, row, previous, machines, update, remove, link
       <Text style={muted}>Protected projects require a full commit ID. Leaving paths empty reserves the entire repository.</Text>
       <Field theme={theme} label="Base commit" value={row.baseCommit ?? ""} placeholder="Full Git commit ID"
         change={value => update({ baseCommit: value.trim() || undefined })} />
-      <Field theme={theme} label="Write paths" value={row.writes?.join(",") ?? ""} placeholder="src/auth, test/auth"
+      <Field theme={theme} list label="Write paths" value={row.writes?.join(",") ?? ""} placeholder="src/auth, test/auth"
         change={value => update({ writes: value.split(",") })} />
-      <Field theme={theme} label="Work receipts" value={row.workReceipts?.join(",") ?? ""} placeholder="Proposal and output IDs, separated by commas"
+      {!writePaths.safeParse(entries(row.writes ?? [])).success &&
+        <Text style={warning}>Enter up to 64 repository-relative paths without spaces, trailing slashes or dot segments.</Text>}
+      <Field theme={theme} list label="Work receipts" value={row.workReceipts?.join(",") ?? ""} placeholder="Proposal and output IDs, separated by commas"
         change={value => update({ workReceipts: value.split(",") })} />
-      <Field theme={theme} label="Shared resources" value={row.contracts?.join(",") ?? ""} placeholder="contract:auth, environment:qa"
+      <Field theme={theme} list label="Shared resources" value={row.contracts?.join(",") ?? ""} placeholder="contract:auth, environment:qa"
         change={value => update({ contracts: value.split(",") })} />
+      {!resources.safeParse(entries(row.contracts ?? [])).success &&
+        <Text style={warning}>Use up to 32 resource IDs, such as contract:auth or environment:qa.</Text>}
     </>}
     {!!previous.length && <>
       <Picker theme={theme} label="Delegated by" value={row.parentId ?? ""} placeholder="Choose role"
@@ -160,9 +168,9 @@ export function RunEditor(props: PluginSurfaceProps & { peers: Peer[]; initial: 
   }
   const assignments = rows.map(({ key, parentId, requires, ...rest }) => ({
     ...rest,
-    ...(rest.writes && { writes: rest.writes.map(s => s.trim()).filter(Boolean) }),
-    ...(rest.workReceipts && { workReceipts: rest.workReceipts.map(s => s.trim()).filter(Boolean) }),
-    ...(rest.contracts && { contracts: rest.contracts.map(s => s.trim()).filter(Boolean) }),
+    ...(rest.writes && { writes: entries(rest.writes) }),
+    ...(rest.workReceipts && { workReceipts: entries(rest.workReceipts) }),
+    ...(rest.contracts && { contracts: entries(rest.contracts) }),
     parentId: parentId ? taskId(parentId) : undefined, requires: requires.map(taskId),
   }));
   const request = useMutation({ mutationFn: () => create({ title, lead, assignments }),

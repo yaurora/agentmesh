@@ -103,6 +103,13 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
         [name]: port ? (value ? (/^\d+$/.test(value) ? Number(value) : NaN) : null) : value.trim() || null,
       })} />;
   };
+  const saveError = () => {
+    if (stale) return "Settings changed elsewhere. Your draft has been kept.";
+    if (invalid("coordination")) return "Choose an authority and unique worker project mappings.";
+    if (invalid("recovery")) return "Complete each recovery rule.";
+    if (!parsed.success) return "Review the highlighted settings before saving.";
+    return error || null;
+  };
   const toolNames = policy.preapproved.map(ref => ref.kind === "tool" ? ref.name : ref.server + ":" + ref.tool);
   return <ScrollView contentContainerStyle={{ padding: layout.compact ? 12 : 24, gap: 16 }}>
     <Diagnostics key={settings.revision} />
@@ -203,8 +210,7 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
     </SettingsCard>}
     <SettingsCard>
       <SettingsAction label="Host settings" actionLabel="Save" disabled={!draft || stale || settings.saving || !parsed.success}
-        error={stale ? "Settings changed elsewhere. Your draft has been kept." : invalid("coordination") ? "Choose an authority and unique worker project mappings." : invalid("recovery") ? "Complete each recovery rule."
-          : !parsed.success ? "Review the highlighted settings before saving." : error || null} onPress={save} />
+        error={saveError()} onPress={save} />
       {draft && <SettingsAction label="Discard draft" actionLabel="Reload" onPress={() => {
         edit(undefined); remount(reset + 1); setError(""); void settings.reload();
       }} />}

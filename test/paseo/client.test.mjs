@@ -228,7 +228,14 @@ test("editing the roster and deleting an earlier role preserves the review depen
   await press(view, "Overview");
   await press(view, "Teams");
   assert.match(visible(view), /Developer · Build API/);
+  await press(view, "Work scope and base commit");
+  const paths = view.root.findAllByType("TextInput").find(item => item.props.accessibilityLabel === "Write paths");
+  assert.ok(!paths.props.maxLength || paths.props.maxLength > 240);
+  await edit("Write paths", "src/../auth");
+  assert.match(visible(view), /repository-relative paths/);
+  await edit("Write paths", "src/auth, test/auth");
   await press(view, "Create run");
+  assert.deepEqual(saved.assignments[0].writes, ["src/auth", "test/auth"]);
   assert.equal(saved.lead, "lead");
   assert.deepEqual(saved.assignments.map(a => [a.role, a.projectId, a.requires]),
     [["Developer", "repo", []], ["Reviewer", "repo", ["task-0"]]]);
