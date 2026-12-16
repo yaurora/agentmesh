@@ -43,7 +43,13 @@ test("interactive opens attach discovery and routing guidance within the cached 
   assert.ok(performance.now() - start < 250);
   assert.deepEqual(launch.tools.map(tool => tool.name), [name, ...taskTools]);
   assert.equal(launch.appendSystemPrompt[0], "Existing instructions");
-  assert.match(launch.appendSystemPrompt[1], /mesh_discover_peers/);
+  const guidance = launch.appendSystemPrompt[1];
+  assert.match(guidance, /mesh_discover_peers first/);
+  assert.match(guidance, /verified host label/);
+  assert.match(guidance, /exact peer ID/);
+  assert.match(guidance, /Never substitute local execution/);
+  assert.match(guidance, /trust mode/);
+  assert.match(launch.tools[0].description, /named machine/);
   assert.deepEqual(launch.mcpServers, {});
 });
 

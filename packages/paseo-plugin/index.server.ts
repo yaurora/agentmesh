@@ -46,7 +46,7 @@ export default function contribute(server: PluginServerContext) {
   });
   const tool = defineAgentTool({
     name: "mesh_discover_peers",
-    description: "List mesh peers, verified labels and advertised services.",
+    description: "Find a named machine or peer before remote work. Filter by verified labels such as host and runtime, then check the peer ID and advertised services. Discovery alone grants no access.",
     input: peersRpc.input,
     execute(filter, { paseo }) {
       runtime.host.capture(paseo);
@@ -76,7 +76,8 @@ export default function contribute(server: PluginServerContext) {
       const snapshot = discoveryStatus(runtime.discoveryClient);
       const node = snapshot.ready ? `Local mesh peer: ${snapshot.localPeerId}.` : "Mesh discovery is not ready yet.";
       launch.appendSystemPrompt = [...(request.appendSystemPrompt ?? []),
-        `${node} Use mesh_discover_peers to select services by verified labels. Never substitute local execution.`];
+        `${node} For work on a named machine, call mesh_discover_peers first. Match the verified host label and any supplied exact peer ID before selecting a service. ` +
+        "DNS and SSH do not establish mesh availability. On access denial, report the blocked operation and stop. Do not infer trust mode or recommend widening access. Never substitute local execution."];
     }
     return launch;
   });

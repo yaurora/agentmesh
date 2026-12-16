@@ -31,6 +31,7 @@ test("recommendations inspect the remote host's permitted runtime without dispat
   assert.ok(tool);
   const result = await host.execute(tool, { projectId: "repo" });
   assert.equal(result.isError, false, result.text);
+  assert.equal(result.structuredContent.excluded.length, 0);
   assert.deepEqual(result.structuredContent.workers.map(w => [w.peerId, w.provider]), [["builder", "pi"]]);
   assert.doesNotMatch(result.text, /private|Hidden name/);
   assert.deepEqual((await host.execute(tool, { projectId: "repo", provider: "codex" })).structuredContent.workers, []);
@@ -61,6 +62,18 @@ test("recommendations inspect the remote host's permitted runtime without dispat
   assert.deepEqual(await host.rpc("mesh.worker", target), { denied: true });
   assert.deepEqual((await host.rpc("mesh.match-workers", request)).excluded, [{ peerId: "builder", reason: "FORBIDDEN" }]);
   await assert.rejects(create(assignment));
+  for (const [status, reason] of [[403, "FORBIDDEN"], [401, "UNAUTHORIZED"]]) {
+    lead.faults.set("/mesh/builder/mcp/paseo", { status });
+    const inspection = await host.execute(tool, request);
+    assert.deepEqual(inspection.structuredContent.workers, []);
+    const [excluded] = inspection.structuredContent.excluded;
+    assert.equal(excluded.peerId, "builder");
+    assert.equal(excluded.reason, reason);
+    assert.match(excluded.guidance, /inspection.*mcp:\/\/paseo/i);
+    assert.match(excluded.guidance, status === 403 ? /policy/i : /credentials/i);
+    assert.doesNotMatch(inspection.text, /offline|mode both|public mode|Hidden name|Bearer/i);
+    assert.deepEqual(JSON.parse(inspection.text), inspection.structuredContent);
+  }
   lead.faults.delete("/mesh/builder/mcp/paseo");
   await provider.update({ ...options(worker), allowedProjectIds: [], recovery: [grant("lead")] });
   await t.waitFor(async () => assert.ok((await provider.rpc("mesh.status")).ready));
