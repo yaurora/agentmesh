@@ -29,7 +29,7 @@ const run = z.object({
     protocol: z.enum(["mcp","a2a"]).optional(), meshTaskId: z.string().optional(), agentId: z.string().optional(), confirmedProvider: z.string().optional(),
     updatedAt: z.string().optional(), baseCommit: z.string().optional(), criteria: z.array(z.string()).optional(),
     writes: z.array(z.string()).optional(), contracts: z.array(z.string()).optional(),
-    stale: z.boolean().optional(), currentPeer: z.string().optional(),
+    workBlocked: z.boolean().optional(), stale: z.boolean().optional(), currentPeer: z.string().optional(),
     relayed: z.object({ peerId: z.string(), role: z.string(), provider: z.string().optional(), phase: z.string(), state: z.string(), asOf: z.string() }).optional(),
     checkpoint: z.object({ base: z.string(), tree: z.string(), digest: z.string(), availability: z.enum(["local","portable"]) }).optional(),
     progress: z.object({ phase: z.string(), milestones: z.array(z.object({ id: z.string(), done: z.boolean() })) }).optional(),
@@ -38,10 +38,25 @@ const run = z.object({
   })),
 });
 export type Run = z.output<typeof run>;
+const work = z.object({
+  attempt: z.string(), version: z.uuid(), worker: z.string(), projectId: z.string(), repositoryId: z.string(),
+  session: z.string(), caller: z.string(), state: z.enum(["active","blocked","stopped","released","drift","unused"]),
+  writes: z.array(z.string()), contracts: z.array(z.string()), blockedBy: z.array(z.string()),
+  acceptedBase: z.string().optional(), related: z.array(z.string()).optional(),
+  decision: z.string().optional(), base: z.string(), head: z.string().optional(), updated: z.string(),
+  assignment: z.object({ runId: z.string(), taskId: z.string() }).optional(),
+});
+export type Work = z.output<typeof work>;
+export const coordinateRpc = defineRpc({
+  name: "mesh.coordinate",
+  input: z.strictObject({ attempt: z.string(), version: z.uuid(), action: z.enum(["queue","split","consolidate","release"]),
+    base: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).optional() }),
+  output: z.object({ version: z.uuid() }),
+});
 export const events = defineSubscription({
   name: "mesh.events", input: z.strictObject({}), event: z.object({
     streamId: z.uuid().optional(), revision: z.int().nonnegative().optional(),
-    tasks: z.array(task), runs: z.array(run).optional(),
+    coordination: z.array(work).optional(), tasks: z.array(task), runs: z.array(run).optional(),
   }),
 });
 export const planRpc = defineRpc({
@@ -63,6 +78,8 @@ export const createRunRpc = defineRpc({
     title, lead: identifier,
     assignments: z.array(z.strictObject({
       peerId: identifier, service: identifier, projectId: identifier, role: title, title,
+      baseCommit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).optional(),
+      writes: z.array(z.string().max(240)).max(64).optional(), contracts: z.array(z.string().max(140)).max(32).optional(),
       provider: identifier.optional(), parentId: identifier.optional(), requires: z.array(identifier),
     })).min(1).max(64),
   }),

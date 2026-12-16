@@ -9,7 +9,7 @@ import { teamId, type TeamRun } from "../tasks/runs.js";
 const commit = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 const money = z.int().nonnegative();
 const claim = z.strictObject({
-  meshTaskId: teamId, runId: z.uuid(), taskId: teamId, peerId: teamId, projectId: teamId,
+  meshTaskId: teamId, runId: z.union([z.uuid(), z.string().regex(/^session:[\w.-]{1,128}:[\w.-]{1,128}$/)]), taskId: teamId, peerId: teamId, projectId: teamId,
   provider: teamId, baseCommit: commit, maxCostMicrosUSD: money.optional(),
 });
 const limits = z.strictObject({

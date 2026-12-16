@@ -16,4 +16,6 @@ export * from "./delivery/release.js";
 export * from "./delivery/outcomes.js";
 export * from "./delivery/placement.js";
 export * from "./delivery/admission.js";
+export * from "./delivery/coordination.js";
+export * from "./delivery/scope.js";
 export { bindA2ATask } from "./tasks/a2a-membership.js";

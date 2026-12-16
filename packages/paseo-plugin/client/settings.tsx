@@ -9,7 +9,7 @@ import { useQuery } from "@tanstack/react-query";
 import { configRpc, doctorRpc, meshSettings, rolesRpc, type MeshSettings } from "../shared/settings";
 import { events } from "../shared/events";
 import { peersRpc } from "../shared/discovery";
-import { MultiChoice, RecoveryRules, options, withSaved } from "./choices";
+import { CoordinationRules, MultiChoice, RecoveryRules, options, withSaved } from "./choices";
 
 export function MeshSettingsScreen(props: PluginSurfaceProps) {
   return <Editor key={props.host.id} {...props} />;
@@ -64,7 +64,7 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
   const models = useQuery({ queryKey: [...key, "models", provider], enabled: !!provider, retry: false,
     queryFn: async () => options((await api.providers.listModels(provider)).models?.filter(m => m.isSelectable !== false).map(m => m.id) ?? []) });
   const discovery = useQuery({ queryKey: [...key, "peers"], queryFn: () => discover({}), retry: false,
-    enabled: recovery || (settings.status === "ready" && (draft?.values ?? settings.values).pairing.mode !== "off") });
+    enabled: !!(draft?.values.coordination || (settings.status === "ready" && settings.values.coordination)) || recovery || (settings.status === "ready" && (draft?.values ?? settings.values).pairing.mode !== "off") });
   const peers = options(discovery.data?.ready && !discovery.isError ? discovery.data.peers.map(p => p.peerId) : []);
   const roles = useQuery({ queryKey: [...key, "roles", source], enabled: !!source && peers.some(p => p.value === source),
     queryFn: () => verify({ peerId: source }), retry: false, gcTime: 0 });
@@ -165,6 +165,15 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
         <SettingsSwitch label="Give interactive agents direct Mesh tools" hint="Adds the node’s MCP server to agent sessions."
           value={values.exposeRawMeshMcp} onValueChange={exposeRawMeshMcp => change({ exposeRawMeshMcp })} />
       </>}
+      {!values.coordination ? <SettingsAction label="Cross-session coordination" actionLabel="Set up coordination"
+        hint="Reserve shared work before dispatch. Does not grant project access."
+        onPress={() => change({ coordination: { authority: "", projects: [{ peerId: "", projectId: "", repositoryId: "" }] } })} /> :
+        <>
+          <CoordinationRules key={revision + reset} policy={values.coordination} peers={peers} projects={projects.data ?? []}
+            local={discovery.data?.ready ? discovery.data.localPeerId : ""} change={coordination => change({ coordination })} />
+          {!settings.values.coordination && <SettingsAction label="Coordination draft" actionLabel="Discard setup"
+            onPress={() => change({ coordination: undefined })} />}
+        </>}
       <SettingsAction label="Checkpoint recovery" hint={values.recovery.length ? values.recovery.length + " rules" : "Off"}
         actionLabel={recovery ? "Hide" : "Manage"} onPress={() => showRecovery(!recovery)} />
       {recovery && <RecoveryRules key={revision + reset} rules={values.recovery} projects={projects.data ?? []} peers={peers}
@@ -194,7 +203,7 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
     </SettingsCard>}
     <SettingsCard>
       <SettingsAction label="Host settings" actionLabel="Save" disabled={!draft || stale || settings.saving || !parsed.success}
-        error={stale ? "Settings changed elsewhere. Your draft has been kept." : invalid("recovery") ? "Complete each recovery rule."
+        error={stale ? "Settings changed elsewhere. Your draft has been kept." : invalid("coordination") ? "Choose an authority and unique worker project mappings." : invalid("recovery") ? "Complete each recovery rule."
           : !parsed.success ? "Review the highlighted settings before saving." : error || null} onPress={save} />
       {draft && <SettingsAction label="Discard draft" actionLabel="Reload" onPress={() => {
         edit(undefined); remount(reset + 1); setError(""); void settings.reload();

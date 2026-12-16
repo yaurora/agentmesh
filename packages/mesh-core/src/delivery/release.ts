@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { z } from "zod";
 import type { HostRuntimeAdapter } from "../adapter/host-runtime.js";
 import { MeshError } from "../client/errors.js";
@@ -43,7 +43,8 @@ async function git(cwd: string, args: string[], objects?: string) {
 }
 
 export async function integrateChanges(host: IntegrationHost, runId: string) {
-  const changes = z.array(change).min(1).max(200).safeParse(await host.approvedChanges(id.parse(runId)));
+  const read = async () => z.array(change).min(1).max(200).safeParse(await host.approvedChanges(id.parse(runId)));
+  const changes = await read();
   if (!changes.success) deny("Require verified current outputs and export permission.");
   const remaining = new Map(changes.data.map(task => [task.taskId, task]));
   if (remaining.size !== changes.data.length) deny("Duplicate integration task.");
@@ -78,6 +79,9 @@ export async function integrateChanges(host: IntegrationHost, runId: string) {
       orderedTaskIds.push(taskId);
       remaining.delete(taskId);
     }
+    const current = await read();
+    if (!current.success || !isDeepStrictEqual(current.data, changes.data))
+      deny("The target or approved changes changed during integration. Review the current revision.");
     return { repositories: [...repositories.values()], orderedTaskIds };
   } finally {
     await rm(dir, { recursive: true, force: true });

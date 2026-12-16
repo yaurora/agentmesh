@@ -1,3 +1,4 @@
+import { workScope } from "../delivery/scope.js";
 import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -28,9 +29,8 @@ const job = z.strictObject({
   id: teamId, memberId: teamId, title: label, projectId: teamId, parentId: teamId.optional(),
   baseCommit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).optional(),
   criteria: z.array(label).max(32).optional(),
-  writes: z.array(z.string().max(240).regex(/^[\w.-]+(?:\/[\w.-]+)*$/)
-    .refine(path => path.split("/").every(part => part !== ".." && part !== "." && part !== ".git"))).max(64).optional(),
-  contracts: z.array(teamId).max(32).optional(),
+  writes: workScope.shape.writes.optional(),
+  contracts: workScope.shape.contracts.optional(),
   requires: z.array(teamId).max(64).default([]),
 });
 

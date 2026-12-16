@@ -1,4 +1,5 @@
 import { MeshError } from "../client/errors.js";
+import { WorkRegistry, workClaim, type WorkClaim } from "../delivery/coordination.js";
 import { AdmissionBook } from "../delivery/admission.js";
 import { checkpointInfo, type CheckpointInfo } from "./recovery.js";
 import { RunBook, relayedSchema, type Relayed, assignmentSchema, progressSchema, teamId, type Assignment, type Progress } from "./runs.js";
@@ -35,8 +36,14 @@ export interface MeshTaskRecord {
   state: typeof states[number];
   checkpoint?: CheckpointInfo;
   retired?: boolean;
+  stopReported?: boolean;
   scheduledBase?: string;
   requestedProvider?: string;
+  workAuthority?: string;
+  workBlocked?: boolean;
+  requestDigest?: string;
+  work?: WorkClaim;
+  workVersion?: string;
   spawnClaimed?: boolean;
   assignment?: Assignment;
   confirmedProvider?: string;
@@ -82,7 +89,12 @@ function valid(row: unknown): row is MeshTaskRecord {
     (row.remoteTaskId === undefined || text(row.remoteTaskId)) && optionalText(row.lastSummary, 16000) &&
     (row.scheduledBase === undefined || (typeof row.scheduledBase === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(row.scheduledBase))) &&
     (row.requestedProvider === undefined || teamId.safeParse(row.requestedProvider).success) &&
+    (row.workAuthority === undefined || teamId.safeParse(row.workAuthority).success) &&
+    (row.workBlocked === undefined || typeof row.workBlocked === "boolean") &&
+    (row.requestDigest === undefined || (typeof row.requestDigest === "string" && /^[a-f0-9]{64}$/.test(row.requestDigest))) &&
+    (row.work === undefined ? row.workVersion === undefined : workClaim.safeParse(row.work).success && teamId.safeParse(row.workVersion).success) &&
     (row.spawnClaimed === undefined || typeof row.spawnClaimed === "boolean") &&
+    (row.stopReported === undefined || typeof row.stopReported === "boolean") &&
     (row.retired === undefined || typeof row.retired === "boolean") &&
     (row.checkpoint === undefined || checkpointInfo.safeParse(row.checkpoint).success) &&
     (row.assignment === undefined || assignmentSchema.safeParse(row.assignment).success) &&
@@ -103,12 +115,12 @@ export class MeshTaskStore {
   readonly #listeners = new Set<(record: MeshTaskRecord, previousSeq?: number) => void>();
   #writes = Promise.resolve();
 
-  private constructor(readonly directory: string, readonly runs: RunBook, readonly admission: AdmissionBook) {}
+  private constructor(readonly directory: string, readonly runs: RunBook, readonly admission: AdmissionBook, readonly registry: WorkRegistry) {}
   private get path() { return join(this.directory, "tasks.json"); }
 
   static async open(dir: string) {
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    const store = new MeshTaskStore(dir, await RunBook.open(dir), await AdmissionBook.open(dir));
+    const store = new MeshTaskStore(dir, await RunBook.open(dir), await AdmissionBook.open(dir), await WorkRegistry.open(dir));
     const json = await readFile(store.path, "utf8").catch(error => {
       if (error.code === "ENOENT") return "[]";
       throw error;

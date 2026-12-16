@@ -44,7 +44,7 @@ function install(t) {
   });
   const cleanup = contribute({
     addScreen: add, addWorkspacePanel: add, addComposerPillItem: add, addSettingsScreen: add,
-    addComposerItem: add, addSidebarHeaderItem: add,
+    addComposerItem: add, addSidebarHeaderItem: item => add({ ...item, id: "sidebar-" + item.id }),
     onNotificationOpen(handler) { notify = handler; return () => { notify = undefined; }; },
   });
   const client = new query.QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
@@ -169,4 +169,27 @@ test("team, machine and dependency views retain selection, progress and workspac
     assert.match(text(view), /0 of 2/);
     await choose("Team");
   }
+});
+
+for (const compact of [true,false]) test("coordination shows the blocker and requires a current review · " + (compact ? "compact" : "wide"), async t => {
+  const ui = install(t);
+  const view = await ui.show("mesh", compact);
+  const common = { projectId: "checkout", repositoryId: "shop", caller: "lead", worker: "devbox",
+    base: "a".repeat(40), writes: ["auth"], contracts: [], updated: "2026-01-01T12:00:00Z" };
+  const owner = { ...common, attempt: "first", version: "cafef00d-2222-4222-8222-111111111111",
+    session: "owner", blockedBy: [], state: "active" };
+  const waiting = { ...common, attempt: "second", version: "cafef00d-2222-4222-8222-111111111112",
+    session: "requester", blockedBy: ["first"], state: "blocked" };
+  await ui.send([], [], { coordination: [owner,waiting] });
+  const press = label => act(async () => view.root.findAllByType("Pressable").find(n => n.props.accessibilityLabel === label).props.onPress());
+  assert.match(text(view), /Review overlap/);
+  await press("Review overlap");
+  assert.match(text(view), /owner/);
+  assert.match(text(view), /auth/);
+  await press("Queue");
+  assert.ok(!ui.calls.some(([name]) => name === "mesh.coordinate"));
+  await press("Confirm proposal");
+  assert.deepEqual(ui.calls.at(-1), ["mesh.coordinate", { attempt: "second", version: waiting.version, action: "queue" }]);
+  await ui.send([], [], { coordination: [] });
+  assert.doesNotMatch(text(view), /requester|devbox|Review overlap/);
 });

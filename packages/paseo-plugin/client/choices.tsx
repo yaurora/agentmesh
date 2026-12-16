@@ -71,3 +71,45 @@ function SettingsCardRule({ rule, peers, projects, update, remove }: {
     <SettingsAction label="Recovery rule" actionLabel="Remove" onPress={remove} />
   </>;
 }
+
+type Coordination = NonNullable<MeshSettings["coordination"]>;
+export function CoordinationRules({ policy, peers, local, projects, change }: {
+  policy: Coordination; peers: Option[]; local: string; projects: Option[];
+  change: (policy: Coordination) => void;
+}) {
+  const [generation, bump] = useState(0);
+  const machines = [{ value: "", label: "Choose machine" },
+    ...(local ? [{ value: local, label: "This machine · " + local }] : []), ...peers];
+  return <>
+    <SettingsRow label="Protected projects"
+      hint="Choose one authority for all participants. Give each clone of the same repository the same ID. Unmapped requests on participating workers are denied. Only map trusted workers." />
+    <SettingsSelect label="Reservation authority" value={policy.authority} options={withSaved(machines, [policy.authority])}
+      onValueChange={authority => change({ ...policy, authority })} />
+    {policy.projects.map((rule, index) => {
+      const update = (patch: Partial<typeof rule>) => change({ ...policy, projects: policy.projects.map((p,i) =>
+        i === index ? { ...p, ...patch } : p) });
+      return <Mapping key={generation + ":" + index} {...{ rule, update, machines, local, projects }}
+        remove={() => { bump(generation + 1); change({ ...policy, projects: policy.projects.filter((_,i) => i !== index) }); }} />;
+    })}
+    <SettingsAction label="Another clone" actionLabel="Add project" disabled={policy.projects.length >= 256}
+      onPress={() => change({ ...policy, projects: [...policy.projects, { peerId: "", projectId: "", repositoryId: "" }] })} />
+  </>;
+}
+
+function Mapping({ rule, update, machines, local, projects, remove }: {
+  rule: Coordination["projects"][number]; update: (patch: Partial<Coordination["projects"][number]>) => void;
+  machines: Option[]; local: string; projects: Option[]; remove: () => void;
+}) {
+  return <>
+    <SettingsSelect label="Worker" value={rule.peerId} options={withSaved(machines, [rule.peerId])}
+      onValueChange={peerId => update({ peerId, projectId: "" })} />
+    {rule.peerId === local && local ? <SettingsSelect label="Local project" value={rule.projectId}
+      options={[{ label: "Choose project", value: "" }, ...withSaved(projects, [rule.projectId])]}
+      onValueChange={projectId => update({ projectId })} /> :
+      <SettingsInput key={rule.peerId} label="Worker project ID" initialValue={rule.projectId}
+        hint="Use the project ID approved by the worker owner." onChangeText={projectId => update({ projectId: projectId.trim() })} />}
+    <SettingsInput label="Shared repository ID" initialValue={rule.repositoryId}
+      onChangeText={repositoryId => update({ repositoryId: repositoryId.trim() })} />
+    <SettingsAction label="Clone mapping" actionLabel="Remove" onPress={remove} />
+  </>;
+}
