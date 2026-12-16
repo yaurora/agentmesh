@@ -219,6 +219,15 @@ On 2026-12-15, two Macs on one LAN ran the standalone npm package in isolated Pa
 - **Initial gateway check failed with the environment-only wrapper.** With the composer toggle enabled, a test launcher scoped the real node to an isolated offline gateway. It observed `wrap -- codex` and the gateway created a session. Codex returned the requested marker, yet the gateway's aggregate request and blocked counts were both zero. See the [Codex routing check](#codex-gateway-routing) for the fix and its scope.
 - Inspected the Mesh screen, workspace panel, composer pill and popover, gateway toggle and Settings/Doctor in light and dark Paseo Web layouts at wide and compact widths. A full-length peer ID exposed clipping in the task card. After constraining the heading to its row, the panel and popover displayed the full ID. Doctor now recognizes the pinned node's development version. The packed manifest includes three English screenshots with sample data. Human desktop and mobile sign-off remains open.
 
+#### Two-Mac team and recovery checks
+
+On 2026-12-16, two Macs on one LAN ran the packaged plugin from `1b72aef` in isolated Paseo 0.21.3 homes with peer-bound Agent Mesh nodes. Real Codex processes used scripted loopback model responses. This exercised orchestration, permissions and Git operations without paid inference.
+
+- **Dispatch and progress (#18, #20).** The lead could not release the pending plan. After operator approval, one remote Developer started in a separate worktree. The sample addition test initially returned −1 instead of 5. The worker's first write was denied. After permission was granted, the edit passed the test. The lead's live subscription showed Codex, the Developer role, a permission wait and two of three milestones complete.
+- **Interruption and recovery (#19).** Capture was blocked during the active turn. Terminating the worker's Codex process produced a failed attempt on the lead. After the operator archived the failed agent, the source host saved a local checkpoint. The review matched its base, tree and digest. Confirmation started a new worker on that same remote Mac. Its fresh worktree contained the byte-identical uncommitted edit, the original checkout was clean and the addition test passed again. Repeating confirmation was rejected. Both hosts recorded one completed task with two attempts, the first retired.
+
+This check required the source Mac to remain available. It did not exercise recovery on another host, automatic failover, independent QA, visual rendering or release automation. The remaining milestone was a commit. The sample edit stayed uncommitted, so task completion alone does not establish release readiness.
+
 #### Codex gateway routing
 
 On 2026-12-15, Codex 0.177.4 selected its built-in `openai` provider when the wrapper supplied only environment variables. An isolated `codex app-server` with no account credentials and an outbound HTTPS proxy rejecting connections reached the turn deadline with zero inference requests recorded by the gateway. An explicit Responses provider sent the same public-model request to the gateway and received HTTP 403 in offline mode.
