@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type Peer, type InspectedWorker, workerRpc, matchWorkersRpc } from "../shared/discovery";
 import { PairHostButton } from "./pairing";
 import { options } from "./choices";
+import { TrustControls, relationship, linkLabel, type Relationships } from "./trust";
 import { Diagnostics } from "./settings";
 
 export function machineName(peer: Peer) {
@@ -29,17 +30,20 @@ export type MachineProps = PluginSurfaceProps & {
   delegate: (target: { peerId: string; service: string; projectId: string; provider: string }) => void;
 };
 
-export function MachineCard(props: MachineProps & { details: boolean; expand: (open: boolean) => void }) {
+export function MachineCard(props: MachineProps & Relationships & { details: boolean; expand: (open: boolean) => void }) {
   const { host, theme: { colors, fontSize }, peer, details, expand } = props;
   const [choice, choose] = useState("");
   const services = peer.services.filter(item => item.type === "mcp").map(item => item.name);
-  const service = services.includes(choice) ? choice : services.length === 1 ? services[0] : undefined;
+  const primary = relationship(peer, props.links);
+  const service = services.includes(choice) ? choice : primary?.service ?? (services.length === 1 ? services[0] : undefined);
+  const link = props.links.find(r => r.peerId === peer.peerId && r.service === service);
+  const trusted = link?.state === "trusted" && services.includes(link.service);
   const inspect = useRpc(workerRpc);
   const info = useQuery({
-    queryKey: ["agentmesh", host.id, "machine", props.caller, peer.peerId, service], enabled: details && !!service,
+    queryKey: ["agentmesh", host.id, "machine", props.caller, peer.peerId, service, link?.requestId], enabled: details && trusted,
     queryFn: () => inspect({ peerId: peer.peerId, service: service! }), retry: false, gcTime: 0, refetchInterval: 10_000,
   });
-  const worker = info.isSuccess && info.isFetchedAfterMount && !("denied" in info.data) ? info.data : undefined;
+  const worker = trusted && info.isSuccess && info.isFetchedAfterMount && !("denied" in info.data) ? info.data : undefined;
   const title = { color: colors.foreground, fontSize: fontSize?.lg ?? 16, fontWeight: "600" as const };
   const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 13 };
   const action = { color: colors.foreground, fontSize: fontSize?.base ?? 14, fontWeight: "600" as const };
@@ -50,7 +54,7 @@ export function MachineCard(props: MachineProps & { details: boolean; expand: (o
       <Text selectable style={{ ...title, flexGrow: 1, flexShrink: 1, flexBasis: 130 }}>{machineName(peer)}</Text>
       <View style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 12, backgroundColor: colors.surface2 }}>
         <Text style={{ ...detail, color: info.data && "denied" in info.data ? colors.statusWarning : colors.foreground }}>
-          {info.data && "denied" in info.data ? "Discovery only" : "Discovered"}
+          {info.data && "denied" in info.data ? "Discovery only" : linkLabel(link)}
         </Text>
       </View>
     </View>
@@ -83,7 +87,9 @@ export function MachineCard(props: MachineProps & { details: boolean; expand: (o
         <Text style={detail}>Egress destinations · discovery only. Access depends on mesh policy.</Text>}
       {services.length > 1 && <SettingsSelect label="Paseo service" value={service ?? ""} onValueChange={choose}
         options={[{ label: "Choose a service", value: "" }, ...options(services)]} />}
-      {service && <>
+      {service && <TrustControls key={JSON.stringify([service, link?.requestId, link?.state, link?.phase])} {...props}
+        local={props.caller} peerId={peer.peerId} service={service} link={link} advertised={services.includes(service)} />}
+      {service && trusted && <>
         {info.isPending && <Text style={detail}>Checking shared projects…</Text>}
         {info.isError && <Text style={detail}>Inspection unavailable. Check the service and try again.</Text>}
         {worker && <CapabilityRequest key={"capability:" + service} {...props} service={service} worker={worker}
@@ -98,8 +104,8 @@ export function MachineCard(props: MachineProps & { details: boolean; expand: (o
   </View>;
 }
 
-function CapabilityRequest({ theme: { colors }, host, caller, worker, peer, peers, service, delegate, refreshing, refresh }:
-    MachineProps & { service: string; worker: InspectedWorker; refreshing: boolean; refresh: () => void }) {
+function CapabilityRequest({ theme: { colors }, host, caller, worker, peer, peers, service, delegate, refreshing, refresh, links }:
+    MachineProps & Relationships & { service: string; worker: InspectedWorker; refreshing: boolean; refresh: () => void }) {
   const [project, select] = useState("");
   const [choice, choose] = useState("");
   const [required, edit] = useState("");
@@ -168,7 +174,7 @@ function CapabilityRequest({ theme: { colors }, host, caller, worker, peer, peer
         {results?.excluded.map(item => <Text key={item.peerId} style={detail}>
           {name(item.peerId)} · {["FORBIDDEN","UNAUTHORIZED"].includes(item.reason) ? "Access denied" : item.reason}
         </Text>)}
-        {results?.workers.map(item => <View key={item.peerId} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+        {results?.workers.filter(item => links.some(l => l.peerId === item.peerId && l.service === service && l.state === "trusted")).map(item => <View key={item.peerId} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
           <Text style={{ ...text, flexGrow: 1 }}>Eligible · {name(item.peerId)} · {item.provider} · {item.freeSlots} free</Text>
           <Pressable accessibilityRole="button" onPress={async () => {
             const fresh = await matches.refetch();

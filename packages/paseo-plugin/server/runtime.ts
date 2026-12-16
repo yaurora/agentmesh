@@ -70,6 +70,7 @@ export class PaseoRuntimeAdapter implements TaskHost {
     return this.#owned;
   }
 
+  links: import("@agentmesh/core").PeerLinks | undefined;
   policy = meshSettings.schema.parse({});
 
   async createNativePairingOffer() {
@@ -127,14 +128,21 @@ export class PaseoRuntimeAdapter implements TaskHost {
     return (await api.providers.listAvailable()).providers.some(p => p.provider === provider && p.available);
   }
 
-  async spawnAgent(request: { workspaceId: string; title: string; prompt: string; idempotencyKey: string }) {
-    const { workspaceId, ...options } = request;
+  async spawnAgent(request: Parameters<TaskHost["spawnAgent"]>[0]) {
+    const { workspaceId, origin, ...options } = request;
+    const links = this.links;
     const api = await this.#api();
     const { defaultProvider, defaultModel, toolPolicy, enableGatewayWrap } = this.policy;
     const model = defaultModel ?? (await api.providers.listModels(defaultProvider)).models?.find(row => row.isDefault && row.isSelectable !== false)?.id;
     if (!model) throw new MeshError("SPAWN_REJECTED", "Configure an inbound model.");
+    const full = defaultProvider === "codex" && toolPolicy.unmatched !== "deny" &&
+      this.policy.allowedProjectIds.includes(origin.project) && await links?.allowsUnattended(origin, origin.project)
+        .catch(() => { throw new MeshError("SPAWN_REJECTED", "Verify the trusted peer and unattended project grant."); });
+    if (full && !(await api.providers.listModes(defaultProvider).catch(() => undefined))?.modes?.some(mode => mode.id === "full-access"))
+      throw new MeshError("SPAWN_REJECTED", "Codex Full Access is unavailable on this worker.");
+    if (!links || links !== this.links || (full && !links.isCurrent(origin, full))) throw new MeshError("SPAWN_REJECTED", "Worker settings changed.");
     const agent = await api.workspaces.ref(workspaceId).agents.create({
-      ...options, config: { provider: defaultProvider + "/" + model, toolPolicy },
+      ...options, config: { provider: defaultProvider + "/" + model, ...(full ? { modeId: "full-access" } : { toolPolicy }) },
     });
     const provider = agent.current?.()?.provider;
     // Optional routing metadata must not cause a second launch after successful creation.

@@ -1,3 +1,4 @@
+import type { PeerLinks } from "./links.js";
 import { audit } from "../tasks/audit.js";
 import { timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
@@ -19,6 +20,7 @@ export interface PairingPolicy {
 }
 
 export interface InspectionConfig {
+  links?: PeerLinks;
   pairing?: PairingPolicy;
   dataDir: string;
   port: number;
@@ -76,9 +78,19 @@ async function handle(req: IncomingMessage, res: ServerResponse, config: Inspect
   if (method === "ping") return reply({ result: {} });
   if (method === "tools/list") {
     const extra = config.tasks ? taskTools.map(name => ({ name, inputSchema: { type: "object" } })) : [];
+    if (config.links) extra.push({ name: "mesh_peer_trust", inputSchema: { type: "object" } });
     const pairing = config.pairing && config.host.createNativePairingOffer ? [{ name: "mesh_request_host_pairing",
       inputSchema: { type: "object", properties: {}, additionalProperties: false } }] : [];
     return reply({ result: { tools: [...tools, ...extra, ...pairing] } });
+  }
+  if (method === "tools/call" && object(params) && params.name === "mesh_peer_trust") {
+    if (config.links && caller.peerId) {
+      try {
+        const data = await config.links.receive(caller.peerId, params.arguments);
+        return reply({ result: { structuredContent: data, content: [{ type: "text", text: JSON.stringify(data) }] } });
+      } catch { /* Do not disclose relationship data to an unverified caller. */ }
+    }
+    return reply({ error: { code: -32003, message: "Cannot verify peer relationship." } }, 403);
   }
   if (method === "tools/call" && object(params) && params.name === "mesh_request_host_pairing") {
     const deny = () => reply({ error: { code: -32003, message: "Pairing is not authorized." } }, 403);

@@ -121,7 +121,7 @@ function Dashboard(props: PluginScreenProps) {
             <Text accessibilityRole="header" style={section}>Machine mesh</Text>
             <View style={row}>
               <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.statusSuccess }} />
-              <Text style={detail}>Connected · {peers.length} {peers.length === 1 ? "peer" : "peers"}</Text>
+              <Text style={detail}>Discovered · {peers.length} {peers.length === 1 ? "peer" : "peers"}</Text>
               {status && status.zone && <Text style={detail}>Trust zone · {status.zone}</Text>}
             </View>
           </View>
@@ -132,6 +132,7 @@ function Dashboard(props: PluginScreenProps) {
         </View>
         {guide && <ConnectGuide {...props} />}
         <MachineMap {...props} key={data.localPeerId} peers={peers} caller={data.localPeerId}
+          runs={live.runs} stale={live.status !== "live"} openTeam={openTeam}
           local={() => expand(true)} connection={<>{connectionButton}{connection}</>}
           delegate={target => { plan(target); switchTo("Teams"); }} />
       </>}

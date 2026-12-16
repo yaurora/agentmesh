@@ -12,10 +12,28 @@ import { registerTasks } from "./server/tasks";
 import { registerBridge } from "./server/bridge";
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
 import { discovery, discoveryStatus } from "./server/discovery";
+import { linksRpc, trustRpc } from "./shared/trust";
 import { peersRpc, statusRpc } from "./shared/discovery";
 
 export default function contribute(server: PluginServerContext) {
   const runtime = registerBridge(server);
+  function unattendedProjects() {
+    const settings = runtime.values;
+    return settings?.defaultProvider === "codex" && settings.toolPolicy.unmatched !== "deny" ? settings.allowedProjectIds : [];
+  }
+  server.handle(linksRpc, ({ local }) => {
+    if (!runtime.links) throw new Error("Wait for the mesh bridge.");
+    return { links: runtime.links.list(local), projects: unattendedProjects() };
+  });
+  server.handle(trustRpc, async input => {
+    const { links } = runtime;
+    if (!links) throw new Error("Wait for the mesh bridge.");
+    if (input.projects && (!["request", "approve"].includes(input.action) ||
+        input.projects.some(project => !unattendedProjects().includes(project)))) throw new Error("Review shared projects and provider policy.");
+    const result = await links.act(input);
+    if (links !== runtime.links) throw new Error("Refresh the active mesh host.");
+    return result;
+  });
   const quality = registerQuality(server, runtime);
   registerRelease(server, runtime, quality);
   registerKnowledge(server, runtime, quality);

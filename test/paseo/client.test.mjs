@@ -168,6 +168,8 @@ test("the screen distinguishes startup, failure and zero matches across host swi
 test("Mesh identity mismatch requires tapping the confirmation modal before replacing the pin", async t => {
   const requests = [];
   const host = clientHost(t, async (name, input) => {
+    if (name === "mesh.links") return { projects: [], links: [{ peerId: "builder", name: "builder", service: "paseo",
+      state: "trusted", phase: "mutual", projects: [], history: [], at: Date.now() }] };
     if (name === "mesh.paired") return { peerIds: ["builder"] };
     if (name === "mesh.pair") {
       requests.push(input);

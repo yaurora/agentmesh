@@ -1,4 +1,4 @@
-import { A2AClient, AgentMeshClient, startInspectionBridge, MeshTaskStore, TaskCoordinator, type MeshTaskRecord } from "@agentmesh/core";
+import { PeerLinks, A2AClient, AgentMeshClient, startInspectionBridge, MeshTaskStore, TaskCoordinator, type MeshTaskRecord } from "@agentmesh/core";
 import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/server";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -16,6 +16,7 @@ export function registerBridge(server: PluginServerContext) {
   let values: MeshSettings | undefined;
   let a2a: A2AClient | undefined;
   let tasks: TaskCoordinator | undefined;
+  let links: PeerLinks | undefined;
   let store: MeshTaskStore | undefined;
   const listeners = new Set<(record?: MeshTaskRecord) => void>();
   let client: AgentMeshClient | null | undefined;
@@ -31,6 +32,8 @@ export function registerBridge(server: PluginServerContext) {
     a2a = undefined;
     tasks?.stop();
     tasks = undefined;
+    const stopped = links?.stop();
+    links = host.links = undefined;
     for (const listener of listeners) listener();
     client?.stop();
     const closing = bridge?.close();
@@ -40,6 +43,7 @@ export function registerBridge(server: PluginServerContext) {
     if (values) gateway.configure(values);
     pending = pending.then(async () => {
       await closing;
+      await stopped;
       if (current !== generation) return;
       if (state?.status !== "ready") {
         if (state) client = null;
@@ -70,7 +74,11 @@ export function registerBridge(server: PluginServerContext) {
       }
       if (current !== generation) return;
       const coordinator = new TaskCoordinator({ client, host, store, allowedProjectIds, coordination: state.values.coordination, recovery: state.values.recovery, serviceName: state.values.mcpServiceName });
+      const nextLinks = await PeerLinks.open(client, state.values.mcpServiceName, dataDir);
+      if (current !== generation) return;
+      links = host.links = nextLinks;
       const next = await startInspectionBridge({
+        links,
         client, host, tasks: coordinator, dataDir, port: bridgePort, allowedProjectIds, pairing: state.values.pairing,
       });
       if (current !== generation) return next.close();
@@ -85,6 +93,7 @@ export function registerBridge(server: PluginServerContext) {
       for (const listener of listeners) listener();
     }).catch(() => {
       if (current !== generation) return;
+      links = host.links = undefined;
       bridgeFailed = true;
       client?.stop();
       client = undefined;
@@ -103,6 +112,7 @@ export function registerBridge(server: PluginServerContext) {
     host, dataDir, gateway, settingsLoaded,
     get values() { return values; },
     get a2a() { return a2a; },
+    get links() { return links; },
     get tasks() { return tasks; },
     subscribeTasks(listener: (record?: MeshTaskRecord) => void) {
       listeners.add(listener);
