@@ -43,7 +43,7 @@ On wide screens, place the team graph beside the selected member’s inspector. 
 | Surface | What the user sees and can do |
 | --- | --- |
 | Overview | Start with a goal or resume an existing run. Show decisions needing input first, then active outcomes, recent results and any loss of recovery coverage. Each item opens the affected task or plan. |
-| Machines | Use an interactive map centered on the local host. Select a machine to inspect its services and access. Draw links for discovered peers only. Guide enrollment, show verified identity and capabilities, distinguish unavailable discovery from an empty result, and explain why a host cannot take a role. Keep optional native pairing separate from sharing a project or executing work. |
+| Machines | Use an interactive map centered on the local host. Select a machine to inspect its services and access. Use the [connection and trust states](#machine-connection-and-trust) for each pair. Guide enrollment, show verified identity and capabilities, distinguish unavailable discovery from an empty result, and explain why a host cannot take a role. Keep optional native pairing separate from sharing a project or executing work. |
 | Teams · Plan | Enter a goal and constraints from the screen or agent conversation. Show the proposed lead, roles, dependencies, input and output boundaries, machines, providers and placement reasons. Edit any assignment or use the existing manual roster. Review differences before approving. |
 | Teams · Live | Show the goal, completed work, next decision and recovery coverage above the graph. Switch between delegation, machine and dependency views without losing selection. Inspect an attempt, ask for input, open authorized activity, pause dispatch or request a checkpoint. |
 | Teams · Recovery | Show the affected branch, last confirmed contact, saved revision, missing work, old and proposed owners, proof of retirement or isolation, and unresolved effects. Offer only actions whose prerequisites are met. |
@@ -51,6 +51,18 @@ On wide screens, place the team graph beside the selected member’s inspector. 
 | Settings | Explain what this host shares, with whom, where handoffs can be stored and which actions require approval. Use discovered choices for machines, projects and providers. Keep advanced transport details separate. |
 
 The workspace panel and notifications open the same run and selected task. A compact screen shows the same actions inline. Show last-confirmed data with a timestamp during disconnection. Never present a stale client as able to approve, cancel or dispatch. Verify access again before showing retained details.
+
+### Machine connection and trust
+
+These are target behaviors. The [current map](../architecture/design.md#reviewing-a-run-in-paseo) still draws discovery links.
+
+| Evidence for this pair | Map | Inspector |
+| --- | --- | --- |
+| Discovered candidate without a confirmed connection | Gently pulse a color-changing light during discovery. Draw no lines to any machine. | Identify the candidate and advertised services. Distinguish unknown connectivity from a failed check. |
+| Connected without confirmed mutual trust | Draw a dotted line between these two machines. | Show that mutual trust is unconfirmed. One-sided approval is insufficient. |
+| Connected with current trust confirmed in both directions | Draw a solid line between these two machines. | Identify both endpoints and show project and execution permissions separately. |
+
+Use the same state labels on desktop and mobile. Keep a static candidate indicator when reduced motion is requested. Selecting a machine must not create or upgrade a connection. On loss of connection evidence remove the line. On loss of mutual trust evidence keep only a dotted line if the connection remains confirmed. Never infer a link between two remote peers from their visibility to the same local host.
 
 ## User Stories
 
