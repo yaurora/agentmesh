@@ -16,7 +16,7 @@ const task = {
 const colors = { surface0: "#111", surface1: "#222", surface2: "#333", foreground: "#eee",
   foregroundMuted: "#aaa", accent: "#abc", statusDanger: "#f88", statusWarning: "#fc7", statusSuccess: "#7ec", border: "#444" };
 
-function install(t) {
+function install(t, authorityStatus) {
   const parts = new Map();
   const calls = [];
   let notify, push, root, wrapped = false, status = "live";
@@ -36,6 +36,30 @@ function install(t) {
       },
       useRpc: contract => async input => {
         calls.push([contract.name, input]);
+        if (contract.name === "mesh.run-authority") return contract.output.parse(authorityStatus(input));
+        if (contract.name === "mesh.run-result") return contract.output.parse({
+          runId: input.runId, revision: input.revision, goal: "Protect checkout", lead: "new-lead",
+          verified: true, candidateDigest: "c".repeat(64), owner: "lead", next: "Review release separately",
+          releaseAuthorized: false, cost: null, risks: [], decisions: ["Lead changed from agent1 to new-lead"],
+          criteria: [{ title: "No duplicate charge", verdict: "passed", taskId: "api", attempt: "task1",
+            head: "b".repeat(40), projectId: "repo", artifacts: [{ id: "checks", kind: "report", digest: "d".repeat(64) }] }],
+          attempts: [{ taskId: "api", id: "earlier", peer: "old", state: "failed" },
+            { taskId: "api", id: "task1", peer: "builder", state: "completed" }],
+        });
+        if (contract.name === "mesh.lead") {
+          const { previous, runId, revision, action, next } = contract.input.parse(input);
+          return contract.output.parse(action === "candidates"
+            ? { status: "candidates", candidates: [{ id: "pi", title: "QA Lead" }] }
+            : action === "review" ? { status: "reviewed", confirmation: "9a6f437b-b814-42c1-a403-ce6da6b759ab",
+              brief: { previous, runId, revision, next, goal: "Protect checkout", assignments: [{
+                id: "api", title: "Guard retries", role: "Developer", peer: "builder", state: "input_required",
+                questions: ["Which timeout?"], decision: "Operator input required", nextAction: "Run checks", waiting: [],
+              }] } }
+            : { status: "changed", lead: "pi", delivered: true });
+        }
+        if (contract.name === "mesh.replan") return contract.output.parse(input.approve
+          ? { reason: "Started on approved worker." }
+          : { reason: "Insufficient capacity", alternative: { peerId: "other", provider: "pi", base: "a".repeat(40) } });
         if (contract.name === "mesh.task-action") return { entries: ["Review complete"] };
         if (contract.name === "mesh.recovery" && input.action === "inspect") return contract.output.parse({
           status: "inspected", base: "a".repeat(40), tree: "b".repeat(40), digest: "c".repeat(64), availability: "portable",
@@ -217,6 +241,32 @@ function button(view, label) {
 }
 const press = (view, label) => act(async () => button(view, label).props.onPress());
 
+for (const compact of [false, true]) test("coordinator evidence is scoped to the current run and disappears on revocation · " + compact, async t => {
+  const ui = install(t, input => {
+    assert.equal(input.runId, decisionRun.id);
+    if (input.revision === 3) return { state: "waiting" };
+    if (input.revision === 2) return { state: "incomplete", acknowledged: 5 };
+    return { state: "verified", owner: "survivor", acknowledged: 5, transfers: [
+      { from: "first-owner", to: "survivor", epoch: 2, revision: 4 },
+    ] };
+  });
+  const view = await ui.show("mesh-tasks", compact);
+  await ui.send([], [decisionRun]);
+  assert.match(text(view), /Single-host coordination/);
+  const show = revision => ui.send([], [{ ...decisionRun, authorityManaged: true, revision }]);
+  await show(1);
+  assert.match(text(view), /Coordinator · survivor/);
+  assert.match(text(view), /first-owner → survivor/);
+  assert.match(text(view), /Last acknowledged revision · 5/);
+  await show(2);
+  assert.match(text(view), /Waiting for coordinator/);
+  assert.match(text(view), /Last acknowledged revision · 5/);
+  assert.doesNotMatch(text(view), /first-owner/);
+  await show(3);
+  assert.match(text(view), /Waiting for coordinator/);
+  assert.doesNotMatch(text(view), /survivor|Last acknowledged revision/);
+});
+
 for (const compact of [false, true]) test("run decision reveals the affected branch, owner and last confirmed evidence · " + compact, async t => {
   const ui = install(t);
   const view = await ui.show("mesh-tasks", compact);
@@ -340,4 +390,79 @@ test("Overview and workspace panel resolve the same run and decision", async t =
   await press(panel, "Review input · Guard retries");
   await press(panel, "Open in Teams");
   assert.deepEqual(route, { screenId: "mesh", params: { runId: decisionRun.id, taskId: "api", meshTaskId: "task1" } });
+});
+
+for (const compact of [true, false]) test("the inspector blocks an uncertain operation until the original receipt is reconciled · " + compact, async t => {
+  const ui = install(t);
+  const view = await ui.show("mesh-tasks", compact);
+  const render = pendingEffect => ui.send([], [{ ...decisionRun, tasks: [decisionRun.tasks[0], {
+    ...decisionRun.tasks[1], state: "completed", pendingEffect, criteria: ["No duplicate"],
+    outputHead: "a".repeat(40), reviewDigest: "c".repeat(64),
+  }] }]);
+  await render({ kind: "push", owner: "operator", operationId: "b".repeat(64), projectId: "repo" });
+  await press(view, "Reconcile operation · Guard retries");
+  assert.match(text(view), /Unknown push outcome · operator/);
+  assert.ok(!button(view, "Accept reviewed output"));
+  await render(undefined);
+  assert.doesNotMatch(text(view), /Unknown push outcome/);
+  await press(view, "Accept reviewed output");
+  assert.equal(ui.calls.at(-1)[0], "mesh.accept-output");
+  assert.equal(ui.calls.at(-1)[1].reviewDigest, "c".repeat(64));
+});
+
+for (const compact of [true, false]) test("one result follows a changed lead and worker and disappears on revocation · " + compact, async t => {
+  const ui = install(t);
+  const view = await ui.show("mesh-tasks", compact);
+  const run = { ...decisionRun, lead: "new-lead", completed: 1, total: 1, tasks: [{ ...decisionRun.tasks[1], state: "completed" }] };
+  await ui.send([], [run]);
+  await press(view, "Result · Protect checkout");
+  assert.match(text(view), /Verified result/);
+  assert.match(text(view), /No duplicate charge · passed/);
+  assert.match(text(view), /Lead changed from agent1 to new-lead/);
+  assert.match(text(view), /earlier · old · failed/);
+  assert.match(text(view), /task1 · builder · completed/);
+  assert.match(text(view), /report · checks/);
+  assert.match(text(view), /Release requires separate approval/);
+  assert.ok(!ui.calls.some(([name]) => name.includes("release")));
+  await ui.send([], []);
+  assert.doesNotMatch(text(view), /No duplicate charge|new-lead|earlier/);
+});
+
+for (const compact of [true, false]) test("Teams reviews the successor's brief and keeps one run after the lead changes · " + compact, async t => {
+  const ui = install(t);
+  const view = await ui.show("mesh-tasks", compact);
+  await ui.send([task], [decisionRun]);
+  await press(view, "Replace failed lead");
+  await press(view, "Review QA Lead · pi");
+  assert.match(text(view), /Which timeout/);
+  assert.match(text(view), /Operator input required/);
+  assert.match(text(view), /Run checks/);
+  assert.match(text(view), /No approvals/);
+  await press(view, "Confirm lead change");
+  assert.equal(ui.calls.at(-1)[1].action, "confirm");
+  await ui.send([task], [{ ...decisionRun, lead: "pi", leadHistory: [{
+    previous: "agent1", next: "pi", changedAt: "2026-12-16T03:05:00Z",
+  }] }]);
+  assert.match(text(view), /Lead changed · agent1 → pi/);
+  assert.match(text(view), /Guard retries/);
+  assert.doesNotMatch(text(view), /Which timeout/);
+  assert.ok(!button(view, "Confirm lead change"));
+});
+
+for (const compact of [false,true]) test("review a changed placement and preserve uncertain claims · " + compact, async t => {
+  const ui = install(t, () => ({ state: "waiting" }));
+  const view = await ui.show("mesh-tasks", compact);
+  const show = job => ui.send([], [{ ...decisionRun, approval: "approved", expiresAt: Date.now() + 600_000,
+    schedule: { proposal: true, maxParallel: 2, requirements: [], source: "Goal", digest: "c".repeat(64) },
+    tasks: [decisionRun.tasks[0], { ...decisionRun.tasks[1], ...job }] }]);
+  await show({ state: "ready", attempts: [], meshTaskId: undefined });
+  await press(view, "Plan · Approved");
+  await press(view, "Check placement · Guard retries");
+  assert.match(text(view), /Insufficient capacity/);
+  assert.match(text(view), /other · pi/);
+  await press(view, "Approve move and start · Guard retries");
+  assert.equal(ui.calls.filter(([name, input]) => name === "mesh.replan" && input.approve).length, 1);
+  await show({ state: "submitted" });
+  assert.match(text(view), /Reconciling existing claim/);
+  assert.ok(!button(view, "Check placement · Guard retries"));
 });

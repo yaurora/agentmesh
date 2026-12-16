@@ -24,6 +24,7 @@ export class MemoryHost implements HostRuntimeAdapter {
   stopFails = false;
   dead = false;
   idle = false;
+  authorizeLead?: NonNullable<import("../src/index.js").TaskHost["authorizeLead"]>;
   verifyIsolation?: NonNullable<import("../src/index.js").TaskHost["verifyIsolation"]>;
   disabled = new Set<string>();
   async sendPrompt(id: string, prompt: string, behavior: string) {
@@ -103,6 +104,7 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp", peerI
   const faults = new Map<string, { status: number; body?: unknown }>();
   const a2a = new Map<string, { port: number; token: string }>();
   const targets = new Map<string, { port: number; token: string }>();
+  const dropReply = new Set<string>();
   const scoped: string[] = [];
   const grants = new Map<string, { peer: string; service: string; tool?: string }>();
   const requests: string[] = [];
@@ -182,6 +184,10 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp", peerI
           accept: "application/json, text/event-stream", "x-peer-id": peerId,
         },
       }, upstream => {
+        if (grant && grant.tool && req.headers["mcp-protocol-version"] && upstream.statusCode === 200 && dropReply.delete(grant.tool)) {
+          upstream.resume();
+          return res.destroy();
+        }
         res.writeHead(upstream.statusCode!, upstream.headers);
         upstream.pipe(res);
       });
@@ -233,5 +239,5 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp", peerI
   const address = server.address()!;
   if (typeof address === "string") await chmod(socket, 0o600);
   const client = new AgentMeshClient(typeof address === "string" ? { dataDir } : { dataDir, transport: "tcp", port: address.port });
-  return { client, scoped, grants, a2a, targets, requests, faults, catalog, socket, token, server, dataDir };
+  return { client, scoped, dropReply, grants, a2a, targets, requests, faults, catalog, socket, token, server, dataDir };
 }

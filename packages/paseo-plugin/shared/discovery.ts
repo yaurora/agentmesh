@@ -48,6 +48,7 @@ export const workerInfo = z.object({
   peerId: id, runtime: id, supportsNativePairing: z.boolean(),
   allowlistedProjects: z.array(z.object({ projectId: id, name: z.string().max(512) })),
   placement: z.object({
+    bases: z.record(id, z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)).optional(),
     providers: z.array(z.object({ id, freeSlots: z.int().nonnegative().optional() })).max(256),
     tools: z.array(id).max(256).optional(), isolation: z.boolean().optional(), enforcesSpendLimit: z.boolean().optional(),
   }).optional(),
@@ -57,7 +58,7 @@ export const remoteInfo = workerInfo.extend({
 });
 export const workerRpc = defineRpc({
   name: "mesh.worker",
-  input: z.strictObject({ peerId: id, service: id }),
+  input: z.strictObject({ peerId: id, service: id, includeBases: z.boolean().optional() }),
   output: z.union([z.object({ denied: z.literal(true) }), workerInfo.extend({
     handoffs: z.array(z.object({ projectId: id, remote: mode.optional(), local: mode.optional(), matched: z.boolean() })).optional(),
   })]),

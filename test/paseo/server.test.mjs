@@ -4,7 +4,7 @@ import { serverHost } from "./host.mjs";
 import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
 
 const name = "mesh_discover_peers";
-const taskTools = ["mesh_recommend_workers", "mesh_plan_run", "mesh_run_status", "mesh_report_progress", "mesh_bind_a2a", "mesh_call_a2a", "mesh_spawn_task", "mesh_send_task", "mesh_task_status", "mesh_cancel_task"];
+const taskTools = ["mesh_recommend_workers", "mesh_propose_run", "mesh_plan_run", "mesh_run_status", "mesh_report_progress", "mesh_bind_a2a", "mesh_call_a2a", "mesh_spawn_task", "mesh_send_task", "mesh_task_status", "mesh_cancel_task"];
 
 test("tool and RPC share the latest filtered snapshot without fetching during open", { skip: process.platform === "win32" }, async t => {
   const node = await startNode(t, "unix");

@@ -51,11 +51,14 @@ test("recovery requires reviewing the destination and reconciling effects again 
       useRpc: contract => async input => {
         assert.equal(contract.name, "mesh.recovery");
         calls.push(contract.input.parse(input));
+        if (input.action === "destinations") return contract.output.parse({ status: "eligible", destinations:
+          ["pi", "codex"].map(provider => ({ peerId: "builder", projectId: "alpha", provider })) });
         if (input.action === "confirm") return { status: "started", meshTaskId: "second" };
         const checkpoint = { base: "a".repeat(40), tree: "b".repeat(40), digest: "c".repeat(64), availability: "portable" };
         return contract.output.parse(input.action === "capture"
           ? { status: "saved", ...checkpoint }
-          : { status: "prepared", ...checkpoint, destination: input.destination, planId });
+          : { status: "prepared", ...checkpoint, destination: input.destination, planId,
+            previousPeer: "builder", remainingChecks: ["Test timeout"], effects: ["Push 52"], uncovered: true });
       },
     },
   });
@@ -80,14 +83,21 @@ test("recovery requires reviewing the destination and reconciling effects again 
     await choose(compact ? "Login" : "Inspect Login · feature");
     await choose("Request checkpoint");
     assert.equal(calls.at(-1).action, "capture");
+    await act(async () => push({ tasks: [], runs: [{ ...run, tasks: [{ ...run.tasks[0], checkpoint: {
+      base: "a".repeat(40), tree: "b".repeat(40), digest: "c".repeat(64), availability: "portable",
+      acknowledgedAt: "2026-12-15T12:00:00Z" } }] }] }));
     await choose("Review recovery");
+    await choose("Select builder · alpha · pi");
+    assert.match(JSON.stringify(root.toJSON()), /Test timeout/);
+    assert.match(JSON.stringify(root.toJSON()), /Push 52/);
+    assert.match(JSON.stringify(root.toJSON()), /Newer work at risk/);
     assert.deepEqual(calls.at(-1).destination, { peerId: "builder", projectId: "alpha", provider: "pi" });
     assert.ok(button("Confirm recovery").props.disabled);
     await choose("External effects reconciled");
-    const provider = root.root.findAllByType("SettingsInput").find(item => item.props.label === "Provider");
-    await act(async () => provider.props.onChangeText("codex"));
+    await choose("Discard plan");
     assert.ok(!button("Confirm recovery"));
     await choose("Review recovery");
+    await choose("Select builder · alpha · codex");
     assert.ok(button("Confirm recovery").props.disabled);
     await choose("External effects reconciled");
     await choose("Confirm recovery");
@@ -112,6 +122,7 @@ async function recoverWorker(t, mode) {
   const portable = mode === "portable";
   const lead = await startNode(t, "tcp", "lead");
   const worker = await startNode(t, "tcp", "builder");
+  lead.catalog.mcp = ["builder", "replacement"].map(peer_id => ({ peer_id, srv_name: "paseo" }));
   const replacement = portable ? await startNode(t, "tcp", "replacement") : worker;
   const repo = join(worker.dataDir, "repo");
   const fresh = join(replacement.dataDir, "fresh");
@@ -126,8 +137,9 @@ async function recoverWorker(t, mode) {
     const workspaces = [];
     const paseo = {
       agents: { ref: id => agents.find(item => item.id === id) ?? { async send() {} } },
+      config: { async get() { return { config: {} }; } },
       providers: { async listAvailable() { return { providers: [{ provider: "codex", available: true }] }; } },
-      projects: { async list() { return { projects: [{ projectId: "alpha", projectRootPath: directory }] }; } },
+      projects: { async list() { return { projects: [{ projectId: "alpha", projectDisplayName: "Alpha", projectRootPath: directory }] }; } },
       workspaces: {
         async create() {
           const cwd = workspaces.length ? fresh : directory;
@@ -215,9 +227,24 @@ async function recoverWorker(t, mode) {
     assert.equal((await recover({ action: "prepare", destination })).status, "blocked");
     destination.peerId = "builder";
   }
+  const choices = await recover({ action: "destinations" });
+  assert.equal(choices.status, "eligible", choices.reason);
+  assert.deepEqual(choices.destinations, portable ? [{ ...destination, peerId: "builder" }, destination] : [destination]);
   const review = await recover({ action: "prepare", destination });
   assert.equal(review.status, "prepared", review.reason);
+  assert.equal(review.previousPeer, "builder");
+  assert.deepEqual(review.remainingChecks, ["Work preserved"]);
+  assert.equal(review.capturedAt, saved.capturedAt);
   const confirm = { action: "confirm", destination, planId: review.planId, effectsResolved: true };
+  const changedOperator = await a.server.rpc("mesh.recovery", { ...assignment, meshTaskId, ...confirm }, {});
+  assert.equal(changedOperator.status, "blocked");
+  if (portable) {
+    lead.catalog.mcp.pop();
+    assert.equal((await recover(confirm)).status, "blocked");
+    assert.equal(agents.length, 1);
+    lead.catalog.mcp.push({ peer_id: "replacement", srv_name: "paseo" });
+    confirm.planId = (await recover({ action: "prepare", destination })).planId;
+  }
   const started = await recover(confirm);
   assert.equal(started.status, "started", started.reason);
   await assert.rejects(recover(confirm));
@@ -251,3 +278,55 @@ async function recoverWorker(t, mode) {
   await assert.rejects(a.server.rpc("mesh.quality", verdict));
   assert.equal((await preview()).status, "verified");
 }
+
+test("an operator can review and confirm a failed local lead without transferring approval or agent tools", async t => {
+  const node = await startNode(t, "tcp", "lead");
+  const messages = [];
+  const previous = { id: "local-agent", status: "running", workspaceId: "ws" };
+  const next = { id: "new-lead", status: "idle", workspaceId: "ws", pendingPermissions: [], title: "PI" };
+  const other = { ...next, id: "unrelated", workspaceId: "different" };
+  const sessions = [previous, next, other];
+  const paseo = { agents: {
+    ref(id) { return {
+      async refresh() { return { agent: sessions.find(agent => agent.id === id) }; },
+      async send(prompt) { messages.push([id, prompt]); },
+    }; },
+    async list() { return { entries: sessions.map(agent => ({ agent })), pageInfo: { hasMore: false } }; },
+  } };
+  const server = await serverHost(t, node.dataDir, { paseo, settings: {
+    nodeTransport: "tcp", nodePort: node.server.address().port, allowedProjectIds: ["alpha"],
+  } });
+  await t.waitFor(async () => assert.equal((await server.rpc("mesh.status")).ready, true));
+  const { tools } = await server.open();
+  assert.ok(!tools.some(tool => /replace_lead|approve_plan/.test(tool.name)));
+  const plan = tools.find(tool => tool.name === "mesh_plan_run");
+  const { structuredContent: run } = await plan.execute(plan.input.parse({
+    title: "Protect checkout", members: [{ id: "qa", role: "QA", peerId: "builder" }],
+    tasks: [{ id: "test", memberId: "qa", title: "Run checks", projectId: "alpha" }],
+  }), { paseo, agent: previous });
+  const scope = { runId: run.id, revision: run.revision, previous: previous.id };
+  const act = input => server.rpc("mesh.lead", { ...scope, ...input });
+  const review = next => act({ action: "review", next });
+  assert.equal((await review(next.id)).status, "blocked");
+  previous.status = "closed";
+  assert.equal((await review(other.id)).status, "blocked");
+  const choices = await act({ action: "candidates" });
+  assert.deepEqual(choices.candidates.map(c => c.id), [next.id]);
+  const stale = await review(next.id);
+  assert.equal(stale.status, "reviewed");
+  assert.equal(stale.brief.goal, run.title);
+  assert.equal(stale.brief.assignments[0].role, "QA");
+  next.status = "running";
+  assert.equal((await act({ action: "confirm", confirmation: stale.confirmation })).status, "blocked");
+  assert.equal(messages.length, 0);
+  next.status = "idle";
+  const { confirmation } = await review(next.id);
+  const confirm = () => act({ action: "confirm", confirmation });
+  assert.deepEqual(await confirm(), { status: "changed", lead: next.id, delivered: true });
+  assert.equal((await confirm()).status, "blocked");
+  assert.equal(messages.length, 1);
+  const status = tools.find(tool => tool.name === "mesh_run_status");
+  assert.equal((await server.execute(status, { runId: run.id })).isError, true);
+  const updated = await status.execute({ runId: run.id }, { paseo, agent: next });
+  assert.equal(updated.structuredContent.leadHistory[0].previous, previous.id);
+});

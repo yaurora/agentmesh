@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import type { AgentMeshClient } from "../client/discovery.js";
 import { MeshError } from "../client/errors.js";
-import { assignmentSchema, teamId } from "./runs.js";
+import { assignedByLead, assignmentSchema, teamId } from "./runs.js";
 import { handoffBrief, intent, briefNotes } from "./brief.js";
 import { captureCheckpoint, restoreCheckpoint, verifyCheckpoint, type Checkpoint } from "./checkpoint.js";
 import type { TaskHost } from "./coordinator.js";
@@ -71,7 +71,7 @@ async function load(store: MeshTaskStore, digest: string) {
 function verifyCopy(store: MeshTaskStore, row: MeshTaskRecord, info: CheckpointInfo, copy: Checkpoint) {
   const run = store.runs.list(row.callerPeerId).find(r => r.id === row.assignment?.runId);
   const task = run?.tasks.find(t => t.id === row.assignment?.taskId);
-  if (!run || !task || run.lead !== row.callerAgentId) block();
+  if (!run || !task || !assignedByLead(run, row.callerAgentId)) block();
   const brief = copy.brief;
   if (!brief || brief.attempt !== row.meshTaskId || brief.source !== row.calleePeerId ||
       brief.coordinator !== row.callerPeerId || brief.projectId !== row.projectId ||
@@ -94,7 +94,7 @@ export async function verifySavedCoverage(store: MeshTaskStore, row: MeshTaskRec
   }
 }
 
-type Review = { taskId: string; seq: number; revision: number; digest: string; target: Destination; expires: number };
+type Review = { lead: string; taskId: string; seq: number; revision: number; digest: string; target: Destination; expires: number };
 
 export class Recovery {
   // Losing a pending human confirmation is safe. Persist the claim before any execution.
@@ -126,7 +126,7 @@ export class Recovery {
         !row.remoteAgentId || row.retired) block();
     const run = store.runs.list(row.callerPeerId).find(r => r.id === row.assignment!.runId);
     const task = run?.tasks.find(t => t.id === row.assignment!.taskId);
-    if (!run || run.lead !== row.callerAgentId || !task) block();
+    if (!run || !assignedByLead(run, row.callerAgentId) || !task) block();
     return { row, run, task, grant: this.grant(row.calleePeerId, row.projectId) };
   }
 
@@ -190,7 +190,7 @@ export class Recovery {
   prepare(id: string, input: Destination) {
     const { run, row, grant } = this.source(id);
     const target = destination.parse(input);
-    if (!(row.state === "failed" || (row.stale && row.state === "working")) || !row.checkpoint) block("Waiting for stop confirmation and a verified checkpoint.");
+    if (run.cancelRequested || !(row.state === "failed" || (row.stale && row.state === "working")) || !row.checkpoint) block("Waiting for stop confirmation and a verified checkpoint.");
     if (!this.coverage(row)) block();
     const same = target.peerId === row.calleePeerId && target.projectId === row.projectId;
     const next = this.grant(target.peerId, target.projectId);
@@ -200,7 +200,7 @@ export class Recovery {
     for (const [key, review] of this.reviews) {
       if (review.taskId === id || review.expires < Date.now()) this.reviews.delete(key);
     }
-    this.reviews.set(confirmation, { taskId: id, target, seq: row.lastSeq, digest: row.checkpoint.digest,
+    this.reviews.set(confirmation, { lead: run.lead, taskId: id, target, seq: row.lastSeq, digest: row.checkpoint.digest,
       revision: run.revision, expires: Date.now() + 300_000 });
     return { ...row.checkpoint, confirmation };
   }
@@ -216,7 +216,7 @@ export class Recovery {
     const { taskId, target, digest } = review;
     const { run, row, grant, task } = this.source(taskId);
     if (!row.checkpoint || row.checkpoint.repositoryId !== grant.repositoryId || row.checkpoint.digest !== digest || row.lastSeq !== review.seq ||
-        review.revision !== run.revision || review.expires < Date.now()) block();
+        review.lead !== run.lead || review.revision !== run.revision || review.expires < Date.now()) block();
     if (row.state !== "failed" && !(offline && row.stale && row.state === "working")) block("Waiting for stop confirmation.");
     const policy = this.config.coordination;
     if (row.workAuthority !== policy?.authority || (policy && !policy.projects.some(p =>

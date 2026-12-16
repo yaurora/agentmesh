@@ -212,9 +212,23 @@ function health(entry: RecordEntry, action: Action) {
 
 export class ReleaseCoordinator {
   private pending = Promise.resolve();
-  private constructor(private path: string, private host: ReleaseHost, private history: RecordEntry[]) {}
+  private readonly listeners = new Set<() => void>();
+  private constructor(private path: string, private broker: ReleaseHost | undefined, private history: RecordEntry[]) {}
 
-  static async open(dir: string, host: ReleaseHost) {
+  // A draft-only installation can observe unresolved effects, never execute them.
+  private get host() { return this.broker ?? deny("An authorized delivery broker is required."); }
+
+  subscribe(listener: () => void) {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  pendingEffect(runId: string, projectId: string) {
+    const row = this.history.find(r => r.runId === runId && r.projectId === projectId && !r.receipt);
+    if (row) return { operationId: row.operationId, kind: row.kind, owner: row.operatorId, projectId };
+  }
+
+  static async open(dir: string, host?: ReleaseHost) {
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const path = join(dir, "releases.json");
     const text = await readFile(path, "utf8").catch(error => {
@@ -237,6 +251,7 @@ export class ReleaseCoordinator {
       await writeFile(temp, JSON.stringify(rows), { flag: "wx", mode: 0o600 });
       await rename(temp, this.path);
       this.history = rows;
+      for (const listener of this.listeners) listener();
     } finally {
       await rm(temp, { force: true });
     }

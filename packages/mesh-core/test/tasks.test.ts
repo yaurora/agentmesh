@@ -497,6 +497,115 @@ test("a still-running offline writer needs independent enforcement before its re
   assert.equal(a.tasks.teams()[0]?.completed, 0);
 });
 
+test("lead replacement pauses approved dispatch and cannot reopen a canceled plan", async t => {
+  const { a } = await taskPair(t);
+  const run = await a.tasks.plan("old", { title: "Checkout",
+    members: [{ id: "qa", role: "QA", peerId: "b", provider: "model" }],
+    tasks: [{ id: "check", memberId: "qa", projectId: "alpha", title: "Check", requires: [],
+      criteria: ["Safe"], baseCommit: "a".repeat(40) }],
+    schedule: { source: "Reviewed", digest: "f".repeat(64), maxParallel: 1,
+      requirements: [{ id: "guard", text: "Proof", criteria: ["Safe"] }] } }, "ws");
+  a.host.authorizeLead = async () => true;
+  await a.tasks.reviewPlan(run.id, 1, "approve");
+  const review = await a.tasks.reviewLead(run.id, 2, "new");
+  await a.tasks.replaceLead(review.confirmation);
+  assert.equal(a.tasks.teams()[0]?.approval, "paused");
+  await assert.rejects(a.tasks.release(run.id, 2));
+  await a.tasks.cancelPlan(run.id, 2);
+  await assert.rejects(a.tasks.reviewLead(run.id, 3, "newer"));
+});
+
+test("lead replacement preserves active workers, pending decisions, reviewed context and current role scope", async t => {
+  const { a, b, meshTaskId } = await portableTeam(t);
+  b.host.idle = true;
+  await b.tasks.progress("agent-1", { phase: "Review", milestones: [], brief: {
+    decisions: [], inputs: [], checks: [], questions: ["Required retention?"], effects: [], nextAction: "Run retry checks", omissions: [] } });
+  await t.waitFor(() => assert.equal(a.store.get(meshTaskId)?.progress?.phase, "Review"));
+  await a.tasks.checkpoint(meshTaskId);
+  b.host.idle = false;
+  const [run] = a.tasks.teams();
+  const review = () => a.tasks.reviewLead(run!.id, run!.revision, "successor");
+  await assert.rejects(review(), { code: "FORBIDDEN" });
+  let authorized = true;
+  a.host.authorizeLead = async grant => authorized && grant.previous === "lead" && grant.next === "successor";
+  const revoked = await review();
+  authorized = false;
+  await assert.rejects(a.tasks.replaceLead(revoked.confirmation), { code: "FORBIDDEN" });
+  authorized = true;
+  const changed = await review();
+  await b.tasks.permission("agent-1", { permissionId: "do-not-transfer", toolName: "shell", kind: "tool",
+    description: "private session contents" });
+  await t.waitFor(() => assert.equal(a.store.get(meshTaskId)?.state, "input_required"));
+  await assert.rejects(a.tasks.replaceLead(changed.confirmation), { code: "FORBIDDEN" });
+  const plan = await review();
+  const brief = JSON.stringify(plan.brief);
+  assert.match(brief, /Required retention/);
+  assert.match(brief, /Run retry checks/);
+  assert.match(brief, /input_required/);
+  assert.doesNotMatch(brief, /do-not-transfer|private session contents/);
+  const results = await Promise.allSettled([a.tasks.replaceLead(plan.confirmation), a.tasks.replaceLead(plan.confirmation)]);
+  assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
+  assert.equal(a.host.prompts.length, 1);
+  assert.equal(a.host.prompts[0]![0], "successor");
+  assert.match(a.host.prompts[0]![1]!, /Run retry checks/);
+  assert.equal(a.store.get(meshTaskId)?.pendingPermission?.permissionId, "do-not-transfer");
+  const reopened = new TaskCoordinator({ ...a.config, store: await MeshTaskStore.open(a.node.dataDir) });
+  const after = reopened.teams()[0]!;
+  assert.equal(after.id, run!.id);
+  assert.equal(after.revision, run!.revision);
+  assert.equal(after.owner, run!.owner);
+  assert.equal(after.lead, "successor");
+  assert.equal(after.leadHistory?.[0]?.previous, "lead");
+  assert.equal(after.tasks[0]?.agentId, "agent-1");
+  assert.equal(after.tasks[0]?.meshTaskId, meshTaskId);
+  assert.equal(after.tasks[0]?.attempts.length, 1);
+  assert.equal((await reopened.inspectCheckpoint(meshTaskId)).brief.task, "Recover me");
+  await assert.rejects(reopened.spawn("lead", { ...spawn, assignment: { runId: run!.id, revision: 1, taskId: "fix" } }));
+  assert.equal(b.host.spawns.length, 1);
+  const result = { meshTaskId, seq: 99, state: "completed", lastSummary: "Done" };
+  await reopened.callback("b", result);
+  await reopened.callback("b", result);
+  assert.deepEqual(a.host.wakeups.filter(w => w[0] === "successor"), [["successor", "Done"]]);
+  assert.ok(!a.host.wakeups.some(w => w[0] === "lead" && w[1] === "Done"));
+});
+
+test("racing restores and a lost response reconcile one attempt and retain only historical late output", async t => {
+  const { a, b, c, prepare, meshTaskId } = await portableTeam(t);
+  b.host.idle = true;
+  await a.tasks.checkpoint(meshTaskId);
+  b.host.idle = false;
+  a.node.faults.set("/mesh/b/mcp/paseo", { status: 503 });
+  await a.tasks.reconcile();
+  a.host.verifyIsolation = async proof => {
+    b.host.disabled.add(proof.executionId);
+    return { ...proof, enforcement: "writes-and-resume-disabled" };
+  };
+  const { confirmation } = await prepare();
+  a.node.dropReply.add("mesh_restore");
+  const results = await Promise.allSettled([a.tasks.recover(confirmation, true), a.tasks.recover(confirmation, true)]);
+  assert.ok(results.every(result => result.status === "rejected"));
+  assert.equal(c.host.spawns.length, 1);
+  assert.equal(c.host.created.length, 1);
+  const reopened = new TaskCoordinator({ ...a.config, store: await MeshTaskStore.open(a.node.dataDir) });
+  await reopened.reconcile();
+  const current = () => reopened.teams()[0]!.tasks[0]!;
+  assert.equal(current().state, "working");
+  assert.equal(current().confirmedProvider, "replacement");
+  assert.equal(current().attempts.length, 2);
+  await assert.rejects(reopened.send(meshTaskId, "Write", "queue"));
+  await assert.rejects(reopened.respondPermission({ meshTaskId, permissionId: "old", decision: "allow" }));
+  await reopened.callback("b", { meshTaskId, seq: 99, state: "completed", lastSummary: "Old output" });
+  assert.match(JSON.stringify(current().attempts[0]), /Old output/);
+  assert.equal(current().state, "working");
+  c.node.faults.set("/mesh/a/mcp/paseo", { status: 503 });
+  await c.tasks.settle("agent-1", "completed", "Replacement result");
+  await reopened.reconcile();
+  await reopened.reconcile();
+  assert.equal(reopened.teams()[0]!.completed, 1);
+  assert.deepEqual(a.host.wakeups, [["lead", "Replacement result"]]);
+  assert.equal(c.host.spawns.length, 1);
+});
+
 test("portable recovery to another provider holds without stop evidence, then follows a verified isolation receipt", async t => {
   const { a, b, c, target, meshTaskId, prepare } = await portableTeam(t);
   b.host.dead = true;
@@ -585,4 +694,59 @@ test("a lead sees only consented nested progress and stale workers keep their id
   await a.tasks.reconcile();
   assert.equal(status().stale,false);
   assert.equal(b.host.spawns.length,1);
+});
+
+test("a scheduled consumer uses its accepted input, then cancellation waits for remote confirmation", async t => {
+  const { a, b } = await taskPair(t);
+  a.node.catalog.mcp.push({ peer_id: "b", srv_name: "paseo" });
+  await a.node.client.refresh();
+  const plan = await a.tasks.plan("lead", {
+    title: "Ship", schedule: { source: "Spec", digest: "a".repeat(64), maxParallel: 2,
+      requirements: [{ id: "build", text: "Check API", criteria: ["passes"] }] },
+    members: [{ id: "dev", role: "Developer", peerId: "b", provider: "model" }],
+    tasks: ["build","verify"].map(id => ({ id, memberId: "dev", projectId: "alpha",
+      baseCommit: "a".repeat(40), title: id, criteria: ["passes"], requires: id === "build" ? [] : ["build"] })),
+  }, null);
+  await a.tasks.reviewPlan(plan.id, 1, "approve");
+  await a.tasks.release(plan.id, 2);
+  const head = "b".repeat(40);
+  await b.tasks.settle("agent-1", "completed", "Run checks", { dirty: false, headSha: head });
+  await t.waitFor(() => assert.equal(a.tasks.teams()[0]!.tasks[0]!.state, "completed"));
+  assert.equal((await a.tasks.release(plan.id, 2)).length, 0);
+  assert.match(a.tasks.teams()[0]!.tasks[1]!.dispatchBlocker!, /accepted prerequisite/);
+  const attempt = a.tasks.teams()[0]!.tasks[0]!.meshTaskId!;
+  await a.tasks.acceptOutput(plan.id, "build", attempt, head);
+  b.host.verifyBase = async (_, base) => base === head;
+  const [started] = await a.tasks.release(plan.id, 2);
+  assert.equal(started?.status, "fulfilled");
+  assert.equal(b.host.spawns.length, 2);
+  a.node.faults.set("/mesh/b/mcp/paseo", { status: 503 });
+  assert.equal(await a.tasks.cancelPlan(plan.id, 2), false);
+  assert.equal(a.tasks.teams()[0]!.tasks[1]!.state, "working");
+  await assert.rejects(a.tasks.release(plan.id, 3));
+  a.node.faults.clear();
+  assert.equal(await a.tasks.cancelPlan(plan.id, 3), true);
+  assert.equal(a.tasks.teams()[0]!.tasks[1]!.state, "canceled");
+  assert.equal(a.tasks.teams()[0]!.tasks[0]!.acceptedHead, head);
+});
+
+test("losing the initial scheduled spawn acknowledgement keeps a single claim through restart", async t => {
+  const { a, b } = await taskPair(t);
+  a.node.catalog.mcp.push({ peer_id: "b", srv_name: "paseo" });
+  await a.node.client.refresh();
+  const run = await a.tasks.plan("lead", { title: "Build", schedule: { source: "Spec", digest: "a".repeat(64),
+    requirements: [{ id: "r", text: "Build", criteria: ["passes"] }], maxParallel: 1 },
+    members: [{ id: "dev", role: "Developer", peerId: "b", provider: "model" }],
+    tasks: [{ id: "build", title: "Build", projectId: "alpha", memberId: "dev", baseCommit: "a".repeat(40),
+      criteria: ["passes"], requires: [] }] }, null);
+  await a.tasks.reviewPlan(run.id, 1, "approve");
+  a.node.dropReply.add("mesh_spawn_agent");
+  assert.equal((await a.tasks.release(run.id, 2))[0]?.status, "rejected");
+  assert.equal(a.tasks.teams()[0]?.tasks[0]?.state, "submitted");
+  const reopened = new TaskCoordinator({ ...a.config, store: await MeshTaskStore.open(a.node.dataDir) });
+  assert.equal((await reopened.release(run.id, 2)).length, 0);
+  await reopened.reconcile();
+  assert.equal(reopened.teams()[0]?.tasks[0]?.state, "working");
+  assert.equal(reopened.teams()[0]?.tasks[0]?.attempts.length, 1);
+  assert.equal(b.host.spawns.length, 1);
 });

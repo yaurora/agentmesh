@@ -1,11 +1,10 @@
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { SettingsInput } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { coverage } from "./graph";
 import type { Run } from "../shared/events";
-import { destination, recoveryRpc, type RecoveryAction } from "../shared/recovery";
+import { recoveryRpc, type RecoveryAction } from "../shared/recovery";
 
 type Props = PluginSurfaceProps & { run: Run; task: Run["tasks"][number]; stale?: boolean };
 
@@ -26,7 +25,6 @@ function Attempt({ run, task, meshTaskId, theme: { colors, fontSize } }: Props &
   const submit = useRpc(recoveryRpc);
   const action = useMutation({ mutationFn: (request: RecoveryAction) => submit(request), retry: false });
   const source = task.attempts.find(a => a.meshTaskId === meshTaskId)?.peerId ?? "";
-  const [target, change] = useState({ peerId: source, projectId: task.projectId, provider: task.confirmedProvider ?? "" });
   const [acknowledged, acknowledge] = useState(false);
   const scope = { runId: run.id, taskId: task.id, meshTaskId, revision: run.revision };
   const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
@@ -36,15 +34,8 @@ function Attempt({ run, task, meshTaskId, theme: { colors, fontSize } }: Props &
   const inspection = reply?.status === "inspected" && reply.digest === task.checkpoint?.digest &&
     coverage(task) === "Verified off machine" ? reply : undefined;
   const saved = reply?.status === "saved" ? reply : plan ?? inspection ?? task.checkpoint;
-  function field(key: keyof typeof target, label: string) {
-    return <SettingsInput label={label} initialValue={target[key]} disabled={action.isPending} onChangeText={value => {
-      change(previous => ({ ...previous, [key]: value }));
-      acknowledge(false);
-      action.reset();
-    }} />;
-  }
   function button(label: string, request: RecoveryAction, disabled = false) {
-    return <Pressable accessibilityLabel={label} accessibilityRole="button" disabled={disabled || action.isPending}
+    return <Pressable key={label} accessibilityLabel={label} accessibilityRole="button" disabled={disabled || action.isPending}
       accessibilityState={{ disabled: disabled || action.isPending }}
       style={{ padding: 10, backgroundColor: colors.surface1, borderRadius: 8 }}
       onPress={() => { acknowledge(false); action.mutate(request); }}>
@@ -79,12 +70,21 @@ function Attempt({ run, task, meshTaskId, theme: { colors, fontSize } }: Props &
       <Text style={detail}>Last owner · {source} · {task.projectId} · {task.confirmedProvider ?? "Unknown provider"}</Text>
       <Text style={detail}>Requires a verified checkpoint, stop confirmation and recovery mappings on both hosts.</Text>
       {!saved && !task.stale && button("Request checkpoint", { ...scope, action: "capture" })}
-      {field("peerId", "Destination peer")}
-      {field("projectId", "Destination project")}
-      {field("provider", "Provider")}
+      {reply?.status === "eligible" && <View style={{ gap: 6 }}>
+        <Text style={detail}>{reply.destinations.length ? "Eligible machine · project · provider" :
+          "No verified destination. Check project access, capacity and handoff grants."}</Text>
+        {reply.destinations.map(destination => button(
+          "Select " + [destination.peerId, destination.projectId, destination.provider].join(" · "),
+          { ...scope, action: "prepare", destination }))}
+      </View>}
       {plan ? <>
+        <Text style={detail}>From {plan.previousPeer} · {task.confirmedProvider ?? "Unknown provider"}</Text>
         <Text style={normal}>Fresh attempt · {plan.destination.peerId} · {plan.destination.projectId} · {plan.destination.provider}</Text>
-        <Text style={detail}>Only the verified project state will be restored. Check later edits, outstanding writes and deployments before proceeding.</Text>
+        <Text style={{ color: colors.statusWarning }}>{plan.uncovered ? "Newer work at risk" : "Later edits are not covered"} · {plan.capturedAt
+          ? "Since " + new Date(plan.capturedAt).toLocaleString() : "Capture time unknown"}</Text>
+        <Text style={detail}>Checks to verify · {plan.remainingChecks.join(" · ") || "Review the restored work"}</Text>
+        <Text style={detail}>Effects to reconcile · {plan.effects.join(" · ") || "Check outstanding writes and deployments"}</Text>
+        <Text style={detail}>Reported effects are untrusted. Verify independently. Previous permissions will not transfer.</Text>
         <Pressable accessibilityRole="checkbox" accessibilityLabel="External effects reconciled"
           accessibilityState={{ checked: acknowledged }} disabled={action.isPending}
           onPress={() => acknowledge(!acknowledged)} style={{ paddingVertical: 10 }}>
@@ -96,8 +96,8 @@ function Attempt({ run, task, meshTaskId, theme: { colors, fontSize } }: Props &
           onPress={() => { action.reset(); acknowledge(false); }} style={{ paddingVertical: 8 }}>
           <Text style={{ color: colors.accent }}>Discard plan</Text>
         </Pressable>
-      </> : button("Review recovery", { ...scope, action: "prepare", destination: target },
-        !destination.safeParse(target).success)}
+      </> : button(reply?.status === "eligible" ? "Refresh destinations" : "Review recovery",
+        { ...scope, action: "destinations" }, !saved)}
     </>}
     {action.isPending && <Text style={detail}>Checking the current attempt…</Text>}
     {reply?.status === "blocked" && <Text style={{ color: colors.statusWarning }}>{reply.reason}</Text>}

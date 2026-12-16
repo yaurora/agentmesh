@@ -23,13 +23,16 @@ export const recoveryRpc = defineRpc({
   input: z.discriminatedUnion("action", [
     task.extend({ action: z.literal("capture") }),
     task.extend({ action: z.literal("inspect") }),
+    task.extend({ action: z.literal("destinations") }),
     task.extend({ action: z.literal("prepare"), destination }),
     task.extend({ action: z.literal("confirm"), destination, planId: z.uuid(), effectsResolved: z.literal(true) }),
   ]),
   output: z.discriminatedUnion("status", [
     checkpoint.extend({ status: z.literal("saved") }),
     checkpoint.extend({ status: z.literal("inspected"), brief }),
-    checkpoint.extend({ status: z.literal("prepared"), planId: z.uuid(), destination }),
+    z.object({ status: z.literal("eligible"), destinations: z.array(destination) }),
+    checkpoint.extend({ status: z.literal("prepared"), destination, planId: z.uuid(), previousPeer: id,
+      remainingChecks: z.array(note).max(32), effects: notes, uncovered: z.boolean() }),
     z.object({ status: z.literal("started"), meshTaskId: id }),
     z.object({ status: z.literal("blocked"), reason: z.string() }),
   ]),

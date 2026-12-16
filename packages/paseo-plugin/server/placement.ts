@@ -24,7 +24,7 @@ export function placementTool(runtime: ReturnType<typeof registerBridge>) {
 }
 
 export function registerWorkerInspection(server: PluginServerContext, runtime: ReturnType<typeof registerBridge>) {
-  async function worker(peerId: string, service: string) {
+  async function worker(peerId: string, service: string, includeBases = false) {
     const { client } = runtime;
     if (!client) throw new Error("Wait for discovery.");
     await client.refresh();
@@ -36,7 +36,7 @@ export function registerWorkerInspection(server: PluginServerContext, runtime: R
       return snapshot.localPeerId;
     };
     const caller = current();
-    const { handoffs, ...info } = remoteInfo.parse(await client.callMcp(peerId, service, "mesh_node_info", {}));
+    const { handoffs, ...info } = remoteInfo.parse(await client.callMcp(peerId, service, "mesh_node_info", includeBases ? { includeBases } : {}));
     if (info.peerId !== peerId || caller !== current()) throw new Error("Verify machine identity.");
     const grants = info.allowlistedProjects.map(({ projectId }) => {
       const remote = handoffs?.filter(rule => rule.projectId === projectId);
@@ -48,8 +48,8 @@ export function registerWorkerInspection(server: PluginServerContext, runtime: R
     });
     return { ...info, handoffs: grants };
   }
-  server.handle(workerRpc, async ({ peerId, service }) => {
-    try { return await worker(peerId, service); }
+  server.handle(workerRpc, async ({ peerId, service, includeBases }) => {
+    try { return await worker(peerId, service, includeBases); }
     catch (error) {
       if (error instanceof MeshError && (error.status === 401 || error.status === 403)) return { denied: true as const };
       throw error;

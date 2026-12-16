@@ -74,6 +74,12 @@ test("a local operator inspects the verified team revision before a manual verdi
   await b.server.hook("agent.turn.after", { agent, outcome: { kind: "completed" } });
   await t.waitFor(async () => assert.equal((await execute("mesh_run_status", { runId })).completed, 1));
   const inspect = () => a.server.rpc("mesh.quality", { runId, action: "inspect" });
+  const status = await execute("mesh_run_status", { runId });
+  const { meshTaskId, reviewDigest } = status.tasks[0];
+  const output = { runId, revision: plan.revision, taskId: "feature", meshTaskId, head, reviewDigest };
+  await assert.rejects(a.server.rpc("mesh.accept-output", { ...output, head: "c".repeat(40) }));
+  assert.equal((await a.server.rpc("mesh.accept-output", output)).accepted, true);
+  assert.equal((await execute("mesh_run_status", { runId })).tasks[0].acceptedHead, head);
   const file = join(dirname(a.server.tokenFile), "quality.json");
   await writeFile(file, "{");
   await assert.rejects(inspect(), /quality evidence store/i);
@@ -83,6 +89,11 @@ test("a local operator inspects the verified team revision before a manual verdi
   const before = await inspect();
   assert.equal(verified, true);
   assert.equal(before.ready, false);
+  const result = () => a.server.rpc("mesh.run-result", { runId, revision: plan.revision });
+  const pending = await result();
+  assert.equal(pending.verified, false);
+  assert.equal(pending.owner, "local");
+  assert.match(pending.next, /Inspect/);
   assert.deepEqual(before.criteria.map(c => c.title), ["Login works", "Logout works"]);
   const confirm = (view, index) => a.server.rpc("mesh.quality", {
     action: "passed", runId, candidateDigest: view.candidateDigest, revision: view.revision, criterionId: view.criteria[index].id,
@@ -92,6 +103,14 @@ test("a local operator inspects the verified team revision before a manual verdi
   await assert.rejects(confirm(before, 1));
   assert.equal((await confirm(first, 1)).ready, true);
   assert.equal((await inspect()).ready, true);
+  const accepted = await result();
+  assert.equal(accepted.verified, true);
+  assert.equal(accepted.releaseAuthorized, false);
+  assert.equal(accepted.candidateDigest, before.candidateDigest);
+  assert.deepEqual(accepted.criteria.map(c => [c.title, c.verdict, c.attempt, c.head]),
+    [["Login works", "passed", meshTaskId, head], ["Logout works", "passed", meshTaskId, head]]);
+  assert.equal(accepted.cost, null);
+  await assert.rejects(a.server.rpc("mesh.run-result", { runId, revision: plan.revision + 1 }));
   const knowledge = await a.server.rpc("mesh.knowledge", { runId, projectId: "alpha", action: "inspect" });
   assert.equal(knowledge.source.digest, before.candidateDigest);
   const curate = command => a.server.rpc("mesh.knowledge", { runId, projectId: "alpha", ...command });
@@ -115,6 +134,7 @@ test("a local operator inspects the verified team revision before a manual verdi
   assert.equal((await inspect()).ready, true);
   await a.server.update({ ...a.settings, allowedProjectIds: [] });
   await assert.rejects(inspect());
+  await assert.rejects(result());
 });
 
 import { act, createElement as h } from "react";

@@ -39,11 +39,11 @@ export async function freePort() {
 export async function serverHost(t, dataDir, options = {}) {
   const paseo = options.paseo ?? { agents: { ref: denied } };
   const bridgePort = await freePort();
-  const home = await mkdtemp(join(tmpdir(), "mesh-paseo-"));
+  const home = options.home ?? await mkdtemp(join(tmpdir(), "mesh-paseo-"));
   let definition, listener, cleanup;
   t.after(async () => {
     try { await cleanup?.(); }
-    finally { await rm(home, { recursive: true, force: true }); }
+    finally { if (!options.home) await rm(home, { recursive: true, force: true }); }
   });
   let revision = 0;
   function state(values) {
@@ -116,9 +116,9 @@ export async function serverHost(t, dataDir, options = {}) {
       };
       return (await hooks.get("agent.open.before")({ request }, { paseo })) ?? request;
     },
-    async rpc(name, input = {}) {
+    async rpc(name, input = {}, operator = paseo) {
       const { contract, handler } = rpcs.get(name);
-      const output = await handler(contract.input.parse(input), { paseo });
+      const output = await handler(contract.input.parse(input), { paseo: operator });
       return contract.output.parse(JSON.parse(JSON.stringify(output)));
     },
     execute(tool, input = {}) {

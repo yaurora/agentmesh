@@ -5,10 +5,11 @@ import { Icon, ProviderIcon, SettingsAction, SettingsCard, SettingsInput, TextIn
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { type Peer, workerRpc } from "../shared/discovery";
 import { type AssignmentDraft, createRunRpc, writePaths, resources, dispatchRpc, type Run } from "../shared/events";
+import { proposeRunRpc, type ProposedRole } from "../shared/proposal";
 import { options, type Option } from "./choices";
 import { machineName } from "./machines";
 
-export type Target = { peerId: string; service: string; projectId?: string; provider?: string };
+export type Target = { proposal?: true; peerId: string; service: string; projectId?: string; provider?: string };
 type Theme = PluginSurfaceProps["theme"];
 type Role = AssignmentDraft & { key: string };
 
@@ -220,6 +221,7 @@ export function RunEditor(props: PluginSurfaceProps & { peers: Peer[]; initial: 
       </Pressable>}
       {agents.data?.length === 0 && <Text style={detail}>Open an agent in a local workspace to lead this run.</Text>}
     </View>
+    {initial.proposal ? <GoalPlan key={JSON.stringify([lead,title])} {...props} machines={machines} lead={lead} title={title} /> : <>
     <View style={{ ...line, flexWrap: "wrap" }}>
       <Text style={{ ...heading, flexGrow: 1 }}>Roles · {rows.length}</Text>
       {["Reviewer", ""].map(role => <Pressable key={role} accessibilityRole="button"
@@ -248,6 +250,7 @@ export function RunEditor(props: PluginSurfaceProps & { peers: Peer[]; initial: 
       </Pressable>
     </View>
     {request.isError && <Text style={{ color: colors.statusDanger }}>Check access, project mapping and scope. Protected projects require a full base commit.</Text>}
+    </>}
   </View>;
 }
 
@@ -262,4 +265,91 @@ export function StartTask({ run, task }: { run: Run; task: Run["tasks"][number] 
       error={request.isError ? "Check the latest task status, permissions and machine connection." : null}
       onPress={() => request.mutate()} />
   </SettingsCard>;
+}
+
+function GoalPlan({ host, theme, machines, lead, title, close }: PluginSurfaceProps & {
+  machines: Peer[]; lead: string; title: string; close: (id?: string) => void;
+}) {
+  const { colors } = theme;
+  const inspect = useRpc(workerRpc);
+  const propose = useRpc(proposeRunRpc);
+  const [project, select] = useState("");
+  const [roles, update] = useState<ProposedRole[]>([]);
+  const [preview, show] = useState<Awaited<ReturnType<typeof propose>>>();
+  const [original, remember] = useState<ProposedRole[]>([]);
+  const candidates = machines.filter(p => p.services.some(s => s.type === "mcp" && s.name === "paseo"));
+  const inventory = useQuery({ queryKey: ["agentmesh", host.id, "proposal", candidates.map(p => p.peerId)],
+    retry: false, gcTime: 0, refetchInterval: 15_000, queryFn: async () => {
+      const result = await Promise.allSettled(candidates.slice(0, 32).map(p => inspect({ peerId: p.peerId, service: "paseo", includeBases: true })));
+      return result.flatMap(r => r.status === "fulfilled" && !("denied" in r.value) ? [r.value] : []);
+    } });
+  const projects = new Map<string, string>();
+  const infos = inventory.isSuccess ? inventory.data : [];
+  for (const info of infos) for (const item of info.allowlistedProjects) {
+    const sha = info.placement?.bases?.[item.projectId];
+    if (sha) projects.set(item.projectId + ":" + sha, item.name + " · " + sha.slice(0, 12));
+  }
+  const [projectId, baseCommit] = project.split(":");
+  const input = { lead, title, projectId: projectId!, baseCommit: baseCommit!,
+    ...(preview && { runId: preview.runId, roles }) };
+  const request = useMutation({ retry: false, mutationFn: (save: boolean) => propose({ ...input, save }),
+    onSuccess: (data, save) => {
+      if (save) return close(data.runId);
+      const assignments = data.roles.map(({ reason, ...role }) => role);
+      if (!preview) remember(assignments);
+      show(data);
+      update(assignments);
+    } });
+  const text = { color: colors.foreground, fontSize: 14 };
+  const muted = { color: colors.foregroundMuted, fontSize: 13 };
+  const dirty = preview && JSON.stringify(roles) !== JSON.stringify(preview.roles.map(({ reason, ...role }) => role));
+  const save = !!preview && !dirty && !preview.blockers.length;
+  const action = !preview ? "Preview team" : save ? "Save for approval" : "Review changes";
+  const valid = !request.isPending && projects.has(project) && proposeRunRpc.input.safeParse(input).success;
+  return <View style={{ gap: 12 }}>
+    <Picker theme={theme} label="Project and base" value={project}
+      items={Array.from(projects, ([value,label]) => ({ value, label }))} placeholder="Choose a shared revision"
+      choose={value => { select(value); show(undefined); update([]); }} />
+    {!projects.size && !inventory.isPending && <Text style={muted}>No verified shared revisions. Check project access and machine connectivity.</Text>}
+    <Text style={muted}>Only the selected project, task instructions and checks go to each approved machine. No production writes or publication authorized.</Text>
+    {preview && <Text selectable style={muted}>Lead · {lead} · Run {preview.runId}</Text>}
+    {roles.map((r,i) => {
+      const initial = original[i]!;
+      const change = (patch: Partial<ProposedRole>) => update(roles.map(item => item.id === r.id ? { ...item, ...patch } : item));
+      const eligible = infos.filter(info => info.placement?.bases?.[projectId!] === baseCommit &&
+        (!r.os || candidates.find(c => c.peerId === info.peerId)?.labels.os === r.os));
+      const providers = eligible.find(info => info.peerId === r.peerId)?.placement?.providers ?? [];
+      return <View key={r.id} style={{ gap: 10, backgroundColor: colors.surface1, borderRadius: 14, padding: 14 }}>
+        <Text style={{ ...text, fontWeight: "600" }}>{r.role} · {r.requires.length ? "After " + r.requires.map(key => roles.find(t => t.id === key)?.role).join(", ") : "Independent"}</Text>
+        <Text style={muted}>{dirty ? "Review changes to refresh eligibility" : preview?.roles[i]?.reason}</Text>
+        <Field theme={theme} label="Role" value={r.role} change={role => change({ role })} placeholder="Responsibility" />
+        <Field theme={theme} label="Deliverable" value={r.title} change={value => change({ title: value })} placeholder="Expected output" />
+        <Field theme={theme} label="Acceptance check" value={r.check} change={check => change({ check })} placeholder="What must pass?" />
+        <Field theme={theme} list label="Write paths" value={r.writes.join(",")} change={value => change({ writes: value.split(",").map(v => v.trim()) })} placeholder="src/api, test/api" />
+        <Picker theme={theme} label="Machine" value={r.peerId ?? ""} items={options(eligible.map(info => info.peerId))}
+          choose={peerId => change({ peerId, provider: undefined })} placeholder="Choose eligible worker" />
+        <Picker theme={theme} label="Provider" value={r.provider ?? ""} items={options(providers.map(item => item.id))}
+          choose={provider => change({ provider })} placeholder="Recommend provider" />
+        {roles.filter(other => other.id !== r.id).map(other => {
+          const checked = r.requires.includes(other.id);
+          return <Pressable key={other.id} accessibilityRole="checkbox" accessibilityState={{ checked }}
+            accessibilityLabel={"Wait for " + other.role} onPress={() => change({ requires: checked
+              ? r.requires.filter(id => id !== other.id) : [...r.requires, other.id] })} style={{ paddingVertical: 7 }}>
+            <Text style={text}>{checked ? "☑" : "☐"} Wait for {other.role}</Text>
+          </Pressable>;
+        })}
+        {(["role", "title", "check", "writes", "peerId", "provider", "requires"] as const).map(key =>
+          String(initial[key]) !== String(r[key]) && <Text key={key} style={{ color: colors.accent }}>
+            {key} · {String(initial[key] || "None")} → {String(r[key] || "None")}
+          </Text>)}
+      </View>;
+    })}
+    {preview?.blockers.map((reason, i) => <Text key={i} style={{ color: colors.statusWarning }}>{reason}</Text>)}
+    <Pressable accessibilityRole="button" accessibilityLabel={action} disabled={!valid}
+      style={{ padding: 14, borderRadius: 9, alignItems: "center", backgroundColor: valid ? colors.accent : colors.surface2 }}
+      onPress={() => request.mutate(save)}>
+      <Text style={{ ...text, color: valid ? colors.accentForeground : colors.foregroundMuted }}>{action}</Text>
+    </Pressable>
+    {request.isError && <Text style={{ color: colors.statusDanger }}>Review checks, project access, overlapping write paths and dependency cycles.</Text>}
+  </View>;
 }

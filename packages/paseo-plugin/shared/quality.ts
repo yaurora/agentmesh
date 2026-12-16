@@ -4,6 +4,12 @@ import { z } from "zod";
 export const inspectionCell = "inspection";
 const runId = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
+export const acceptOutputRpc = defineRpc({
+  name: "mesh.accept-output",
+  input: z.strictObject({ runId, revision: z.int().positive(), taskId: z.string(), meshTaskId: z.string(),
+    head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/), reviewDigest: digest }),
+  output: z.object({ accepted: z.literal(true) }),
+});
 const verdict = z.strictObject({
   runId, candidateDigest: digest, revision: z.int().positive(), criterionId: digest,
   action: z.enum(["passed", "failed"]),
@@ -29,3 +35,20 @@ export const qualityRpc = defineRpc({
   ]),
 });
 export type QualityRequest = z.output<typeof qualityRpc.input>;
+
+export const resultRpc = defineRpc({
+  name: "mesh.run-result",
+  input: z.strictObject({ runId, revision: z.int().positive() }),
+  output: z.object({
+    runId, revision: z.int().positive(), goal: z.string(), lead: z.string(), owner: z.string(),
+    verified: z.boolean(), next: z.string(), releaseAuthorized: z.literal(false), candidateDigest: digest.optional(),
+    cost: z.object({ amount: z.number().nonnegative(), currency: z.string() }).nullable(),
+    risks: z.array(z.string()), decisions: z.array(z.string()),
+    attempts: z.array(z.object({ taskId: z.string(), id: z.string(), peer: z.string(), state: z.string() })),
+    criteria: z.array(z.object({
+      title: z.string(), taskId: z.string(), projectId: z.string(), attempt: z.string().optional(),
+      head: z.string().optional(), base: z.string().optional(), verdict: z.string(), receipt: z.string().optional(),
+      artifacts: z.array(z.object({ kind: z.string(), id: z.string(), digest })),
+    })),
+  }),
+});

@@ -18,25 +18,34 @@ const task = z.object({
 });
 export type Task = z.output<typeof task>;
 const run = z.object({
+  authorityManaged: z.boolean().optional(),
   id: z.string(), revision: z.number(), title: z.string(), lead: z.string(), owner: z.string(),
+  leadHistory: z.array(z.object({ previous: z.string(), next: z.string(), changedAt: z.iso.datetime() })).optional(),
+  placementHistory: z.array(z.object({ taskId: z.string(), from: z.string(), to: z.string(),
+    provider: z.string(), revision: z.number() })).optional(),
+  cancelRequested: z.boolean().optional(),
   approval: z.enum(["pending", "approved", "paused"]).optional(), expiresAt: z.number().optional(),
-  schedule: z.object({ source: z.string(), digest: z.string(), maxParallel: z.number(),
+  schedule: z.object({ proposal: z.literal(true).optional(), source: z.string(), digest: z.string(), maxParallel: z.number(),
     requirements: z.array(z.object({ id: z.string(), text: z.string(), criteria: z.array(z.string()) })) }).optional(),
   workspaceId: z.string().nullable(), total: z.number(), completed: z.number(),
   members: z.array(z.object({ id: z.string(), role: z.string(), peerId: z.string(), service: z.string().optional(), provider: z.string().optional() })),
   tasks: z.array(z.object({
     id: z.string(), memberId: z.string(), projectId: z.string(), parentId: z.string().optional(),
     protocol: z.enum(["mcp","a2a"]).optional(), meshTaskId: z.string().optional(), agentId: z.string().optional(), confirmedProvider: z.string().optional(),
-    updatedAt: z.string().optional(), baseCommit: z.string().optional(), criteria: z.array(z.string()).optional(),
+    dispatchBlocker: z.string().optional(), dispatchBase: z.string().optional(),
+    requiredOS: z.string().optional(), updatedAt: z.string().optional(), baseCommit: z.string().optional(), criteria: z.array(z.string()).optional(),
     workReceipts: z.array(z.uuid()).optional(), writes: z.array(z.string()).optional(), contracts: z.array(z.string()).optional(),
     similarGoal: z.boolean().optional(), workBlocked: z.boolean().optional(), stale: z.boolean().optional(), currentPeer: z.string().optional(),
     relayed: z.object({ peerId: z.string(), role: z.string(), provider: z.string().optional(), phase: z.string(), state: z.string(), asOf: z.string() }).optional(),
+    pendingEffect: z.object({ operationId: z.string().regex(/^[a-f0-9]{64}$/), owner: z.string(),
+      kind: z.enum(["push", "pr", "merge", "deploy", "rollback"]), projectId: z.string() }).optional(),
+    reviewDigest: z.string().optional(), outputHead: z.string().optional(), acceptedHead: z.string().optional(),
     workAtRisk: z.boolean().optional(), checkpointIssue: z.enum(["denied", "unavailable"]).optional(),
     checkpoint: z.object({ base: z.string(), tree: z.string(), digest: z.string(), availability: z.enum(["local","portable"]),
       capturedAt: z.iso.datetime().optional(), acknowledgedAt: z.iso.datetime().optional(),
       omissions: z.array(z.string()).optional() }).optional(),
     progress: z.object({ phase: z.string(), milestones: z.array(z.object({ id: z.string(), done: z.boolean() })) }).optional(),
-    attempts: z.array(z.object({ meshTaskId: z.string(), state: z.string(), peerId: z.string(), agentId: z.string().optional() })),
+    attempts: z.array(z.object({ lateResult: z.string().max(256).optional(), meshTaskId: z.string(), state: z.string(), peerId: z.string(), agentId: z.string().optional() })),
     title: z.string(), state: z.string(), waiting: z.array(z.string()), requires: z.array(z.string()),
   })),
 });
@@ -51,6 +60,17 @@ const work = z.object({
 });
 export type Work = z.output<typeof work>;
 const identifier = z.string().regex(/^[\w-][\w.-]{0,127}$/);
+export const authorityRpc = defineRpc({
+  name: "mesh.run-authority",
+  input: z.strictObject({ runId: z.uuid(), revision: z.int().positive() }),
+  output: z.discriminatedUnion("state", [
+    z.strictObject({ state: z.literal("waiting") }),
+    z.strictObject({ state: z.literal("incomplete"), acknowledged: z.int().positive() }),
+    z.strictObject({ state: z.enum(["verified", "reconciling"]), owner: identifier, acknowledged: z.int().positive(),
+      transfers: z.array(z.strictObject({ from: identifier, to: identifier,
+        epoch: z.int().positive(), revision: z.int().positive() })) }),
+  ]),
+});
 export const commitId = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 export const writePaths = z.array(z.string().max(240).regex(/^[\w.-]+(?:\/[\w.-]+)*$/)
   .refine(path => path.split("/").every(part => ![".", "..", ".git"].includes(part.toLowerCase()) && !part.endsWith(".")))).max(64);
@@ -67,9 +87,15 @@ export const events = defineSubscription({
     coordination: z.array(work).optional(), tasks: z.array(task), runs: z.array(run).optional(),
   }),
 });
+const alternative = z.strictObject({ peerId: identifier, provider: identifier, base: commitId });
+export const replanRpc = defineRpc({
+  name: "mesh.replan",
+  input: z.strictObject({ runId: z.uuid(), revision: z.int().positive(), taskId: identifier, approve: alternative.optional() }),
+  output: z.object({ reason: z.string(), alternative: alternative.optional() }),
+});
 export const planRpc = defineRpc({
   name: "mesh.plan-action",
-  input: z.strictObject({ runId: z.uuid(), revision: z.int().positive(), action: z.enum(["approve", "pause", "release"]) }),
+  input: z.strictObject({ runId: z.uuid(), revision: z.int().positive(), action: z.enum(["approve", "pause", "release", "cancel"]) }),
   output: z.object({ ok: z.boolean(), message: z.string() }),
 });
 export const actionRpc = defineRpc({
