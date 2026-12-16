@@ -1,0 +1,107 @@
+# Persistent agent teams across your machines
+
+## Problem Statement
+
+I work across several machines that are all in my Paseo app. I want one agent team that lives across them: a lead, a reviewer, implementers, each running wherever the right provider, hardware or repository is. Today a team exists only inside one run, each member is pinned to one machine and one provider, and nothing the team learns survives the goal. Connecting machines needs a separate request, acceptance and trust level even though I already added every host to my app. Repositories sit at different paths on each machine, and moving work between machines is limited to checkpoints.
+
+## Solution
+
+Machines in one Paseo app connect automatically; adding a host to the app is the only trust decision. Each machine declares what it can do. A team is a persistent entity in replicated team state with members, a lead and report lines, process, tools, skills and memory. It can be assigned to several projects. A team member is one identity that can run several sessions at once on different machines with different providers. Members either pin machines or are placed automatically by capability. Repositories are identified by their Git remote, not their path, and every session works in its own worktree. Code moves between machines as Git commits, artifacts as verified files and context as team state. Agents run on each machine's own providers without an LLM gateway.
+
+## User Stories
+
+1. As an owner, I want every host in my Paseo app to join my mesh automatically, so that I never repeat a trust decision I already made.
+2. As an owner, I want machines outside my app to stay invisible, so that discovery never exposes or offers anyone else's nodes.
+3. As an owner, I want to remove a machine from the mesh explicitly, so that losing access is deliberate and reaches every machine.
+4. As an owner, I want each machine to declare its providers, models, tools, skills and hardware, so that I can see where work can run.
+5. As a team lead, I want a dispatch to re-check the receiving machine, so that a stale declaration fails clearly instead of launching a broken session.
+6. As an owner, I want a team to persist across goals, so that its members, memory and process accumulate instead of being recreated.
+7. As an owner, I want to add, edit and remove members with their instructions, report line, tools, skills, memory and process, so that the team reflects how I work.
+8. As an owner, I want unset member settings to come from the machine running the session, so that I configure only what matters.
+9. As an owner, I want to assign one team to several projects, so that the same team works across my repositories.
+10. As a team member, I want to run several sessions at once on different machines, so that parallel tasks do not need duplicate members.
+11. As an owner, I want each task to run in exactly one session, so that two sessions never do the same work.
+12. As an owner, I want to pin a member to specific machines or let it be placed by capability, so that I control placement only where it matters.
+13. As an owner, I want a member's existing session for a task continued before a new one starts, so that context is not lost.
+14. As an owner, I want a project recognized as the same repository on every machine whatever its path, so that placement and history line up.
+15. As a worker, I want my own worktree for each task, so that parallel sessions never edit the same checkout.
+16. As a reviewer, I want another machine's commits delivered as Git history, so that I can inspect and integrate them without a shared remote.
+17. As a team member, I want build outputs, logs and screenshots exchanged as verified files, so that collaborators get exactly what was produced.
+18. As an owner, I want repository-specific instructions and folder ownership kept in the repository, so that they travel with the code.
+19. As an owner, I want agents to use each machine's own signed-in providers, so that no credentials or gateway sit between them.
+20. As an owner, I want the requested and actual provider and model shown for each attempt, so that I can trust usage and cost figures.
+21. As an owner, I want my `paseo-agent-team` teams imported, so that I do not rebuild them by hand.
+22. As an owner, I want a team edit during a run to leave approved work unchanged, so that a change never silently alters what I approved.
+
+## Implementation Decisions
+
+### Machines and capabilities
+
+- Follow [ADR-0009](../adr/0009-app-introduced-machines.md). Plugin installations in one app introduce their hosts to each other through the shared app registry and record mesh machines on each host. Fall back to the introduction notification when the registry is unavailable. Never copy daemon passwords, relay keys or pairing links.
+- The bridge admits only mesh machines. Mesh discovery and the Machines view list only mesh machines and the local host.
+- Each machine publishes a capability manifest to other mesh machines over the authenticated mesh. It contains OS, architecture, hardware labels, providers with readiness, models and modes, named tools and skills, repository IDs it has bound, and current session load. It never contains local paths, credentials or project names that are not bound to a team assignment. Refresh it on change and on reconnect; show its age when stale.
+
+### Teams and members
+
+- Follow [ADR-0008](../adr/0008-persistent-agent-teams.md). A team record holds its name, members, the lead member, each member's report line, process stages, default tools and skills, team memory and project assignments.
+- A member holds a name, instructions, an ordered list of allowed provider, model and effort choices, a launch mode policy, required tools and skills, member memory, the member it reports to, a placement rule and a concurrency limit.
+- Settings a member leaves unset come from the executing machine's defaults at launch. Record the resolved settings and their source on each attempt.
+- Team and member edits are team-state writes under [ADR-0007](../adr/0007-distributed-team-state.md). Edits to different fields merge. Concurrent edits to the same field are shown as a conflict for the owner to resolve; arrival order never picks a winner.
+- Memory is team-state records attributed to a member or the team. Memory tagged with a project is offered only to sessions for that project.
+- A run pins the team revision it was approved with. Later team edits apply to new runs, or require re-review of the run's plan.
+
+### Placement and sessions
+
+- A pinned member runs only on its listed machines, in order. An automatically placed member runs on any mesh machine that meets its hard requirements: an allowed provider and model ready, required tools and skills present, OS and hardware labels matched, and the repository bound or clonable there.
+- Rank eligible machines by an existing session of that member for the task, then an existing clone, then lower session load, then the owner's machine order.
+- The receiving machine re-checks the requirements at dispatch. A failure tries the next eligible machine for automatic placement or waits with the reason for pinned placement. Never fall back to the local machine unless it is eligible.
+- Each task runs in exactly one session. Before starting a session, continue the member's existing session for the same task on that machine. Label sessions with team, member and task identities.
+
+### Projects and repositories
+
+- A repository ID is the normalized URL of the `origin` remote: host and path, lowercase, without credentials or a `.git` suffix. Forks are different repositories. Projects without a Git remote cannot be assigned to a team.
+- Each machine binds a repository ID to its local Paseo project automatically when exactly one matches, asks the owner when several match, and treats the repository as missing when none does. A machine with a missing repository is eligible only if cloning is enabled in its settings; clones use that machine's own Git credentials.
+- Tasks carry the repository ID, base commit and repository-relative paths. Local paths never leave the machine.
+- Each session works in its own worktree on a task branch created from the task's base commit.
+- Project instructions live in the repository at `.agentmesh/teams/<team-slug>.json`. Per member they list owned folders, repository-specific instructions and checks. Owned folders become the member's default write scope for [#41](cross-session-coordination.md) reservations. Project instructions add to team instructions and can narrow but never widen tools, providers or write scope. Unknown member names are reported.
+
+### File exchange
+
+- **Code** returns as commits. By default the worker sends a Git bundle from the base commit to the task head over the mesh. The receiver verifies the head commit ID and fetches it under `refs/agentmesh/<run>/<task>`, never touching user branches or working trees. Pushing to a shared remote is an optional setting per project.
+- **Artifacts** are outputs a task declares, such as builds, logs and screenshots. They are identified by SHA-256, transferred in resumable chunks, verified on receipt and stored per run in the plugin data directory. Peers request artifacts by digest; senders serve only declared outputs of tasks the requester takes part in. Arbitrary paths are never readable.
+- **Context** such as briefs, decisions and memory travels as team state.
+- Before relying on large transfers, verify chunked payload support over the pinned AgentMesh peer streams. Until verified, cap sizes at the existing checkpoint limits and report oversize outputs instead of truncating them.
+
+### Providers and launch modes
+
+- Follow [ADR-0010](../adr/0010-machine-native-providers.md). Sessions run on the executing machine's Paseo providers with its own credentials. No launch wrap, trust zone or gateway setting exists.
+- Choose a member's launch mode in this order unless the member sets one: the provider's reviewed automatic mode, such as Codex Auto-review or Claude Auto, then its default mode. Unattended modes such as Full Access are used only when the member explicitly allows them. Provider permission prompts reach the owner through Paseo and notify the lead.
+- Usage and cost come from the executing machine for each attempt. Unreported values are unknown.
+
+### Authority
+
+- Team edits, memory and project assignments are team state. Run approval, execution grants, reservations and ownership stay under [ADR-0005](../adr/0005-exclusive-coordinator-succession.md), #41 and the run's assigning host. A report line routes work and review but grants nothing.
+- Mesh machine membership removes per-task connection prompts. Run approval and provider permissions still apply.
+
+### Migration
+
+- Accepted [ADR-0006](../adr/0006-consent-based-machine-connections.md) relationships keep working until both hosts are introduced by an app, then become mesh machines. Trust levels and per-pair shares are discarded.
+- Each existing run gets a team created implicitly from its members.
+- Gateway settings are ignored with a one-time notice and never fail a launch.
+- `paseo-agent-team` files under `.agents/teams/` can be imported once: roles become members with their provider, model, effort and instructions, the orchestrator becomes the lead, and folders become project instructions. Imported teams are not kept in sync with those files.
+
+## Testing Decisions
+
+Use both existing seams and test through public team, placement, dispatch and transfer interfaces, not storage layouts.
+
+- **Core seam.** Capability matching and ranking with pinned, automatic and ineligible members. Resolution of unset settings with recorded sources. Repository ID normalization and binding with one, several and no matching clones, forks and missing remotes. Concurrent team edits from two machines merging or surfacing a conflict. A run keeping its pinned team revision. A dispatch refused after the receiving machine's provider signs out, with no substitution or local fallback. Bundle transfer interrupted, duplicated and corrupted, landing only under the reserved ref namespace. Artifact requests for undeclared outputs or another run's outputs denied.
+- **Paseo seam.** Two plugin client installations in one simulated app runtime introduce their hosts: both record each other, and no password, relay key or pairing link appears in RPCs, logs or stored state. With the registry absent, the notification fallback completes; a peer that only claims a server ID gets nothing. A non-mesh caller is denied with a diagnostic, and the Machines view never lists it. Team editing in compact and wide layouts covers members, report lines, placement, inheritance and project assignment. A session launches with no wrap and with the expected mode. A `paseo-agent-team` file imports correctly.
+- **Live.** Two Macs in one desktop app, freshly installed: they connect within one sync cycle with no trust screen. A team with one member pinned to the second Mac and one placed automatically completes a task across both, and code returns as a bundle without a shared remote. Repeat the introduction from the phone app. Record results separately from harness evidence; the three-host gate (#40) stays separate.
+
+## Out of Scope
+
+Meshes spanning several owners; discovering or connecting machines outside the app; projects without Git; several roles sharing one checkout; keeping `paseo-agent-team` files in sync; a consensus service; recalling data from removed machines; changes to native host pairing; and Orca adapters.
+
+## Further Notes
+
+This is a target specification. It builds on [distributed team state](distributed-team-state.md) and keeps the continuity criteria of [the redesign](mesh-team-redesign.md). Prior art: [`paseo-mesh`](https://github.com/jtsang4/paseo-mesh) for introducing hosts within one app, and [`paseo-agent-team`](https://github.com/gyuha/paseo-agent-team) for role definitions, session reuse by role label, machine-independent references and launch mode ordering.

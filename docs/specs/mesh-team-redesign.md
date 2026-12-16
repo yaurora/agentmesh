@@ -56,6 +56,8 @@ The workspace panel and notifications open the same run and selected task. A com
 
 See the [relationship protocol and evidence limits](../architecture/design.md#reviewing-a-run-in-paseo) and [ADR-0006](../adr/0006-consent-based-machine-connections.md).
 
+**Target change ([ADR-0009](../adr/0009-app-introduced-machines.md)).** Once delivered, hosts in one Paseo app connect automatically and adding a host to the app is the only trust decision. The Connect, Accept, trust level and project sharing flow below then applies only during migration. Machines outside the app are not discovered. See the [agent teams specification](agent-teams.md).
+
 Connecting two machines must need no terminal, configuration file or policy edit after both join the mesh. The requesting owner selects a discovered machine, chooses **Connect**, picks one trust level and optionally shares projects. The other owner gets a notification and an inline request on Overview and Machines, then chooses **Accept** or **Decline**. Accepting can share that owner's projects too. Projects whose normalized Git remote matches one of the requester's projects are preselected. The decision takes effect at once on both sides and the requester is notified.
 
 | Trust level | Meaning |
@@ -195,7 +197,7 @@ Review the following ten areas on both wide and compact layouts alongside AC1–
 - [ ] **AC7 — Coordinator continuity.** With the original coordinator offline, exactly one authorized successor can advance the run. A stale coordinator cannot commit new decisions after rejoining. Without proof, neither contender may claim new work.
 - [ ] **AC8 — Effects and dependencies.** Unknown external outcomes block replay. Dependent work waits for the correct output. A changed revision reopens affected checks without losing independent results.
 - [ ] **AC9 — One result.** A compact and a wide client show the same authorized owners, coverage gaps and criterion outcomes. Missing required evidence prevents a verified result. Release stays separately gated.
-- [ ] **AC10 — Distributed team state.** With the originating host offline, two connected roster members independently record evidence and propose incompatible assignments for the same task. After exchanging updates in either order, both retain both evidence records and show the same unresolved conflict with its authors. Neither proposal authorizes execution. See the [team-state specification](distributed-team-state.md) and [ADR-0007](../adr/0007-distributed-team-state.md).
+- [ ] **AC10 — Distributed team state.** With the originating host offline, two mesh machines independently record evidence and propose incompatible assignments for the same task. After exchanging updates in either order, both retain both evidence records and show the same unresolved conflict with its authors. Neither proposal authorizes execution. See the [team-state specification](distributed-team-state.md) and [ADR-0007](../adr/0007-distributed-team-state.md).
 
 ## Out of Scope
 

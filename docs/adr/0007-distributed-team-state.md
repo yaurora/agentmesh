@@ -14,7 +14,7 @@ Team records such as evidence and task proposals live on the assigning host toda
 
 ## Decision
 
-Authorized nodes can independently record team changes without a home node, elected writer or central write service. Replicas holding the same authorized changes for a scope must agree, including on unresolved conflicts. Preserve competing decisions rather than silently overwriting one. Each change is signed by its author and verified at every replica, independent of the peer that delivered it. Team membership is an owner-signed roster, not multi-writer state.
+Authorized nodes can independently record team changes without a home node, elected writer or central write service. Replicas holding the same authorized changes for a scope must agree, including on unresolved conflicts. Preserve competing decisions rather than silently overwriting one. Each change is signed by its author and verified at every replica, independent of the peer that delivered it. Membership is the set of [mesh machines](0009-app-introduced-machines.md) each host records, not multi-writer state.
 
 Recording a change is not permission to execute it. ADR-0005 still governs exclusive decisions within a protected run, and [#41](../specs/cross-session-coordination.md) still serializes reservations at their authority. A partition must not grant a second worker authority to act on the same task. The [specification](../specs/distributed-team-state.md) classifies the first-increment records and leaves the replication protocol and library open.
 
@@ -23,5 +23,5 @@ Recording a change is not permission to execute it. ADR-0005 still governs exclu
 - Writes continue through any partition, but users must see and resolve conflicts. Conflict handling becomes a product surface, not an internal detail.
 - Replicated history grows with every change. Retention, compaction and residency expiry need a later decision.
 - Per-change signatures add key handling and verification cost to every replica.
-- Revocation stops future exchange but cannot recall data a revoked replica already holds.
-- Membership changes wait for the owner. A conflict cannot become execution while the protected authority is unavailable.
+- Removing a machine stops future exchange but cannot recall data it already holds.
+- A conflict cannot become execution while the protected authority is unavailable.

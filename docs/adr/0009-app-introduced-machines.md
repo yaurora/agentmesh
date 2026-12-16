@@ -1,0 +1,25 @@
+# ADR-0009 — Machines introduced by the Paseo app
+
+**Accepted · 2026-12-16 · Design target, not implemented. Supersedes [ADR-0006](0006-consent-based-machine-connections.md) once delivered.**
+
+## Context
+
+[ADR-0006](0006-consent-based-machine-connections.md) connects machines through a Connect request, acceptance by the other owner, a trust level and per-machine project sharing. For one person's machines that repeats a decision already made: adding a host to the Paseo app gives the app full control of that daemon, including running agents. The [`paseo-mesh`](https://github.com/jtsang4/paseo-mesh) plugin shows that the plugin installations of every host in one app share a JavaScript runtime and can reach each other's hosts through a registry on `globalThis`. It also copies daemon passwords and relay keys between hosts, which this design avoids.
+
+## Decision
+
+1. **Adding a host to the app is the trust decision.** A *mesh machine* is a host running this plugin that a Paseo app has introduced to the other mesh machines it is connected to. There is no separate connect, accept, trust level or per-machine project sharing. A host someone else added to your app counts the same as your own.
+2. **Introduction exchanges identities, never credentials.** Each plugin installation in the app registers itself in a registry on `globalThis`. The installation for one host reads another host's mesh peer ID and Paseo server ID through that host's own plugin RPC, then asks both hosts to record each other. Both hosts confirm the peer IDs with the existing mesh challenge. No daemon password, relay key or pairing link leaves its host.
+3. **Fallback with supported APIs only.** If the registry is unavailable, a host matches app hosts from `useHosts()` against mesh peers that report the same server ID and sends an introduction request. The other host raises a Paseo notification in the same app; opening it calls that host's own RPC to accept. A peer that only claims a server ID cannot produce that notification in the user's app.
+4. **The bridge admits only mesh machines.** Remote inspection, task, recovery, callback and A2A operations require the authenticated caller to be a mesh machine on the receiving host. Anything else fails closed with an actionable error. Local callers are unchanged.
+5. **No discovery beyond the introduced set.** Machines owned by other people and mesh peers not introduced by an app are neither listed nor connectable. AgentMesh discovery results are filtered to mesh machines.
+6. **Removal is explicit.** Removing a machine in Machines applies to every reachable mesh machine and is retained so an offline machine learns of it on next contact. Removing a host from one app does not remove it from the mesh, because different apps can list different hosts.
+
+## Consequences
+
+- No trust screen or tap is needed for machines the app already holds. The first introduction requires the app to be open with both hosts online. A headless machine must be added to the app first.
+- Any mesh machine can dispatch work to any other. Run approval, provider permission prompts and the launch mode chosen per team member remain the controls; there is no machine-level trust level.
+- The registry depends on undocumented app behavior. Introduction reports when it is unavailable and uses the notification fallback; existing mesh machines keep working.
+- Phone apps should work because no stored host list is read, but this is unverified.
+- ADR-0006's offers, trust levels, per-pair shares and repository fingerprints are removed once this ships. Relationships between hosts in the same app become mesh machines; their trust levels and shares are discarded.
+- Cross-owner meshes and the Platform/DevOps persona are out of scope. Native host pairing ([ADR-0003](0003-hybrid-paseo-host-pairing-over-tailscale-and-relay.md)) is unnecessary for introduced machines; retiring it is a separate decision.
