@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { MeshError, QualityGates, type QualityCandidate } from "@agentmesh/core";
+import { MeshError, QualityGates, safeArtifactPath, safeText, type QualityCandidate } from "@agentmesh/core";
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import type { registerBridge } from "./bridge";
-import { acceptOutputRpc, combineRpc, inspectionCell, qualityRpc, resultRpc, type QualityRequest } from "../shared/quality";
+import { acceptOutputRpc, changesRpc, combineRpc, inspectionCell, qualityRpc, resultRpc, type QualityRequest } from "../shared/quality";
 
 const commit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 function criterionId(taskId: string, index: number, title: string) {
@@ -13,6 +13,35 @@ function criterionId(taskId: string, index: number, title: string) {
 
 function denied(): never {
   throw new MeshError("FORBIDDEN", "Check project access and reopen Evidence for the current candidate.", 403);
+}
+
+function gitOptions(cwd: string) {
+  return { cwd, timeout: 5000, maxBuffer: 1_048_576, shell: false, env: {
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_NO_REPLACE_OBJECTS: "1",
+    GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "", GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_OPTIONAL_LOCKS: "0",
+  } };
+}
+
+async function preview(cwd: string, base: string, head: string, scopes: string[][]) {
+  const options = gitOptions(cwd);
+  const diff = async (format: string[], paths: string[]) => (await execCommand("git", [
+    "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=", "diff",
+    "--relative", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--ignore-submodules=all",
+    ...format, base, head, "--", ...paths,
+  ], options)).stdout;
+  const entries = (await diff(["--numstat", "-z"], ["."])).split("\0").filter(Boolean);
+  const paths = entries.flatMap(entry => {
+    const path = /^\d+\t\d+\t(.+)$/.exec(entry)?.[1];
+    if (!path || !safeArtifactPath(path) || !scopes.some(scope =>
+        !scope.length || scope.some(p => path === p || path.startsWith(p + "/")))) return [];
+    return [path];
+  });
+  const selected = paths.slice(0, 100);
+  const raw = selected.length ? await diff(["--unified=0"], selected) : "";
+  const patch = safeText(raw, 32768);
+  return { base, head, files: selected.length, patch, omitted: entries.length > paths.length || patch.includes("[redacted]"),
+    truncated: paths.length > selected.length || Buffer.byteLength(raw) > 32768 };
 }
 
 export function registerQuality(server: PluginServerContext, runtime: ReturnType<typeof registerBridge>) {
@@ -133,10 +162,7 @@ export function registerQuality(server: PluginServerContext, runtime: ReturnType
       for (const repo of candidate.repositories) {
         const cwd = projects.find(p => p.projectId === repo.projectId)?.rootPath;
         if (!cwd || !isAbsolute(cwd)) denied();
-        const options = { cwd, timeout: 5000, shell: false, env: {
-          PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_NO_REPLACE_OBJECTS: "1",
-          GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "",
-        } };
+        const options = gitOptions(cwd);
         if (!repo.base) {
           const parent = await execCommand("git", ["rev-parse", "--verify", repo.head + "^"], options);
           repo.base = parent.stdout.trim();
@@ -176,6 +202,28 @@ export function registerQuality(server: PluginServerContext, runtime: ReturnType
   }
   server.handle(qualityRpc, (input, { paseo }) => evaluate(input, paseo));
 
+  server.handle(changesRpc, async ({ runId, revision, candidateDigest, projectId }, { paseo }) => {
+    const tasks = runtime.tasks;
+    // The operator selects a reviewed project. Only the current gate can supply commits.
+    function current() {
+      const run = authorized(runId);
+      const snapshot = gates?.snapshot(runId);
+      const repo = snapshot?.repositories.find(r => r.projectId === projectId);
+      if (!tasks || runtime.tasks !== tasks || run?.revision !== revision || !repo ||
+          snapshot?.candidateDigest !== candidateDigest || snapshot.criteria.some(c => c.status === "stale")) denied();
+      return { ...repo, scopes: run.tasks.filter(t => t.projectId === projectId).map(t => t.writes ?? []) };
+    }
+    const { base, head, scopes } = current();
+    runtime.host.capture(paseo);
+    const cwd = (await runtime.host.listProjects()).find(p => p.projectId === projectId)?.rootPath;
+    if (!cwd || !isAbsolute(cwd)) denied();
+    const result = await preview(cwd, base, head, scopes).catch(() => {
+      throw new MeshError("UNREADY", "Check local Git objects and the preview size limit.");
+    });
+    current();
+    return result;
+  });
+
   server.handle(resultRpc, async ({ runId, revision }, { paseo }) => {
     const tasks = runtime.tasks;
     if (!tasks || authorized(runId)?.revision !== revision) denied();
@@ -192,7 +240,7 @@ export function registerQuality(server: PluginServerContext, runtime: ReturnType
       const repo = current?.repositories.find(r => r.projectId === task.projectId);
       return { taskId: task.id, projectId: task.projectId, title, attempt: task.meshTaskId, head: repo?.head,
         base: repo?.base, verdict: cell && check ? check.status : "unverified",
-        receipt: cell?.result?.executionId, artifacts: cell?.result?.artifacts ?? [] };
+        invalidated: check?.invalidated, receipt: cell?.result?.executionId, artifacts: cell?.result?.artifacts ?? [] };
     }));
     const unknown = run.tasks.find(t => t.pendingEffect)?.pendingEffect;
     const open = run.tasks.find(t => t.state !== "completed" || t.stale || t.workBlocked);

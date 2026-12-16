@@ -47,18 +47,23 @@ export function MachineCard(props: MachineProps) {
   return <View style={{ gap: 10, backgroundColor: colors.surface1, padding: 16,
     borderColor: colors.border, borderWidth: 1, borderRadius: 12 }}>
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-      <Text selectable style={{ ...title, flexGrow: 1 }}>{machineName(peer)}</Text>
-      <Text style={{ ...detail, color: colors.statusSuccess }}>Discovered</Text>
+      <Text selectable style={{ ...title, flexGrow: 1, flexShrink: 1, flexBasis: 130 }}>{machineName(peer)}</Text>
+      <View style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 12, backgroundColor: colors.surface2 }}>
+        <Text style={{ ...detail, color: info.data && "denied" in info.data ? colors.statusWarning : colors.foreground }}>
+          {info.data && "denied" in info.data ? "Discovery only" : "Discovered"}
+        </Text>
+      </View>
     </View>
     <Text selectable style={detail}>{[peer.labels.os, peer.labels.arch, peer.labels.gpu,
       ...new Set(peer.services.map(item => item.type.toUpperCase()))].filter(Boolean).join(" · ")}</Text>
-    {machineName(peer) !== peer.peerId && <Text selectable style={detail}>Peer ID · {peer.peerId}</Text>}
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16 }}>
-      <Pressable accessibilityRole="button" onPress={() => expand(!details)} style={{ paddingVertical: 10 }}>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: details }} onPress={() => expand(!details)}
+        style={{ padding: 12, minHeight: 44, justifyContent: "center", backgroundColor: colors.surface2, borderRadius: 10 }}>
         <Text style={action}>{details ? "Hide details" : "Services and access"}</Text>
       </Pressable>
     </View>
     {details && <>
+      <Text selectable style={detail}>Peer ID · {peer.peerId}</Text>
       {Object.entries(peer.labels).map(([key, value]) => <Text key={key} selectable style={detail}>{key}={value}</Text>)}
       {peer.services.map(({ type, name }) => <Text key={type + name} selectable style={detail}>{type}://{name}</Text>)}
       {peer.services.some(item => item.type === "egress") &&
@@ -69,10 +74,10 @@ export function MachineCard(props: MachineProps) {
         {info.isPending && <Text style={detail}>Checking shared projects…</Text>}
         {info.isError && <Text style={detail}>Inspection unavailable. Check the service and try again.</Text>}
         {info.isSuccess && "denied" in info.data &&
-          <Text style={detail}>Access denied · discovery only. Ask the host owner to review mesh policy for this caller.</Text>}
+          <Text style={detail}>Access denied · Ask the host owner to check inspection policy for this caller. Project access and capacity are unverified.</Text>}
         {worker && <CapabilityRequest key={"capability:" + service} {...props} service={service} worker={worker}
           refreshing={info.isFetching} refresh={() => void info.refetch()} />}
-        <Pressable accessibilityRole="button" disabled={info.isFetching} onPress={() => void info.refetch()}>
+        <Pressable accessibilityRole="button" disabled={info.isFetching} onPress={() => void info.refetch()} style={{ minHeight: 44, justifyContent: "center" }}>
           <Text style={action}>{info.isFetching ? "Checking access…" : "Refresh access"}</Text>
         </Pressable>
         <PairHostButton key={service} host={host} theme={props.theme} peerId={peer.peerId} service={service}

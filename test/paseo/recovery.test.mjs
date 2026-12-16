@@ -90,6 +90,7 @@ test("recovery requires reviewing the destination and reconciling effects again 
     assert.match(JSON.stringify(root.toJSON()), /Access denied/);
     assert.match(JSON.stringify(root.toJSON()), /Could not reach/);
     await choose("Select builder · alpha · pi");
+    assert.match(JSON.stringify(root.toJSON()), /Stop proof required/);
     assert.match(JSON.stringify(root.toJSON()), /Test timeout/);
     assert.match(JSON.stringify(root.toJSON()), /Push 52/);
     assert.match(JSON.stringify(root.toJSON()), /Newer work at risk/);
@@ -284,6 +285,8 @@ async function recoverWorker(t, mode) {
   const task = (await execute("mesh_run_status", { runId })).tasks[0];
   assert.equal(task.currentPeer, destination.peerId);
   assert.deepEqual(task.attempts.map(a => a.state), ["failed", "completed"]);
+  assert.equal(task.attempts[0].retired, true);
+  assert.ok(!task.attempts[1].retired);
   const inspect = () => a.server.rpc("mesh.quality", { action: "inspect", runId });
   const preview = () => a.server.rpc("mesh.release-preview", { runId, revision });
   assert.equal((await preview()).status, "unverified");

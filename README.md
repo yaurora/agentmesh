@@ -29,7 +29,7 @@ Ask a lead agent to use `mesh_recommend_workers` and `mesh_plan_run`. For a manu
 
 A disconnect preserves the current owner. To enable checkpoint recovery, configure **Approved recovery mappings** on both hosts. For example, the lead uses `worker:alpha:app:local` and the worker uses `lead:alpha:app:local`, substituting real peer IDs, the worker's allowed project ID and the same repository identifier. Use `portable` only when authorized to transfer source files. Select the attempt to request a checkpoint. After a confirmed failure, review the destination and reconcile external effects before confirming a replacement. See [recovery limits](docs/architecture/design.md#42-durable-task-correlation-meshtaskrecord).
 
-Local builds also support manual evidence review, release drafts and approved project lessons. [Host integration limits](docs/architecture/design.md#43-distributed-software-delivery) describe the remaining work before live delivery.
+In **Teams**, switch between **Plan**, **Live** and **Result**. Select a worker in Live to review shared replies, model usage or recovery. Open **View changes** in Result to review the exact Git candidate. See [what these views can verify](docs/architecture/design.md#reviewing-a-run-in-paseo). Local builds also support manual evidence review, release drafts and approved project lessons. [Host integration limits](docs/architecture/design.md#43-distributed-software-delivery) describe the remaining work before live delivery.
 
 ## Local development
 

@@ -3,6 +3,7 @@ import { z } from "zod";
 
 const task = z.object({
   meshTaskId: z.string(), peerId: z.string(), projectId: z.string(),
+  assignmentRevision: z.int().positive().optional(),
   agentId: z.string().optional(), workspaceId: z.string().optional(),
   direction: z.enum(["inbound", "outbound"]), protocol: z.enum(["mcp", "a2a"]),
   state: z.enum(["submitted", "working", "input_required", "completed", "failed", "canceled"]),
@@ -49,7 +50,7 @@ const run = z.object({
       capturedAt: z.iso.datetime().optional(), acknowledgedAt: z.iso.datetime().optional(),
       omissions: z.array(z.string()).optional() }).optional(),
     progress: z.object({ phase: z.string(), milestones: z.array(z.object({ id: z.string(), done: z.boolean() })) }).optional(),
-    attempts: z.array(z.object({ lateResult: z.string().max(256).optional(), meshTaskId: z.string(), state: z.string(), peerId: z.string(), agentId: z.string().optional() })),
+    attempts: z.array(z.object({ retired: z.literal(true).optional(), lateResult: z.string().max(256).optional(), meshTaskId: z.string(), state: z.string(), peerId: z.string(), agentId: z.string().optional() })),
     title: z.string(), state: z.string(), waiting: z.array(z.string()), requires: z.array(z.string()),
   })),
 });
@@ -105,7 +106,10 @@ export const planRpc = defineRpc({
 export const actionRpc = defineRpc({
   name: "mesh.task-action",
   input: z.strictObject({ meshTaskId: z.string(), action: z.enum(["activity", "cancel"]) }),
-  output: z.object({ entries: z.array(z.string()) }),
+  output: z.object({ entries: z.array(z.string()), conversation: z.object({
+    meshTaskId: z.string(), worker: z.string(), peerId: z.string(), lead: z.string(), revision: z.int().positive(),
+    messages: z.array(z.object({ text: z.string().max(2000), at: z.iso.datetime({ offset: true }).optional() })).max(20),
+  }).optional() }),
 });
 
 const title = z.string().trim().min(1).max(120).regex(/^[^\x00-\x1f]+$/);

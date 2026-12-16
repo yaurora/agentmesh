@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { Run } from "../shared/events";
 import { inspectionCell, qualityRpc, type QualityRequest } from "../shared/quality";
+import { CandidateChanges } from "./changes";
 
 type Props = PluginSurfaceProps & { run: Run; stale?: boolean };
 
@@ -36,15 +37,14 @@ function Evidence({ host, run, layout, theme: { colors, fontSize } }: Props) {
   const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
   const normal = { color: colors.foreground, fontSize: fontSize?.base ?? 14 };
   if (isError) return <Text style={detail}>Check the host connection and project access.</Text>;
-  if (!data) return <Text style={detail}>Checking the candidate…</Text>;
+  if (!data || isFetching) return <Text style={detail}>Checking the candidate…</Text>;
   if ("reason" in data) return <Text style={detail}>{data.reason}</Text>;
   const selected = data.criteria.find(c => c.id === selection);
   return <>
     <Text style={normal}>{data.ready ? "Manual inspections passed" : "Delivery blocked"}</Text>
     <Text selectable style={detail}>Candidate · {data.candidateDigest}</Text>
-    {data.repositories.map(repo => <Text key={repo.projectId} style={detail} selectable>
-      {repo.projectId} · {repo.base} → {repo.head}
-    </Text>)}
+    {data.repositories.map(project => <CandidateChanges key={data.candidateDigest + project.projectId}
+      hostId={host.id} colors={colors} run={run} project={project} candidateDigest={data.candidateDigest} />)}
     <View style={{ gap: 10, flexDirection: layout.compact ? "column" : "row" }}>
       <View style={{ gap: 4, flex: layout.compact ? undefined : 1 }}>
         {data.criteria.map(item => {
@@ -57,13 +57,14 @@ function Evidence({ host, run, layout, theme: { colors, fontSize } }: Props) {
         })}
       </View>
       {selected && <View style={{ gap: 6, flex: layout.compact ? undefined : 1 }}>
+        {selected.invalidated && <Text style={{ color: colors.statusWarning }}>Earlier evidence no longer applies. Recheck this revision.</Text>}
         {selected.cells.map(cell => <View key={cell.id} style={{ gap: 6 }}>
           <Text style={normal}>{cell.checkId} · {cell.id} · {cell.status}</Text>
           <Text selectable style={detail}>Operator host · {cell.peerId}</Text>
           {cell.result && <Text selectable style={detail}>Receipt · {cell.result.executionId}</Text>}
           {cell.result?.finishedAt && <Text style={detail}>{new Date(cell.result.finishedAt).toISOString()}</Text>}
           {cell.result?.artifacts?.map(a => <Text selectable style={detail} key={a.id}>
-            {a.kind} · {a.size} bytes · {a.digest}
+            {a.kind} · {a.id} · {a.size} bytes · {a.digest}
           </Text>)}
           {cell.status === "untested" && cell.id === inspectionCell && <>
             <Text style={detail}>Confirm only after inspecting this exact revision. This records manual evidence only.</Text>

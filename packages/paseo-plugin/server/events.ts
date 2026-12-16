@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import { authorityRpc } from "../shared/events";
 import type { MeshTaskRecord } from "@agentmesh/core";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
@@ -6,10 +7,15 @@ import { registerWorkerInspection } from "./placement";
 import { coordinateRpc, createRunRpc, dispatchRpc, planRpc, replanRpc, actionRpc, events, type Task } from "../shared/events";
 import type { registerBridge } from "./bridge";
 
+const activityMessage = z.object({
+  type: z.literal("assistant_message"), text: z.string(), timestamp: z.iso.datetime({ offset: true }).optional(),
+});
+
 function view(record: MeshTaskRecord): Task {
   const outbound = record.direction === "outbound";
   return {
     meshTaskId: record.meshTaskId, state: record.state, protocol: record.protocol, direction: record.direction,
+    assignmentRevision: record.assignment?.revision,
     peerId: outbound ? record.calleePeerId : record.callerPeerId, projectId: record.projectId,
     agentId: outbound ? record.callerAgentId : record.localAgentId, workspaceId: record.localWorkspaceId,
     ownership: record.waitingForCoordinator ? "waiting" : record.workDrift ? "drift" :
@@ -170,7 +176,27 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
       return { entries: [] };
     }
     if (record.protocol !== "mcp") throw new Error("Activity is only available for MCP tasks.");
+    const { assignment } = record;
+    function currentLead() {
+      if (!assignment) return;
+      const run = tasks?.teams().find(r => r.id === assignment.runId);
+      const selected = run?.tasks.find(t => t.id === assignment.taskId);
+      if (!run || selected?.meshTaskId !== meshTaskId || selected.stale || selected.pendingEffect)
+        throw new Error("Refresh the current attempt.");
+      return run.lead;
+    }
+    const lead = currentLead();
     const { entries } = await tasks.status(meshTaskId);
+    if (runtime.tasks !== tasks || currentLead() !== lead) throw new Error("Refresh the active mesh host.");
+    if (assignment && lead) {
+      if (!record.remoteAgentId) throw new Error("Check the remote worker identity.");
+      const messages = entries.slice(-20).flatMap(entry => {
+        const parsed = activityMessage.safeParse(entry);
+        return parsed.success ? [{ text: parsed.data.text.slice(0, 2000), at: parsed.data.timestamp }] : [];
+      });
+      return { entries: messages.map(m => m.text), conversation: { meshTaskId, worker: record.remoteAgentId,
+        peerId: record.calleePeerId, lead, revision: assignment.revision, messages } };
+    }
     const lines = entries.slice(-20).flatMap(entry => {
       if (typeof entry === "string") return [entry.slice(0, 2000)];
       if (!entry || typeof entry !== "object") return [];

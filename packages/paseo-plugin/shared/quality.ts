@@ -4,15 +4,24 @@ import { z } from "zod";
 export const inspectionCell = "inspection";
 const runId = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const commit = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+export const changesRpc = defineRpc({
+  name: "mesh.review-changes",
+  input: z.strictObject({ runId, revision: z.int().positive(), candidateDigest: digest, projectId: z.string().min(1).max(128) }),
+  output: z.object({
+    base: commit, head: commit, patch: z.string().max(32768), files: z.int().min(0).max(100),
+    omitted: z.boolean(), truncated: z.boolean(),
+  }),
+});
 export const combineRpc = defineRpc({
   name: "mesh.combine",
   input: z.strictObject({ runId, revision: z.int().positive(), digest }),
-  output: z.object({ head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/) }),
+  output: z.object({ head: commit }),
 });
 export const acceptOutputRpc = defineRpc({
   name: "mesh.accept-output",
   input: z.strictObject({ runId, revision: z.int().positive(), taskId: z.string(), meshTaskId: z.string(),
-    head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/), reviewDigest: digest }),
+    head: commit, reviewDigest: digest }),
   output: z.object({ accepted: z.literal(true) }),
 });
 const verdict = z.strictObject({
@@ -28,7 +37,7 @@ export const qualityRpc = defineRpc({
       ready: z.boolean(), candidateDigest: digest, revision: z.int().positive(),
       repositories: z.array(z.object({ projectId: z.string(), base: z.string(), head: z.string() })),
       criteria: z.array(z.object({
-        id: digest, title: z.string(), status: z.string(),
+        id: digest, title: z.string(), status: z.string(), invalidated: z.boolean().optional(),
         cells: z.array(z.object({
           id: z.string(), peerId: z.string(), checkId: z.string(), status: z.string(),
           result: z.object({ executionId: z.string(), finishedAt: z.number().optional(),
@@ -53,7 +62,8 @@ export const resultRpc = defineRpc({
     criteria: z.array(z.object({
       title: z.string(), taskId: z.string(), projectId: z.string(), attempt: z.string().optional(),
       head: z.string().optional(), base: z.string().optional(), verdict: z.string(), receipt: z.string().optional(),
-      artifacts: z.array(z.object({ kind: z.string(), id: z.string(), digest })),
+      invalidated: z.boolean().optional(),
+      artifacts: z.array(z.object({ kind: z.string(), id: z.string(), digest, size: z.int().nonnegative().optional() })),
     })),
   }),
 });

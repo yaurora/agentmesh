@@ -58,8 +58,12 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   });
   await press("Machines");
   assert.match(visible(), /Studio/);
+  assert.doesNotMatch(visible(), /Peer ID · builder/);
+  await press("Connection details");
+  assert.match(visible(), /Local peer · lead/);
   assert.doesNotMatch(visible(), /Plan a task/);
   await press("Services and access");
+  assert.match(visible(), /Peer ID · builder/);
   assert.match(visible(), /Private checkout/);
   assert.match(visible(), /Portable handoff/);
   assert.match(visible(), /codex/);
@@ -70,5 +74,7 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   denied = true;
   await press("Plan a task");
   assert.match(visible(), /Access denied/);
+  assert.match(visible(), /Discovery only/);
+  assert.match(visible(), /mcp:\/\/paseo/);
   assert.doesNotMatch(visible(), /Private checkout|codex|Portable handoff|Eligible|Plan a task|Pair Native Host/);
 });

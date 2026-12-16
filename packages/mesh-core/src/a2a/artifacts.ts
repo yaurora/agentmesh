@@ -5,6 +5,11 @@ import type { HostRuntimeAdapter } from "../adapter/host-runtime.js";
 import type { MeshTaskRecord } from "../tasks/store.js";
 
 const secret = /(?:bearer\s|password|passwd|secret|api[-_]?key|token|biscuit|authorization|credential|private[-_ ]key|#offer=|:\/\/[^\s/]+@|\b[A-Za-z\d_+/=-]{40,})/i;
+export function safeArtifactPath(path: string) {
+  return !!path && !secret.test(path) &&
+    !/(?:^|\/)\.|\.(?:pem|key|crt|p12|env|pfx|keystore)$|id_(?:rsa|ed25519)|bridge\.token|[\x00-\x1f\x7f\ufffd]/i.test(path);
+}
+
 export function safeText(input: string, limit = 8192) {
   if (/-----BEGIN .*PRIVATE KEY-----/.test(input)) return "[redacted]";
   const text = input.split("\n").map(line => secret.test(line) ? "[redacted]" : line).join("\n");
@@ -37,8 +42,7 @@ export async function gitArtifact(host: HostRuntimeAdapter, row: MeshTaskRecord)
   const paths: string[] = [];
   for (const entry of raw.split("\0")) {
     const [added, deleted, path] = entry.split("\t");
-    if (!path || !/^\d+$/.test(added!) || !/^\d+$/.test(deleted!) || secret.test(path) ||
-        /(?:^|\/)\.|\.(?:pem|key|crt|p12|env)$|id_(?:rsa|ed25519)|bridge\.token/i.test(path)) continue;
+    if (!path || !/^\d+$/.test(added!) || !/^\d+$/.test(deleted!) || !safeArtifactPath(path)) continue;
     stats.files++;
     stats.additions += Number(added);
     stats.deletions += Number(deleted);
