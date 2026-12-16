@@ -169,7 +169,7 @@ Use the existing two test seams. Observe task history, accepted commands, worktr
 
 ### Acceptance criteria
 
-Review the following ten areas on both wide and compact layouts alongside AC1–AC9. Use the [discovery-only setup](../architecture/design.md#persistent-two-mac-discovery) and a separate authorized team scenario. Keep visual review, simulated behavior and live host evidence distinct.
+Review the following ten areas on both wide and compact layouts alongside AC1–AC10. Use the [discovery-only setup](../architecture/design.md#persistent-two-mac-discovery) and a separate authorized team scenario. Keep visual review, simulated behavior and live host evidence distinct.
 
 | Area | What reviewers must be able to verify |
 | --- | --- |
@@ -195,6 +195,7 @@ Review the following ten areas on both wide and compact layouts alongside AC1–
 - [ ] **AC7 — Coordinator continuity.** With the original coordinator offline, exactly one authorized successor can advance the run. A stale coordinator cannot commit new decisions after rejoining. Without proof, neither contender may claim new work.
 - [ ] **AC8 — Effects and dependencies.** Unknown external outcomes block replay. Dependent work waits for the correct output. A changed revision reopens affected checks without losing independent results.
 - [ ] **AC9 — One result.** A compact and a wide client show the same authorized owners, coverage gaps and criterion outcomes. Missing required evidence prevents a verified result. Release stays separately gated.
+- [ ] **AC10 — Distributed team state.** With the originating host offline, two connected roster members independently record evidence and propose incompatible assignments for the same task. After exchanging updates in either order, both retain both evidence records and show the same unresolved conflict with its authors. Neither proposal authorizes execution. See the [team-state specification](distributed-team-state.md) and [ADR-0007](../adr/0007-distributed-team-state.md).
 
 ## Out of Scope
 

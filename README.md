@@ -65,6 +65,7 @@ To find advertised egress destinations, use `mesh_discover_peers` with `{"type":
 
 ## Documentation map
 
+- [Distributed team state](docs/specs/distributed-team-state.md) — Offline updates, replica reconciliation and protected execution boundaries.
 - [Agent Mesh redesign](docs/specs/mesh-team-redesign.md) — Product experience, handoff requirements and live acceptance criteria for worker, lead and coordinator loss.
 - [Agent Mesh capability map](docs/architecture/agentmesh-capabilities.md) — Plugin coverage, operator responsibilities and next integration opportunities.
 
@@ -83,4 +84,5 @@ To find advertised egress destinations, use `mesh_discover_peers` with `{"type":
   - [ADR-0004: One discovery contract across daemon platforms](docs/adr/0004-cross-platform-discovery.md)
   - [ADR-0005 — Exclusive coordinator succession](docs/adr/0005-exclusive-coordinator-succession.md)
   - [ADR-0006 — Consent-based machine connections](docs/adr/0006-consent-based-machine-connections.md)
+  - [ADR-0007 — Fully distributed multi-writer team state](docs/adr/0007-distributed-team-state.md)
 - [Agent Context (`AGENTS.md`)](AGENTS.md) — Repo navigation and working rules for coding agents (Antigravity, Codex).
