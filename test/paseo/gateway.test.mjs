@@ -24,7 +24,7 @@ test("gateway opt-in wraps active and history launches only with cached support 
   assert.deepEqual(history.mcpServers, {});
   const launch = await host.open({}, { tools: false });
   assert.deepEqual(launch.wrap, history.wrap);
-  assert.deepEqual(launch.mcpServers.agentmesh, { type: "stdio", command: process.execPath, args: ["mcp-stdio"] });
+  assert.deepEqual(launch.mcpServers, {});
   await assert.rejects(host.open({ provider: "no" }), /launchWrap/);
   await assert.rejects(host.open({ wrap: ["/other"] }), /conflict/);
   assert.deepEqual((await host.open({}, { mcpServers: false })).mcpServers, {});
@@ -44,6 +44,24 @@ test("gateway opt-in wraps active and history launches only with cached support 
   assert.deepEqual((await host.open({ metadata: { "agentmesh.wrap": true } })).wrap, history.wrap);
   await host.update({ ...settings, nodePath: process.execPath + "-missing" });
   await assert.rejects(host.open(), /executable/);
+});
+
+test("raw MCP targets the plugin socket only on unwrapped interactive opens", { skip: process.platform === "win32" }, async t => {
+  const node = await startNode(t, "unix");
+  const settings = { nodeDataDir: node.dataDir, nodePath: process.execPath, exposeRawMeshMcp: true };
+  const host = await serverHost(t, node.dataDir, { settings });
+  await t.waitFor(async () => assert.equal((await host.rpc("mesh.status")).ready, true));
+  assert.deepEqual((await host.open()).mcpServers.agentmesh, {
+    type: "stdio", command: process.execPath, args: ["mcp-stdio", "--data-dir", node.dataDir, "--auto-start=false"],
+  });
+  for (const fields of [{ wrap: ["/other"] }, { purpose: "history" }]) {
+    assert.deepEqual((await host.open(fields)).mcpServers, {});
+  }
+  assert.deepEqual((await host.open({}, { mcpServers: false })).mcpServers, {});
+  const mcpServers = { agentmesh: { type: "stdio", command: "other" } };
+  assert.deepEqual((await host.open({ mcpServers })).mcpServers, mcpServers);
+  await host.update({ ...settings, nodeDataDir: node.dataDir + "-absent" });
+  assert.deepEqual((await host.open()).mcpServers, {});
 });
 
 test("wrapped Codex refuses an environment-only wrapper before launching", async t => {

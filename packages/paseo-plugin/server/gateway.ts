@@ -1,3 +1,5 @@
+import { lstat } from "node:fs/promises";
+import { join } from "node:path";
 import { executable } from "./executable";
 import { execCommand, type PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "@getpaseo/client";
@@ -35,8 +37,15 @@ export class Gateway {
 
   async launch(request: PluginSessionOpenRequest, values: MeshSettings | undefined) {
     const wrap = values?.enableGatewayWrap || request.metadata["agentmesh.wrap"] === true;
-    const raw = request.purpose !== "history" && values?.exposeRawMeshMcp &&
-      request.capabilities.mcpServers && !Object.hasOwn(request.mcpServers, "agentmesh");
+    // mcp-stdio otherwise falls back to a standalone HTTP gateway, not the plugin's mTLS transport.
+    const raw = !wrap && !request.wrap && request.purpose !== "history" && values?.exposeRawMeshMcp &&
+      request.capabilities.mcpServers && !Object.hasOwn(request.mcpServers, "agentmesh") &&
+      values.nodeTransport !== "tcp" && process.platform !== "win32";
+    const dir = values?.nodeDataDir ?? nodeDirectory();
+    if (raw) {
+      const socket = await lstat(join(dir, "agentmesh.sock")).catch(() => undefined);
+      if (!socket?.isSocket() || socket.uid !== process.geteuid!() || (socket.mode & 0o777) !== 0o600) return request;
+    }
     if (!wrap && !raw) return request;
     if (wrap && request.wrap) throw new Error("Mesh launch wrap conflicts with another plugin.");
     if (wrap && !this.#supported.has(request.provider)) {
@@ -54,12 +63,12 @@ export class Gateway {
           throw new Error("Codex gateway routing requires the agentmesh-node Codex patch. Check the node executable in Mesh settings.");
         }
         launch.env = { ...request.env, AGENTMESH_EXPECTED_CLIENT: "codex",
-          AGENTMESH_DATA_DIR: values.nodeDataDir ?? nodeDirectory() };
+          AGENTMESH_DATA_DIR: dir };
       }
       launch.wrap = [command, "wrap", "--"];
     }
     if (raw) launch.mcpServers = {
-      ...request.mcpServers, agentmesh: { type: "stdio", command, args: ["mcp-stdio"] },
+      ...request.mcpServers, agentmesh: { type: "stdio", command, args: ["mcp-stdio", "--data-dir", dir, "--auto-start=false"] },
     };
     return launch;
   }
