@@ -151,7 +151,7 @@ test("wide and compact team panels disclose evidence details and bind the action
   let push, root;
   const digest = "a".repeat(64), criterion = "b".repeat(64);
   const project = { projectId: "app", base: "a".repeat(40), head: "b".repeat(40) };
-  let denied;
+  let denied, pending;
   const register = entry("index.client.tsx", {
     "@tanstack/react-query": query,
     "react-native": { Text: "Text", Pressable: "Pressable", View: "View" },
@@ -166,6 +166,7 @@ test("wide and compact team panels disclose evidence details and bind the action
           return contract.output.parse({ ...project, patch: "diff --git a/login b/login\n+return success",
             files: 1, omitted: true, truncated: true });
         }
+        await pending;
         return contract.output.parse({ candidateDigest: digest, ready: false, revision: 3, repositories: [project],
           criteria: [{ id: criterion, title: "Login works", status: "untested", invalidated: true,
             cells: [{ id: "inspection", checkId: "feature", peerId: "local", status: "untested" }] }] });
@@ -204,6 +205,13 @@ test("wide and compact team panels disclose evidence details and bind the action
     assert.match(text(), /return success/);
     assert.match(text(), /truncated/i);
     assert.match(text(), /omitted/i);
+    let resume, refresh;
+    pending = new Promise(resolve => { resume = resolve; });
+    await act(async () => { refresh = client.refetchQueries({ queryKey: ["agentmesh", "host", "mesh.quality"] }); });
+    assert.doesNotMatch(text(), /return success/);
+    await act(async () => { resume(); await refresh; });
+    assert.match(text(), /return success/);
+    assert.equal(calls.filter(([name]) => name === "mesh.review-changes").length, 2);
     await choose("Hide changes · app");
     assert.doesNotMatch(text(), /return success/);
     denied = true;

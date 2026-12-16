@@ -430,6 +430,10 @@ for (const compact of [true, false]) test("one result follows a changed lead and
   const view = await ui.show("mesh-tasks", compact);
   const run = { ...decisionRun, lead: "new-lead", completed: 1, total: 1, tasks: [{ ...decisionRun.tasks[1], state: "completed" }] };
   await ui.send([], [run]);
+  assert.match(text(view), /Verified deliverables · 1 of 1/);
+  await ui.send([], [{ ...run, tasks: [{ ...run.tasks[0], meshTaskId: "replacement" }] }]);
+  assert.match(text(view), /Verified deliverables · 0 of 1/);
+  await ui.send([], [run]);
   await press(view, "Result · Protect checkout");
   assert.match(text(view), /Verified result/);
   assert.match(text(view), /No duplicate charge · passed/);
