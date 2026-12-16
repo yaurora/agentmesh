@@ -1,4 +1,5 @@
 import { reportWork, transfer, workClaim, type CoordinationPolicy } from "../delivery/coordination.js";
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -167,6 +168,10 @@ export class Recovery {
       meshTaskId, authority: policy?.authority, prior: taskId, projectId: target.projectId, repositoryId: grant.repositoryId,
       provider: target.provider, assignment: next.assignment, callerServiceName: this.config.serviceName,
       digest, snapshot, title: task.title, criteria: task.criteria ?? [], progress: row.progress,
+    }).catch(async error => {
+      if (error instanceof MeshError && error.code === "SPAWN_REJECTED")
+        await store.put({ ...next, state: "failed", updatedAt: new Date().toISOString() });
+      throw error;
     });
     if (result.meshTaskId !== meshTaskId || result.calleePeerId !== target.peerId) block();
     return { meshTaskId, result };
@@ -221,7 +226,8 @@ export class Recovery {
             throw error;
           });
         const claim = workClaim.parse(result.claim);
-        if (claim.worker !== calleePeerId || claim.projectId !== projectId || claim.repositoryId !== grant.repositoryId ||
+        if (claim.base !== snapshot.base || !isDeepStrictEqual(claim.assignment, assignment) ||
+            claim.worker !== calleePeerId || claim.projectId !== projectId || claim.repositoryId !== grant.repositoryId ||
             claim.caller !== peerId || claim.attempt !== id || result.state !== "active" || claim.authority !== policy.authority ||
             !policy.projects.some(p => p.peerId === calleePeerId && p.projectId === projectId && p.repositoryId === claim.repositoryId)) block();
         next.work = claim;
@@ -235,7 +241,17 @@ export class Recovery {
       this.local();
       const prompt = JSON.stringify({ objective: title, criteria, restoredTree: snapshot.tree,
         instruction: "Continue from the verified worktree. Recheck the result and do not repeat prior external actions." });
-      const agent = await host.spawnAgent({ workspaceId: work.workspaceId, title, prompt, idempotencyKey: id });
+      const agent = await host.spawnAgent({ workspaceId: work.workspaceId, title, prompt, idempotencyKey: id })
+        .catch(async error => {
+          if (policy && next.work && next.workVersion && error instanceof MeshError && error.code === "SPAWN_REJECTED") {
+            // The restored files still require review even though no agent started.
+            await store.put({ ...next, state: "failed", localWorkspaceId: work.workspaceId });
+            await store.admission.settle(id, () => ({ terminal: true }));
+            await reportWork(policy, store.registry, this.config.client, next.work,
+              { attempt: id, version: next.workVersion, state: "stopped" });
+          }
+          throw error;
+        });
       if (agent.workspaceId !== work.workspaceId) block();
       next.localAgentId = teamId.parse(agent.agentId);
       next.localWorkspaceId = teamId.parse(work.workspaceId);
@@ -255,7 +271,7 @@ export class Recovery {
         const target = transfer.parse(args.transfer);
         if (!row.work || !policy || !row.workVersion || row.work.authority !== policy.authority ||
             target.digest !== args.digest || row.work.repositoryId !== grant.repositoryId) block();
-        await reportWork(policy, store.registry, this.config.client, calleePeerId, {
+        await reportWork(policy, store.registry, this.config.client, row.work, {
           attempt: id, version: row.workVersion, state: "stopped", transfer: target,
         });
       }

@@ -55,7 +55,7 @@ function Field({ theme: { colors }, label, value, change, placeholder, multiline
   return <View style={{ gap: 6 }}>
     <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>{label}</Text>
     <TextInput accessibilityLabel={label} value={value} placeholder={placeholder} multiline={multiline}
-      placeholderTextColor={colors.foregroundMuted} maxLength={120} onChangeText={text => change(text.replace(/[\r\n]/g, " "))}
+      placeholderTextColor={colors.foregroundMuted} maxLength={label === "Work receipts" ? 2500 : 120} onChangeText={text => change(text.replace(/[\r\n]/g, " "))}
       style={{ fontSize: 14, color: colors.foreground, padding: 11, minHeight: multiline ? 70 : 42,
         textAlignVertical: multiline ? "top" : "center", backgroundColor: colors.surface0, borderWidth: 1,
         borderRadius: 8, borderColor: colors.border }} />
@@ -122,6 +122,8 @@ function RoleEditor({ host, theme, row, previous, machines, update, remove, link
         change={value => update({ baseCommit: value.trim() || undefined })} />
       <Field theme={theme} label="Write paths" value={row.writes?.join(",") ?? ""} placeholder="src/auth, test/auth"
         change={value => update({ writes: value.split(",") })} />
+      <Field theme={theme} label="Work receipts" value={row.workReceipts?.join(",") ?? ""} placeholder="Proposal and output IDs, separated by commas"
+        change={value => update({ workReceipts: value.split(",") })} />
       <Field theme={theme} label="Shared resources" value={row.contracts?.join(",") ?? ""} placeholder="contract:auth, environment:qa"
         change={value => update({ contracts: value.split(",") })} />
     </>}
@@ -159,6 +161,7 @@ export function RunEditor(props: PluginSurfaceProps & { peers: Peer[]; initial: 
   const assignments = rows.map(({ key, parentId, requires, ...rest }) => ({
     ...rest,
     ...(rest.writes && { writes: rest.writes.map(s => s.trim()).filter(Boolean) }),
+    ...(rest.workReceipts && { workReceipts: rest.workReceipts.map(s => s.trim()).filter(Boolean) }),
     ...(rest.contracts && { contracts: rest.contracts.map(s => s.trim()).filter(Boolean) }),
     parentId: parentId ? taskId(parentId) : undefined, requires: requires.map(taskId),
   }));

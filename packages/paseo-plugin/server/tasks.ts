@@ -8,6 +8,7 @@ import type { registerBridge } from "./bridge";
 const id = z.string().min(1).max(256);
 const spawnInput = z.strictObject({
   peerId: id, serviceName: id.optional(), projectId: id, title: id, prompt: z.string().min(1).max(48000),
+  workReceipts: workScope.shape.workReceipts.optional(),
   writes: workScope.shape.writes.optional(), contracts: workScope.shape.contracts.optional(),
   assignment: assignmentSchema.optional(), workspaceId: id.optional(), idempotencyKey: id.optional(),
   createWorktree: z.strictObject({
@@ -63,7 +64,7 @@ export function registerTasks(server: PluginServerContext, runtime: ReturnType<t
         if (!runtime.a2a) throw new MeshError("UNREADY", "Check A2A bridge readiness.");
         return runtime.a2a.call(input, agentId, workspace);
       }),
-    tool("mesh_spawn_task", "Delegate to a remote workspace or create an isolated worktree.", spawnInput,
+    tool("mesh_spawn_task", "Delegate to a remote workspace. Protected projects require branch-off at a full commit, declared writes and any accepted workReceipts.", spawnInput,
       (tasks, args, agentId, workspace) => tasks.spawn(agentId, args, workspace)),
     tool("mesh_send_task", "Send a follow-up to your delegated task.",
       task.extend({ prompt: z.string().min(1).max(48000), behavior: z.enum(["queue", "steer", "interrupt"]).default("queue") }),

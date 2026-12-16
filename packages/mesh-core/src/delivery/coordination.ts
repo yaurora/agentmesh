@@ -36,7 +36,7 @@ const receipt = z.strictObject({
 const record = z.strictObject({
   transfer: transfer.optional(), claim: workClaim, version: z.uuid(), created: z.iso.datetime(),
   state: z.enum(["active", "blocked", "stopped", "released", "drift", "unused"]),
-  blockedBy: z.array(teamId), decision: disposition.optional(), base: sha.optional(),
+  drifted: z.boolean().optional(), decidedBy: teamId.optional(), blockedBy: z.array(teamId), decision: disposition.optional(), base: sha.optional(),
   head: sha.optional(), updated: z.iso.datetime(), priorVersion: z.uuid().optional(),
 });
 type Entry = z.infer<typeof record>;
@@ -106,15 +106,21 @@ export class WorkRegistry {
     return write;
   }
 
+  similarGoal(policy: CoordinationPolicy, worker: string | undefined, project: string, digest: string) {
+    const clone = policy.projects.find(p => p.peerId === worker && p.projectId === project);
+    return !!clone && this.rows.some(row => ["active", "drift"].includes(row.state) &&
+      mapped(policy, row.claim) && row.claim.repositoryId === clone.repositoryId && row.claim.goalDigest === digest);
+  }
+
   list(policy: CoordinationPolicy) {
     const visible = this.rows.filter(row => mapped(policy, row.claim));
     const ids = new Set(visible.map(row => row.claim.attempt));
-    return visible.map(({ claim, version, state, updated, blockedBy, decision, head, base }) => {
+    return visible.map(({ claim, version, state, updated, blockedBy, decision, head, base, decidedBy, drifted }) => {
       const { requestDigest, goalDigest, ...scope } = claim;
       const related = visible.filter(other => other.claim.attempt !== claim.attempt &&
         other.claim.repositoryId === claim.repositoryId && other.claim.goalDigest === goalDigest &&
         ["active", "drift"].includes(other.state)).map(other => other.claim.attempt);
-      return { ...structuredClone(scope), version, state, updated, decision, head, acceptedBase: base, related,
+      return { ...structuredClone(scope), version, state, updated, decision, head, decidedBy, drifted, acceptedBase: base, related,
         blockedBy: blockedBy.filter(id => ids.has(id)) };
     });
   }
@@ -124,7 +130,7 @@ export class WorkRegistry {
     const { prior, caller, base, assignment, ...target } = request;
     return this.update(rows => {
       const old = rows.find(r => r.claim.attempt === prior);
-      if (!old || old.state !== "stopped" || !mapped(policy, old.claim) || old.claim.caller !== caller ||
+      if (!old || old.drifted || old.state !== "stopped" || !mapped(policy, old.claim) || old.claim.caller !== caller ||
           !isDeepStrictEqual(old.transfer, target) || !isDeepStrictEqual(old.claim.assignment, assignment) ||
           rows.some(r => r.claim.attempt === target.replacement)) refuse();
       const claim = workClaim.parse({ ...old.claim, attempt: target.replacement, worker: target.destination,
@@ -151,11 +157,38 @@ export class WorkRegistry {
         if (!isDeepStrictEqual(existing.claim, claim)) refuse();
         return existing;
       }
-      const matches = rows.filter(r => conflicts(r.claim, claim));
+      // Edges can only point at already accepted outputs. A waiting proposal never owns resources.
+      const prerequisites = new Set<string>();
+      for (const version of claim.workReceipts) {
+        const prior = rows.find(r => r.version === version);
+        if (!prior || !mapped(policy, prior.claim)) refuse();
+        if (prior.state === "released" && prior.decision === "release") {
+          if (prior.claim.repositoryId === claim.repositoryId && prior.base !== claim.base) refuse();
+          continue;
+        }
+        if (prior.state !== "blocked" || !prior.decision || prior.claim.caller !== claim.caller ||
+            prior.claim.session !== claim.session || prior.claim.repositoryId !== claim.repositoryId ||
+            rows.some(r => r.claim.workReceipts.includes(version) && !["blocked", "unused"].includes(r.state))) refuse();
+        if (prior.decision === "queue") for (const id of prior.blockedBy) {
+          const producer = rows.find(r => r.claim.attempt === id);
+          if (!producer || producer.state !== "released" || producer.decision !== "release" ||
+              !claim.workReceipts.includes(producer.version)) prerequisites.add(id);
+        }
+        if (prior.decision === "consolidate") refuse();
+      }
+      const matches = rows.filter(r => conflicts(r.claim, claim) ||
+        (r.drifted && r.claim.repositoryId === claim.repositoryId));
       const blockedBy = matches.filter(r => ["active","drift","stopped"].includes(r.state))
         .map(r => r.claim.attempt);
       const prior = matches.findLast(r => r.state === "released" && r.claim.repositoryId === claim.repositoryId);
       if (prior && prior.base !== claim.base) blockedBy.push(prior.claim.attempt);
+      for (const resource of claim.contracts) {
+        const producer = matches.findLast(r => r.state === "released" && r.decision === "release" &&
+          r.claim.contracts.includes(resource));
+        if (producer && producer.claim.repositoryId !== claim.repositoryId &&
+            !claim.workReceipts.includes(producer.version)) prerequisites.add(producer.claim.attempt);
+      }
+      for (const id of prerequisites) if (!blockedBy.includes(id)) blockedBy.push(id);
       const now = new Date().toISOString();
       const row = record.parse({ claim, version: randomUUID(), created: now, updated: now,
         state: blockedBy.length ? "blocked" : "active", blockedBy });
@@ -176,6 +209,8 @@ export class WorkRegistry {
         if (row.transfer) refuse();
       } else if (row.version !== evidence.version || !["active","drift"].includes(row.state)) refuse();
       row.transfer = evidence.transfer;
+      if (evidence.state === "drift") row.drifted = true;
+      if (evidence.transfer && row.drifted) refuse();
       row.state = evidence.state;
       row.head = evidence.head;
       row.updated = new Date().toISOString();
@@ -197,6 +232,7 @@ export class WorkRegistry {
         row.state = "released";
         row.base = decision.base;
       } else if (row.state !== "blocked" || row.decision || decision.base) refuse();
+      row.decidedBy = policy.authority;
       row.decision = decision.action;
       row.updated = new Date().toISOString();
       row.version = randomUUID();
@@ -210,14 +246,18 @@ export async function reserveWork(policy: CoordinationPolicy, registry: WorkRegi
   checkMapping(policy, worker, claim);
   const result = worker === policy.authority ? await registry.reserve(policy, worker, claim)
     : await client.callMcp(policy.authority, "paseo", "mesh_reserve_work", { claim });
+  if (!isDeepStrictEqual(workClaim.parse(result.claim), claim)) refuse();
   if (result.state === "blocked") throw new MeshError("WORK_CONFLICT", "Review work ownership with the coordinator.");
   if (result.state !== "active") refuse();
   return z.uuid().parse(result.version);
 }
 
 export async function reportWork(policy: CoordinationPolicy, registry: WorkRegistry, client: AgentMeshClient,
-    worker: string, evidence: z.infer<typeof receipt>) {
+    claim: WorkClaim, evidence: z.infer<typeof receipt>) {
+  const worker = claim.worker;
+  checkMapping(policy, worker, claim);
   const result = worker === policy.authority ? await registry.report(policy, worker, evidence)
     : await client.callMcp(policy.authority, "paseo", "mesh_report_work", { evidence });
-  if (result.state !== evidence.state) refuse();
+  if (result.state !== evidence.state || !isDeepStrictEqual(workClaim.parse(result.claim), claim)) refuse();
+  z.uuid().parse(result.version);
 }
