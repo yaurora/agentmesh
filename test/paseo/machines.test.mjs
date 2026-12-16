@@ -15,12 +15,12 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   let denied = false;
   const gpu = { peerId: "gpu", labels: { host: "Compute" }, services: [{ type: "inference", name: "model" }] };
   let peers = [peer, gpu];
-  let inspections = 0;
+  let inspections = 0, pending;
   const invoke = async (name, input) => {
     if (name === "mesh.peers") return { ready: true, localPeerId: "lead", peers };
     if (name === "mesh.status") return { ready: true, localPeerId: "lead" };
     if (name === "mesh.paired") return { peerIds: [] };
-    if (name === "mesh.worker") inspections++;
+    if (name === "mesh.worker") { inspections++; await pending; }
     if (name === "mesh.worker") return denied ? { denied: true } : {
       peerId: "builder", runtime: "paseo", supportsNativePairing: false,
       allowlistedProjects: [{ projectId: "repo", name: "Private checkout" }],
@@ -79,6 +79,13 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   assert.match(visible(), /Portable handoff/);
   assert.match(visible(), /codex/);
   assert.doesNotMatch(visible(), /Pair Native Host/);
+  await press("Hide details");
+  let resume;
+  pending = new Promise(resolve => { resume = resolve; });
+  await press("Services and access");
+  assert.doesNotMatch(visible(), /Private checkout|codex|Portable handoff/);
+  await act(async () => { resume(); await pending; });
+  assert.match(visible(), /Private checkout/);
   await press("Compare machines");
   assert.match(visible(), /Eligible/);
   assert.match(visible(), /Plan a task/);
@@ -91,6 +98,7 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   await press("Filter · All");
   await press("Inspect machine · Studio");
   await press("Inspect this machine");
+  assert.doesNotMatch(visible(), /Machine inspector|mcp:\/\/paseo/);
   assert.match(visible(), /Local peer · lead/);
   assert.doesNotMatch(visible(), /Peer ID · builder/);
   peers = Array.from({ length: 7 }, (_, i) => ({ ...gpu, peerId: "gpu-" + i, labels: { host: "GPU-" + i } }));

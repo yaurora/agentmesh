@@ -48,10 +48,11 @@ function Dashboard(props: PluginScreenProps) {
   const names = new Map(peers.map(peer => [peer.peerId, machineName(peer)]));
   if (ready && host.label) names.set(data.localPeerId, host.label);
   const readStatus = useRpc(statusRpc);
-  const { data: status } = useQuery({
+  const { data: gateway, isError: gatewayError } = useQuery({
     queryKey: ["agentmesh", host.id, statusRpc.name], queryFn: () => readStatus({}),
     enabled: !!ready, retry: false, gcTime: 0, refetchInterval: 10_000,
   });
+  const status = ready && !gatewayError && gateway?.ready && gateway.localPeerId === data.localPeerId ? gateway : undefined;
   const { colors, fontSize } = theme;
   const padding = layout.compact ? 12 : 24;
   const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
@@ -86,12 +87,12 @@ function Dashboard(props: PluginScreenProps) {
     ["failed", "input_required", "interrupted"].includes(t.state)).map(task => ({ task, run })));
   const connection = ready && <>
     {details && <Text selectable style={detail}>Local peer · {data.localPeerId}</Text>}
-    {details && status?.ready && status.localPeerId === data.localPeerId && <>
+    {details && status && <>
       {status.orgLocked && <Text style={detail}>Organization policy enforced</Text>}
       {status.providerCount !== undefined && <Text style={detail}>Visible providers · {status.providerCount}</Text>}
       {status.meshModelCount !== undefined && <Text style={detail}>Mesh models · {status.meshModelCount}</Text>}
     </>}
-    {status?.ready && status.localPeerId === data.localPeerId && status.zoneError && <Text style={detail}>Gateway · {status.zoneError.message}</Text>}
+    {status && status.zoneError && <Text style={detail}>Gateway · {status.zoneError.message}</Text>}
   </>;
   const connectionButton = button(details ? "Hide connection details" : "Connection details", () => expand(!details));
   return <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
@@ -121,7 +122,7 @@ function Dashboard(props: PluginScreenProps) {
             <View style={row}>
               <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.statusSuccess }} />
               <Text style={detail}>Connected · {peers.length} {peers.length === 1 ? "peer" : "peers"}</Text>
-              {status?.ready && status.localPeerId === data.localPeerId && status.zone && <Text style={detail}>Trust zone · {status.zone}</Text>}
+              {status && status.zone && <Text style={detail}>Trust zone · {status.zone}</Text>}
             </View>
           </View>
           <View style={row}>
@@ -141,7 +142,7 @@ function Dashboard(props: PluginScreenProps) {
           <Text accessibilityRole="header" style={{ ...title, flexGrow: 1, flexShrink: 1, flexBasis: 150 }}>
             {ready ? (host.label || "This machine") + " · Connected" : failed ? "Mesh unavailable" : "Discovering peers"}
           </Text>
-          {ready && status?.ready && status.zone && <Text style={detail}>Trust zone · {status.zone}</Text>}
+          {status?.zone && <Text style={detail}>Trust zone · {status.zone}</Text>}
         </View>
         {ready ? <>
           <Text style={detail}>{peers.length ? peers.length + (peers.length === 1 ? " machine advertising services" : " machines advertising services") : "No peers are advertising services."}</Text>
