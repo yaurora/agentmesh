@@ -3,7 +3,7 @@ import { Pressable, Text, View } from "react-native";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { SettingsInput } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
-import { coordinateRpc, type Work } from "../shared/events";
+import { commitId, coordinateRpc, type Work } from "../shared/events";
 
 const proposals = {
   queue: "Wait for the accepted output. Review the new base and permissions before dispatch.",
@@ -65,7 +65,7 @@ export function CoordinationCard({ work, rows, theme: { colors, fontSize }, layo
       {proposal === "release" ? <SettingsInput label="Accepted commit" initialValue={base} onChangeText={edit} /> :
         <Text style={small}>This records a proposal. It starts no work and transfers no permissions.</Text>}
       {button(proposal === "release" ? "Confirm release" : "Confirm proposal", () => update.mutate(proposal),
-        proposal === "release" && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base))}
+        proposal === "release" && !commitId.safeParse(base).success)}
       {update.isError && <Text style={small}>Decision unavailable. Check the latest ownership and access.</Text>}
     </>}
   </View>;

@@ -59,7 +59,7 @@ export async function callMcp(options: RequestOptions, peer: string, service: st
       invalidResponse();
     }
     if (response.result?.isError) {
-      if (name === "mesh_create_workspace" && response.result.structuredContent?.code === "WORK_CONFLICT")
+      if (response.result.isError === true && response.result.structuredContent?.code === "WORK_CONFLICT")
         throw new MeshError("WORK_CONFLICT", "Review work ownership with the coordinator before replanning.");
       if ((name === "mesh_spawn_agent" || name === "mesh_restore") && response.result.isError === true && response.result.structuredContent?.code === "SPAWN_REJECTED") {
         throw new MeshError("SPAWN_REJECTED", "Agent creation rejected. Check the remote provider and model.");

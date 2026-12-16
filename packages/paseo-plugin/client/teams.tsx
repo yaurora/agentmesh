@@ -165,7 +165,8 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
       {task.similarGoal && <Text style={{ color: colors.statusWarning }}>A task with the same title is active. Check for duplicate work.</Text>}
       {task.workBlocked && <Text style={{ color: colors.statusWarning }}>Ownership conflict · review with the coordinator before replanning.</Text>}
       {!run.schedule && task.baseCommit && <Text selectable style={{ color: colors.foregroundMuted }}>
-        {task.baseCommit} · {task.writes?.join(", ") || "Entire repository"} {task.contracts?.join(", ")}
+        {task.baseCommit} · Writes · {task.writes?.join(", ") || "Entire repository"}
+        {!!task.contracts?.length && " · Shared resources · " + task.contracts.join(", ")}
       </Text>}
       {task.stale && <Text style={{ color: colors.statusWarning }}>Last confirmed state · {task.state}</Text>}
     </View>
