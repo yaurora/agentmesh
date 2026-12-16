@@ -1,21 +1,63 @@
 # Glossary
 
-Agent Mesh coordinates agent teams across independently owned machines. These terms separate what a team records from what a machine may do.
+Agent Mesh runs persistent agent teams across one owner's machines. These terms separate machines, teams, what a team records and what may actually be done.
 
 ## Language
+
+### Machines
+
+**Mesh machine**:
+A Paseo host running Agent Mesh that a Paseo app has introduced to the owner's other hosts. Adding a host to the app is the only trust decision. See [ADR-0009](docs/adr/0009-app-introduced-machines.md).
+_Avoid_: Peer (for this meaning), connected machine, trusted machine
+
+**Capability manifest**:
+What a mesh machine declares it can offer: providers and models, tools, skills, hardware and the repositories it has bound.
+_Avoid_: Labels, profile
+
+### Teams
+
+**Team**:
+A persistent group of team members that outlives any single run and can be assigned to several projects. See [ADR-0008](docs/adr/0008-persistent-agent-teams.md).
+_Avoid_: Crew, squad
+
+**Team member**:
+One role identity on a team, with its own instructions, memory and report line, that can run several sessions at once.
+_Avoid_: Agent (for this meaning), role session
+
+**Lead**:
+The team member that receives the goal, assigns tasks and reviews results. Leading grants no execution authority.
+_Avoid_: Orchestrator, manager
+
+**Session**:
+One running agent acting for a team member on one machine with one provider, working in its own worktree.
+_Avoid_: Instance, worker (for this meaning)
+
+**Placement**:
+The rule that decides which mesh machines may run a team member's sessions: pinned machines or matching capabilities.
+_Avoid_: Scheduling, routing
+
+**Run**:
+One goal on one project carried out by a team, approved against a specific revision of that team.
+_Avoid_: Job, mission
+
+### Repositories
+
+**Repository ID**:
+The machine-independent identity of a project, taken from its normalized Git remote rather than its local path.
+_Avoid_: Project path, project name
+
+**Project instructions**:
+Repository-specific guidance and folder ownership for a team's members, kept in the repository so they travel with the code.
+_Avoid_: Team file
 
 ### Team records
 
 **Team state**:
-The durable records shared by an agent team across sessions and machines, such as evidence and assignment proposals. Authorized members can update them independently. See [ADR-0007](docs/adr/0007-distributed-team-state.md).
+The durable records shared by a team across sessions and machines, such as team definitions, memory, evidence and assignment proposals. Mesh machines can update them independently. See [ADR-0007](docs/adr/0007-distributed-team-state.md).
 
 **Team-state replica**:
-One member's copy of the team state it is permitted to hold, which it can update while disconnected.
+One mesh machine's copy of the team state it holds, which it can update while disconnected.
 _Avoid_: Replica (unqualified), mirror
-
-**Roster**:
-The owner-signed list of team members, their roles and the record scopes each may hold.
-_Avoid_: Member list, allowlist
 
 **Assignment proposal**:
 A team-state record suggesting who should perform a task. Competing proposals coexist until resolved and never authorize work.
@@ -24,7 +66,7 @@ _Avoid_: Assignment, claim
 ### Authority
 
 **Execution authority**:
-Permission to perform a specific action within an approved scope. It does not follow from access to team records.
+Permission to perform a specific action within an approved scope. It does not follow from access to team records or from a report line.
 
 **Execution grant**:
 The record that confers execution authority for one task, issued by the protected authority for that run or scope.

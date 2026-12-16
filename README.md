@@ -65,6 +65,7 @@ To find advertised egress destinations, use `mesh_discover_peers` with `{"type":
 
 ## Documentation map
 
+- [Persistent agent teams](docs/specs/agent-teams.md) — Target design for teams across the machines in one Paseo app, with placement, repositories, file exchange and machine-native providers.
 - [Distributed team state](docs/specs/distributed-team-state.md) — Offline updates, replica reconciliation and protected execution boundaries.
 - [Agent Mesh redesign](docs/specs/mesh-team-redesign.md) — Product experience, handoff requirements and live acceptance criteria for worker, lead and coordinator loss.
 - [Agent Mesh capability map](docs/architecture/agentmesh-capabilities.md) — Plugin coverage, operator responsibilities and next integration opportunities.
@@ -85,4 +86,7 @@ To find advertised egress destinations, use `mesh_discover_peers` with `{"type":
   - [ADR-0005 — Exclusive coordinator succession](docs/adr/0005-exclusive-coordinator-succession.md)
   - [ADR-0006 — Consent-based machine connections](docs/adr/0006-consent-based-machine-connections.md)
   - [ADR-0007 — Fully distributed multi-writer team state](docs/adr/0007-distributed-team-state.md)
+  - [ADR-0008 — Persistent agent teams across machines](docs/adr/0008-persistent-agent-teams.md)
+  - [ADR-0009 — Machines introduced by the Paseo app](docs/adr/0009-app-introduced-machines.md)
+  - [ADR-0010 — Run agents on each machine's own providers](docs/adr/0010-machine-native-providers.md)
 - [Agent Context (`AGENTS.md`)](AGENTS.md) — Repo navigation and working rules for coding agents (Antigravity, Codex).

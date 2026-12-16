@@ -1,6 +1,6 @@
 # ADR-0006 — Consent-based machine connections
 
-- **Status** — Accepted.
+- **Status** — Accepted and implemented. To be superseded by [ADR-0009](0009-app-introduced-machines.md), which makes adding a host to the Paseo app the only trust decision.
 - **Date** — 2026-12-16
 - **Scope** — Connecting two Paseo hosts on one mesh, choosing what each shares and admitting inbound requests. Mesh enrollment and native Paseo pairing are out of scope.
 
