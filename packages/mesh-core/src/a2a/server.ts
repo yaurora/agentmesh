@@ -5,6 +5,7 @@ import { object } from "../mcp/inspection.js";
 import type { MeshTaskRecord } from "../tasks/store.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { InspectionConfig } from "../mcp/bridge.js";
+import { admitsCaller, callerProjects } from "../mcp/access.js";
 
 export async function handleA2A(req: IncomingMessage, res: ServerResponse, config: InspectionConfig, peerId?: string) {
   res.setHeader("content-type", "application/json");
@@ -17,7 +18,7 @@ export async function handleA2A(req: IncomingMessage, res: ServerResponse, confi
       }],
       capabilities: { streaming: true, pushNotifications: false },
       defaultInputModes: ["text/plain"], defaultOutputModes: ["text/plain", "application/json"],
-      skills: config.allowedProjectIds.map(id => ({
+      skills: callerProjects(config, peerId).map(id => ({
         id: "code-task:" + id, name: "Code task for " + id, tags: ["code"],
         description: "Send a prompt with metadata.projectId set to " + id + ".",
       })),
@@ -25,8 +26,9 @@ export async function handleA2A(req: IncomingMessage, res: ServerResponse, confi
   }
   if (req.url !== "/a2a" && req.url !== "/a2a/") return res.writeHead(404).end();
   if (req.method !== "POST") return res.writeHead(405).end();
-  if (!peerId) return res.writeHead(403).end();
-  const { tasks, client, allowedProjectIds } = config;
+  if (!peerId || !admitsCaller(config, peerId)) return res.writeHead(403).end();
+  const { tasks, client } = config;
+  const allowedProjectIds = callerProjects(config, peerId);
   const local = client.status();
   if (!tasks || !local.ready) return res.writeHead(503).end();
   if (!req.headers["content-type"]?.startsWith("application/json")) return res.writeHead(415).end();

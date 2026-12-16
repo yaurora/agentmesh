@@ -54,19 +54,28 @@ The workspace panel and notifications open the same run and selected task. A com
 
 ### Machine connection and trust
 
-See the [relationship protocol and evidence limits](../architecture/design.md#reviewing-a-run-in-paseo).
+See the [relationship protocol and evidence limits](../architecture/design.md#reviewing-a-run-in-paseo) and [ADR-0006](../adr/0006-consent-based-machine-connections.md).
+
+Connecting two machines must need no terminal, configuration file or policy edit after both join the mesh. The requesting owner selects a discovered machine, chooses **Connect**, picks one trust level and optionally shares projects. The other owner gets a notification and an inline request on Overview and Machines, then chooses **Accept** or **Decline**. Accepting can share that owner's projects too. Projects whose normalized Git remote matches one of the requester's projects are preselected. The decision takes effect at once on both sides and the requester is notified.
+
+| Trust level | Meaning |
+| --- | --- |
+| Ask before each task | Either machine can send tasks. Each task waits for approval on the machine that runs it. |
+| Run tasks without asking | Tasks in projects the worker shared with that caller start with Codex Full Access and no per-tool prompts. |
+
+One level applies in both directions. Either owner can lower it, change the projects they share with that machine or disconnect at any time without the other machine online. Raising the level needs a new connection. Shared projects belong to one machine pair. A host can share 5 projects with one machine and 10 with another. An accepted machine with no shared projects can be inspected but cannot start tasks. A decline pauses repeat requests from that machine for 10 minutes and must not be reported as a mesh policy failure.
 
 | Evidence for this pair | Map | Inspector |
 | --- | --- | --- |
-| Discovered candidate without a confirmed connection | Gently pulse a color-changing light during discovery. Draw no lines to any machine. | Identify the candidate and advertised services. Distinguish unknown connectivity from a failed check. |
-| Connected without confirmed mutual trust | Draw a dotted line between these two machines. | Show that mutual trust is unconfirmed. One-sided approval is insufficient. |
-| Connected with current trust confirmed in both directions | Draw a solid line between these two machines. | Identify both endpoints and show project and execution permissions separately. |
+| Available: discovered without a confirmed connection | Gently pulse a color-changing light during discovery. Draw no lines to any machine. | Show **Connect**. Distinguish a machine that is not offering Paseo from a failed check. |
+| Reachable without an accepted connection, including a pending request | Draw a dotted line between these two machines. | Show **Waiting for reply** with **Cancel request**, or the incoming request with **Accept** and **Decline**. One-sided acceptance is insufficient. |
+| Connected with current acceptance proven in both directions | Draw a solid line between these two machines. | Show the trust level, the projects shared with that machine and **Change shared projects** and **Disconnect**. |
 
 Use the same state labels on desktop and mobile. Keep a static candidate indicator when reduced motion is requested. Selecting a machine must not create or upgrade a connection. On loss of connection evidence remove the line. On loss of mutual trust evidence keep only a dotted line if the connection remains confirmed. Never infer a link between two remote peers from their visibility to the same local host.
 
-Selecting a node or a confirmed link opens its inspector. Show full IDs, services, incoming and outgoing decisions, recent transitions, offline state and revoke controls. Keep discovered peers separate from saved relationships when a familiar name changes IDs. The map and list share filters, team workload and checkpoint coverage with direct links to assignments.
+Selecting a node or a confirmed link opens its inspector. Lead with the current state and one primary action in plain language. Keep full IDs, services, labels and recent transitions under **Details**. Show offline state with **Try again**. When the mesh refuses the pair, say that the mesh administrator must allow Paseo between the two machines. Keep discovered peers separate from saved relationships when a familiar name changes IDs. The map and list share filters, team workload and checkpoint coverage with direct links to assignments.
 
-A machine owner can authorize unattended Codex Full Access once per trusted peer and selected shared project when requesting or approving trust or managing an existing trusted relationship. Present the unrestricted file and network implications before consent. Verify the peer again for every launch. Never accept a mode or grant supplied by the task sender. The worker must start eligible assignments without a second human confirmation. Revocation or lost evidence must prevent further Full Access launches. Do not auto-answer questions or approve recovery, native pairing or external effects.
+Choosing **Run tasks without asking** authorizes unattended Codex Full Access for that machine pair in the projects each owner shares. Present the unrestricted file and network implications before consent, and say when this host's provider settings would still require approval. Verify the peer again for every launch. Never accept a mode or grant supplied by the task sender. The worker must start eligible assignments without a second human confirmation. Revocation or lost evidence must prevent further Full Access launches. Do not auto-answer questions or approve recovery, native pairing or external effects.
 
 ## User Stories
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
-import { entry, serverHost } from "./host.mjs";
+import { entry, serverHost, share } from "./host.mjs";
 
 test("routing checks the current worker and shows only its launch request and latest usage report", async t => {
   const snapshot = { id: "worker", workspaceId: "ws", provider: "pi", model: "served",
@@ -19,7 +19,9 @@ test("routing checks the current worker and shows only its launch request and la
     const node = await startNode(t, "tcp", id);
     const settings = { nodeTransport: "tcp", nodePort: node.server.address().port,
       allowedProjectIds: ["repo"], defaultProvider: "pi", defaultModel: "requested" };
-    const server = await serverHost(t, node.dataDir, { settings, ...(id === "builder" && { paseo }) });
+    const lead = id === "lead";
+    const server = await serverHost(t, node.dataDir, { settings, ...(!lead && { paseo }),
+      connections: [{ local: id, peerId: lead ? "builder" : "lead", projects: lead ? [] : ["repo"], phase: lead ? "mutual" : "accepted" }] });
     await t.waitFor(async () => assert.equal((await server.rpc("mesh.status")).ready, true));
     return { node, server, settings };
   }
@@ -52,8 +54,8 @@ test("routing checks the current worker and shows only its launch request and la
   await assert.rejects(read());
   snapshot.lastUsage = undefined;
   assert.equal((await read()).observed.usage, undefined);
-  await b.server.update({ ...b.settings, allowedProjectIds: [] });
-  await t.waitFor(async () => assert.equal((await b.server.rpc("mesh.status")).ready, true));
+  b.node.targets.set("/mesh/lead/mcp/paseo", { port: a.server.bridgePort, token: await readFile(a.server.tokenFile, "utf8") });
+  await share(b.server, "builder", "lead", []);
   await assert.rejects(read());
 });
 

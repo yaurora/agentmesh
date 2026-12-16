@@ -1,6 +1,7 @@
 import { buildSync } from "esbuild";
 import { createRequire } from "node:module";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
 import { once } from "node:events";
@@ -36,10 +37,34 @@ export async function freePort() {
   return port;
 }
 
+// Both sides of a pair derive the same request ID, as after a real connect and accept.
+function requestId(a, b) {
+  const hex = createHash("sha256").update([a, b].sort().join("\n")).digest("hex");
+  return [hex.slice(0, 8), hex.slice(8, 12), "4" + hex.slice(13, 16), "8" + hex.slice(17, 20), hex.slice(20, 32)].join("-");
+}
+
+/** Seed accepted machine connections. Remote callers reach only the projects shared with them. */
+export async function connect(home, connections) {
+  const dir = join(home, "plugins", "agentmesh");
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const rows = connections.map(({ local, peerId, service = "paseo", projects = [], level = "approval", phase = "mutual" }) => ({
+    local, peerId, service, localService: "paseo", phase, requestId: requestId(local, peerId), level, projects, name: peerId,
+    history: [{ event: "Confirmed", at: Date.now() }],
+  }));
+  await writeFile(join(dir, "peer-links.json"), JSON.stringify(rows), { mode: 0o600 });
+}
+
+/** Change the projects this host shares with one connected machine, as its owner would in Machines. */
+export async function share(server, local, peerId, projects) {
+  const link = (await server.rpc("mesh.links", { local })).links.find(row => row.peerId === peerId);
+  return server.rpc("mesh.trust", { local, peerId, service: link.service, action: "access", requestId: link.requestId, projects });
+}
+
 export async function serverHost(t, dataDir, options = {}) {
   const paseo = options.paseo ?? { agents: { ref: denied } };
   const bridgePort = await freePort();
   const home = options.home ?? await mkdtemp(join(tmpdir(), "mesh-paseo-"));
+  if (options.connections) await connect(home, options.connections);
   let definition, listener, cleanup;
   t.after(async () => {
     try { await cleanup?.(); }

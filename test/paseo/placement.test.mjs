@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
-import { serverHost } from "./host.mjs";
+import { serverHost, share } from "./host.mjs";
 
 test("recommendations inspect the remote host's permitted runtime without dispatching or bypassing tool policy", async t => {
   const lead = await startNode(t, "tcp", "lead");
@@ -12,6 +12,7 @@ test("recommendations inspect the remote host's permitted runtime without dispat
   const options = node => ({ nodeTransport: "tcp", nodePort: node.server.address().port, allowedProjectIds: ["repo"] });
   const grant = peerId => ({ peerId, projectId: "repo", repositoryId: "shared", mode: "portable" });
   const provider = await serverHost(t, worker.dataDir, {
+    connections: [{ local: "builder", peerId: "lead", projects: ["repo"], phase: "accepted" }],
     settings: { ...options(worker), defaultProvider: "pi", recovery: [grant("lead"), grant("other")] },
     paseo: {
       providers: { async listAvailable() { return { providers: [
@@ -21,7 +22,7 @@ test("recommendations inspect the remote host's permitted runtime without dispat
       projects: { async list() { return { projects: [{ projectId: "repo", projectRootPath: "/private", projectDisplayName: "Hidden name" }] }; } },
     },
   });
-  const host = await serverHost(t, lead.dataDir, { settings: { ...options(lead), recovery: [grant("builder")] }, paseo: {
+  const host = await serverHost(t, lead.dataDir, { connections: [{ local: "lead", peerId: "builder" }], settings: { ...options(lead), recovery: [grant("builder")] }, paseo: {
     agents: { ref: id => ({ refresh: async () => ({ agent: { id, workspaceId: "workspace" } }) }) },
   } });
   for (const server of [host, provider]) await t.waitFor(async () => assert.ok((await server.rpc("mesh.status")).ready));
@@ -61,10 +62,7 @@ test("recommendations inspect the remote host's permitted runtime without dispat
   assert.ok(!lead.requests.slice(calls).includes("/mesh/builder/mcp/paseo"));
   worker.targets.set("/mesh/lead/mcp/paseo", { token: await readFile(host.tokenFile, "utf8"), port: host.bridgePort });
   const check = { local: "lead", ...target, action: "check" };
-  await host.rpc("mesh.trust", check);
-  const { requestId } = await host.rpc("mesh.trust", { ...check, action: "request" });
-  await provider.rpc("mesh.trust", { local: "builder", peerId: "lead", service: "paseo", action: "approve", requestId });
-  await host.rpc("mesh.trust", check);
+  assert.equal((await host.rpc("mesh.trust", check)).state, "trusted");
   const matches = await host.rpc("mesh.match-workers", request);
   assert.deepEqual(matches.workers, [{ peerId: "builder", provider: "pi", freeSlots: 1 }]);
   assert.deepEqual((await host.rpc("mesh.match-workers", { ...request, tools: ["swift"] })).workers, []);
@@ -85,7 +83,8 @@ test("recommendations inspect the remote host's permitted runtime without dispat
     assert.deepEqual(JSON.parse(inspection.text), inspection.structuredContent);
   }
   lead.faults.delete("/mesh/builder/mcp/paseo");
-  await provider.update({ ...options(worker), allowedProjectIds: [], recovery: [grant("lead")] });
+  await share(provider, "builder", "lead", []);
+  await provider.update({ ...options(worker), recovery: [grant("lead")] });
   await t.waitFor(async () => assert.ok((await provider.rpc("mesh.status")).ready));
   const revoked = await host.rpc("mesh.worker", target);
   assert.deepEqual(revoked.allowlistedProjects, []);

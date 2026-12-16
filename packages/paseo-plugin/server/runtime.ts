@@ -73,9 +73,14 @@ export class PaseoRuntimeAdapter implements TaskHost {
   links: import("@agentmesh/core").PeerLinks | undefined;
   policy = meshSettings.schema.parse({});
 
-  get unattendedProjects() {
-    const { defaultProvider, toolPolicy, allowedProjectIds } = this.policy;
-    return defaultProvider === "codex" && toolPolicy.unmatched !== "deny" ? allowedProjectIds : [];
+  /** Unattended launches need Codex and a tool policy that does not deny unmatched requests. */
+  get unattendedEligible() {
+    const { defaultProvider, toolPolicy } = this.policy;
+    return defaultProvider === "codex" && toolPolicy.unmatched !== "deny";
+  }
+
+  meshProjects() {
+    return [...new Set([...this.policy.allowedProjectIds, ...(this.links?.sharedProjects() ?? [])])];
   }
 
   async createNativePairingOffer() {
@@ -102,7 +107,7 @@ export class PaseoRuntimeAdapter implements TaskHost {
   }
 
   async hasCommit(projectId: string, baseCommit: string) {
-    if (!this.policy.allowedProjectIds.includes(projectId) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(baseCommit)) return false;
+    if (!this.meshProjects().includes(projectId) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(baseCommit)) return false;
     const cwd = (await this.listProjects()).find(project => project.projectId === projectId)?.rootPath;
     if (!cwd || !isAbsolute(cwd)) return false;
     const result = await execCommand("git", ["rev-parse", "--verify", baseCommit + "^{commit}"], {
@@ -140,7 +145,7 @@ export class PaseoRuntimeAdapter implements TaskHost {
     const { defaultProvider, defaultModel, toolPolicy, enableGatewayWrap } = this.policy;
     const model = defaultModel ?? (await api.providers.listModels(defaultProvider)).models?.find(row => row.isDefault && row.isSelectable !== false)?.id;
     if (!model) throw new MeshError("SPAWN_REJECTED", "Configure an inbound model.");
-    const full = this.unattendedProjects.includes(origin.project) && await links?.allowsUnattended(origin, origin.project)
+    const full = this.unattendedEligible && await links?.allowsUnattended(origin, origin.project)
         .catch(() => { throw new MeshError("SPAWN_REJECTED", "Verify the trusted peer and unattended project grant."); });
     if (full && !(await api.providers.listModes(defaultProvider).catch(() => undefined))?.modes?.some(mode => mode.id === "full-access"))
       throw new MeshError("SPAWN_REJECTED", "Codex Full Access is unavailable on this worker.");
@@ -247,7 +252,7 @@ export class PaseoRuntimeAdapter implements TaskHost {
       this.listProjects(), api.providers.listAvailable(), api.config.get(),
     ]);
     const bases: Record<string, string> = {};
-    if (includeBases) await Promise.all(projects.filter(project => this.policy.allowedProjectIds.includes(project.projectId)).map(async project => {
+    if (includeBases) await Promise.all(projects.filter(project => this.meshProjects().includes(project.projectId)).map(async project => {
       if (!project.rootPath || !isAbsolute(project.rootPath)) return;
       const head = await execCommand("git", ["rev-parse", "--verify", "HEAD^{commit}"],
         { cwd: project.rootPath, timeout: 5000 }).catch(() => undefined);

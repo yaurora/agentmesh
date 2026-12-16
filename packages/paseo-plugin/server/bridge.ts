@@ -1,4 +1,4 @@
-import { PeerLinks, A2AClient, AgentMeshClient, startInspectionBridge, MeshTaskStore, TaskCoordinator, type MeshTaskRecord } from "@agentmesh/core";
+import { PeerLinks, type LinkChange, A2AClient, AgentMeshClient, startInspectionBridge, MeshTaskStore, TaskCoordinator, type MeshTaskRecord } from "@agentmesh/core";
 import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/server";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -19,6 +19,7 @@ export function registerBridge(server: PluginServerContext) {
   let links: PeerLinks | undefined;
   let store: MeshTaskStore | undefined;
   const listeners = new Set<(record?: MeshTaskRecord) => void>();
+  const linkListeners = new Set<(change: LinkChange) => void>();
   let client: AgentMeshClient | null | undefined;
   let bridge: Awaited<ReturnType<typeof startInspectionBridge>> | undefined;
   let bridgeFailed = false;
@@ -49,7 +50,7 @@ export function registerBridge(server: PluginServerContext) {
         if (state) client = null;
         return host.dispose();
       }
-      const { nodeDataDir, nodeTransport, nodePort, bridgePort, allowedProjectIds } = state.values;
+      const { nodeDataDir, nodeTransport, nodePort, bridgePort } = state.values;
       await host.configure(state.values.paseoPort, state.values.paseoPath);
       if (current !== generation) return;
       const dir = nodeDataDir ?? defaultDir;
@@ -73,13 +74,18 @@ export function registerBridge(server: PluginServerContext) {
         });
       }
       if (current !== generation) return;
-      const coordinator = new TaskCoordinator({ client, host, store, allowedProjectIds, coordination: state.values.coordination, recovery: state.values.recovery, serviceName: state.values.mcpServiceName });
       const nextLinks = await PeerLinks.open(client, state.values.mcpServiceName, dataDir);
       if (current !== generation) return;
+      nextLinks.subscribe(change => { for (const listener of linkListeners) listener(change); });
+      const settingsProjects = state.values.allowedProjectIds;
+      // Remote callers see only their own shares. Local lead functions use every project in mesh use.
+      const scope = () => [...new Set([...settingsProjects, ...nextLinks.sharedProjects()])];
+      const coordinator = new TaskCoordinator({ client, host, store, get allowedProjectIds() { return scope(); }, access: nextLinks,
+        coordination: state.values.coordination, recovery: state.values.recovery, serviceName: state.values.mcpServiceName });
       links = host.links = nextLinks;
       const next = await startInspectionBridge({
-        links,
-        client, host, tasks: coordinator, dataDir, port: bridgePort, allowedProjectIds, pairing: state.values.pairing,
+        links, access: nextLinks,
+        client, host, tasks: coordinator, dataDir, port: bridgePort, get allowedProjectIds() { return scope(); }, pairing: state.values.pairing,
       });
       if (current !== generation) return next.close();
       bridge = next;
@@ -113,10 +119,16 @@ export function registerBridge(server: PluginServerContext) {
     get values() { return values; },
     get a2a() { return a2a; },
     get links() { return links; },
+    /** Projects this host uses with the mesh: host settings plus every per-machine share. */
+    get meshProjects(): string[] { return [...new Set([...(values?.allowedProjectIds ?? []), ...(links?.sharedProjects() ?? [])])]; },
     get tasks() { return tasks; },
     subscribeTasks(listener: (record?: MeshTaskRecord) => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
+    },
+    subscribeLinks(listener: (change: LinkChange) => void) {
+      linkListeners.add(listener);
+      return () => { linkListeners.delete(listener); };
     },
     get client() { return client; },
     get discoveryClient() { return bridgeFailed ? "BRIDGE_UNAVAILABLE" as const : client; },

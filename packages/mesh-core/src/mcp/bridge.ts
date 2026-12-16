@@ -1,4 +1,5 @@
 import type { PeerLinks } from "./links.js";
+import { admitsCaller, type PeerAccess } from "./access.js";
 import { audit } from "../tasks/audit.js";
 import { timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
@@ -28,6 +29,8 @@ export interface InspectionConfig {
   tasks?: TaskCoordinator;
   client: AgentMeshClient;
   allowedProjectIds: readonly string[];
+  /** When set, remote callers need an accepted relationship and see only the projects shared with them. */
+  access?: PeerAccess | undefined;
 }
 
 const versions = ["2025-11-25", "2025-06-18", "2025-03-26"];
@@ -109,6 +112,9 @@ async function handle(req: IncomingMessage, res: ServerResponse, config: Inspect
       return reply({ result: { content: [{ type: "text", text: "Native pairing authorized." }], structuredContent: offer } });
     } catch { return deny(); }
   }
+  const known = method === "tools/call" && object(params) && typeof params.name === "string" &&
+    ((config.tasks && taskTools.includes(params.name)) || tools.some(tool => tool.name === params.name));
+  if (known && !admitsCaller(config, caller.peerId)) return reply({ error: { code: -32003, message: "Connect to this machine first." } }, 403);
   if (method === "tools/call" && object(params) && typeof params.name === "string" && config.tasks && taskTools.includes(params.name)) {
     if (!caller.peerId) return reply({ error: { code: -32003, message: "Missing authenticated caller." } }, 403);
     try {

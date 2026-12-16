@@ -5,16 +5,16 @@ import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { A2AClient, MeshTaskStore, TaskCoordinator, startInspectionBridge } from "../src/index.js";
+import { A2AClient, MeshTaskStore, TaskCoordinator, startInspectionBridge, type PeerAccess } from "../src/index.js";
 import { MemoryHost, startNode } from "./seam.js";
 
-async function backend(t: TestContext, host = new MemoryHost()) {
+async function backend(t: TestContext, host = new MemoryHost(), access?: PeerAccess) {
   const node = await startNode(t, "tcp");
   const { dataDir, client } = node;
   await client.refresh();
-  const tasks = new TaskCoordinator({ client, host, serviceName: "coding", allowedProjectIds: ["alpha"], store: await MeshTaskStore.open(dataDir) });
+  const tasks = new TaskCoordinator({ client, host, serviceName: "coding", allowedProjectIds: ["alpha"], access, store: await MeshTaskStore.open(dataDir) });
   t.after(() => tasks.stop());
-  const bridge = await startInspectionBridge({ client, host, tasks, dataDir, port: 0, allowedProjectIds: ["alpha"] });
+  const bridge = await startInspectionBridge({ client, host, tasks, dataDir, port: 0, allowedProjectIds: ["alpha"], access });
   t.after(() => bridge.close());
   const token = await readFile(join(dataDir, "bridge.token"), "utf8");
   const root = "http://127.0.0.1:" + bridge.address.port + "/a2a";
@@ -126,6 +126,29 @@ function send(projectId = "alpha") {
     message: { messageId: "req-1", role: "ROLE_USER", parts: [{ text: "Review." }], metadata: { projectId } },
   };
 }
+
+test("only accepted machines reach the bridge, each limited to the projects shared with it", async t => {
+  const shares = new Map([["sender", ["alpha"]], ["reviewer", [] as string[]]]);
+  const peer = await backend(t, new MemoryHost(), { admits: id => shares.has(id), projectsFor: id => shares.get(id) ?? [] });
+  const card = async (peerId: string) => (await (await fetch(peer.root + "/.well-known/agent-card.json",
+    { headers: { ...peer.headers, "x-peer-id": peerId } })).json() as { skills: { id: string }[] }).skills.map(skill => skill.id);
+  assert.deepEqual(await card("sender"), ["code-task:alpha"]);
+  assert.deepEqual(await card("reviewer"), []);
+  assert.deepEqual(await card("stranger"), []);
+  const mcp = (peerId: string, name: string) => fetch(peer.root.replace(/\/a2a$/, "/mcp"), { method: "POST",
+    headers: { ...peer.headers, accept: "application/json, text/event-stream", "x-peer-id": peerId },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } }) });
+  const refused = await mcp("stranger", "mesh_list_projects");
+  assert.equal(refused.status, 403);
+  assert.match(await refused.text(), /Connect to this machine first/);
+  assert.equal((await mcp("stranger", "mesh_spawn_agent")).status, 403);
+  assert.equal((await mcp("reviewer", "mesh_list_projects")).status, 200);
+  assert.equal((await rpc(peer, "SendMessage", send(), "stranger")).status, 403);
+  assert.equal((await rpc(peer, "SendMessage", send(), "reviewer")).status, 403);
+  assert.deepEqual(peer.host.created, []);
+  assert.equal((await rpc(peer, "SendMessage", send())).status, 200);
+  assert.deepEqual(peer.host.created, ["alpha"]);
+});
 
 test("submit, poll and complete only through a valid peer and allowed project", async t => {
   const peer = await backend(t);

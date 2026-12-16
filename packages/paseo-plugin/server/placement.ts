@@ -40,7 +40,7 @@ export function registerWorkerInspection(server: PluginServerContext, runtime: R
       const row = tasks?.store.get(meshTaskId);
       if (!client || client !== runtime.client || tasks !== runtime.tasks || !task || task.stale ||
           !row || row.retired || row.protocol !== "mcp" || row.direction !== "outbound" ||
-          !row.remoteAgentId || !runtime.values?.allowedProjectIds.includes(row.projectId))
+          !row.remoteAgentId || !runtime.meshProjects.includes(row.projectId))
         throw new Error("Check the active attempt and project access.");
       return row;
     };

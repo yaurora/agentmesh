@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type Peer, type InspectedWorker, workerRpc, matchWorkersRpc } from "../shared/discovery";
 import { PairHostButton } from "./pairing";
 import { options } from "./choices";
-import { TrustControls, relationship, linkLabel, type Relationships } from "./trust";
+import { TrustControls, TrustHistory, relationship, linkLabel, type Relationships } from "./trust";
 import { Diagnostics } from "./settings";
 
 export function machineName(peer: Peer) {
@@ -16,12 +16,12 @@ export function machineName(peer: Peer) {
 export function ConnectGuide({ theme }: PluginSurfaceProps) {
   const normal = { color: theme.colors.foreground, fontSize: 14 };
   return <View style={{ padding: 16, gap: 12, backgroundColor: theme.colors.surface1, borderRadius: 12 }}>
-    <Text style={{ ...normal, fontWeight: "600" }}>Connect a machine</Text>
-    <Text style={normal}>1. Install Agent Mesh Bridge on both Paseo hosts. Ask your mesh administrator to enroll both nodes on the same network.</Text>
-    <Text style={normal}>2. Start agentmesh-node on each machine and run checks on both hosts. Adjust paths in Settings → Advanced if needed.</Text>
+    <Text style={{ ...normal, fontWeight: "600" }}>Add a machine</Text>
+    <Text style={normal}>1. Install Paseo and Agent Mesh on the other machine.</Text>
+    <Text style={normal}>2. Join both machines to the same mesh. Your mesh administrator provides the enrollment.</Text>
+    <Text style={normal}>3. The machine appears in Machines. Select it and choose Connect. Its owner accepts on their side.</Text>
+    <Text style={{ ...normal, color: theme.colors.foregroundMuted }}>If a machine doesn't appear, check this one:</Text>
     <Diagnostics />
-    <Text style={normal}>3. Check that mesh policy allows discovery of the other machine’s services. Refresh Machines and verify its peer ID.</Text>
-    <Text style={normal}>4. For delegated work, the remote owner chooses shared projects in Settings. Native pairing is optional and grants broader Paseo access.</Text>
   </View>;
 }
 
@@ -36,12 +36,13 @@ export function MachineCard(props: MachineProps & Relationships & { initialServi
   const advertised = peer.services.filter(item => item.type === "mcp").map(item => item.name);
   const services = [...new Set([...advertised, ...props.links.filter(l => l.peerId === peer.peerId).map(l => l.service)])];
   const primary = relationship(peer, props.links);
-  const service = services.includes(choice) ? choice : primary?.service ?? (services.length === 1 ? services[0] : undefined);
+  const service = services.includes(choice) ? choice : primary?.service ?? (services.includes("paseo") ? "paseo" : services[0]);
   const link = props.links.find(r => r.peerId === peer.peerId && r.service === service);
   const trusted = link?.state === "trusted" && advertised.includes(link.service);
+  const name = machineName(peer);
   const inspect = useRpc(workerRpc);
   const info = useQuery({
-    queryKey: ["agentmesh", host.id, "machine", props.caller, peer.peerId, service, link?.requestId], enabled: details && trusted,
+    queryKey: ["agentmesh", host.id, "machine", props.caller, peer.peerId, service, link?.requestId], enabled: trusted,
     queryFn: () => inspect({ peerId: peer.peerId, service: service! }), retry: false, gcTime: 0, refetchInterval: 10_000,
   });
   const worker = trusted && info.isSuccess && info.isFetchedAfterMount && !("denied" in info.data) ? info.data : undefined;
@@ -50,55 +51,49 @@ export function MachineCard(props: MachineProps & Relationships & { initialServi
   const action = { color: colors.foreground, fontSize: fontSize?.base ?? 14, fontWeight: "600" as const };
   return <View style={{ gap: 12, backgroundColor: colors.surface1, padding: 18,
     borderColor: colors.border, borderWidth: 1, borderRadius: 18 }}>
-    <Text style={{ ...detail, fontWeight: "600" }}>Machine inspector</Text>
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-      <Text selectable style={{ ...title, flexGrow: 1, flexShrink: 1, flexBasis: 130 }}>{machineName(peer)}</Text>
+      <Text selectable style={{ ...title, flexGrow: 1, flexShrink: 1, flexBasis: 130 }}>{name}</Text>
       <View style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 12, backgroundColor: colors.surface2 }}>
-        <Text style={{ ...detail, color: info.data && "denied" in info.data ? colors.statusWarning : colors.foreground }}>
-          {info.data && "denied" in info.data ? "Discovery only" : linkLabel(link)}
-        </Text>
+        <Text style={{ ...detail, color: colors.foreground }}>{linkLabel(link)}</Text>
       </View>
     </View>
-    <Text selectable style={detail}>{[peer.labels.os, peer.labels.arch, peer.labels.gpu,
-      ...new Set(peer.services.map(item => item.type.toUpperCase()))].filter(Boolean).join(" · ")}</Text>
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-      {peer.services.map(({ type, name }) => <View key={type + ":" + name} style={{ maxWidth: "100%", paddingHorizontal: 10,
-        paddingVertical: 6, borderRadius: 8, backgroundColor: colors.surface2 }}>
-        <Text selectable style={{ ...detail, color: colors.foreground }}>{type}://{name}</Text>
-      </View>)}
-    </View>
+    {[peer.labels.os, peer.labels.arch, peer.labels.gpu].some(Boolean) &&
+      <Text selectable style={detail}>{[peer.labels.os, peer.labels.arch, peer.labels.gpu].filter(Boolean).join(" · ")}</Text>}
+    {service ? <TrustControls key={JSON.stringify([service, link?.requestId, link?.state, link?.phase])} {...props}
+      local={props.caller} peerId={peer.peerId} name={name} service={service} link={link} advertised={advertised.includes(service)} />
+      : <Text style={detail}>{name} isn't offering Paseo. It can still provide other mesh services.</Text>}
+    {service && trusted && <>
+      {info.isPending && <Text style={detail}>Checking what {name} shares with you…</Text>}
+      {info.isError && <Text style={detail}>Couldn't reach {name}. Try again in a moment.</Text>}
+      {info.isSuccess && "denied" in info.data && <Text style={{ ...detail, color: colors.statusWarning }}>
+        {name} refused the check. Its owner may have disconnected. Refresh to see the latest state.
+      </Text>}
+      {worker && <CapabilityRequest key={"capability:" + service} {...props} service={service} worker={worker}
+        refreshing={info.isFetching} refresh={() => void info.refetch()} />}
+    </>}
     <Pressable accessibilityRole="button" accessibilityState={{ expanded: details }} onPress={() => expand(!details)}
-      style={{ padding: 12, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 10,
-        backgroundColor: details ? colors.surface2 : colors.accent }}>
-      <Text style={{ ...action, color: details ? colors.foreground : colors.accentForeground ?? colors.surface0 }}>
-        {details ? "Hide details" : "Services and access"}
-      </Text>
+      style={{ minHeight: 44, justifyContent: "center" }}>
+      <Text style={{ ...action, color: colors.foregroundMuted }}>{details ? "Hide details" : "Details"}</Text>
     </Pressable>
     {details && <>
-      {info.isSuccess && "denied" in info.data && <View style={{ borderLeftWidth: 3, borderColor: colors.statusWarning,
-        paddingLeft: 10, gap: 5 }}>
-        <Text style={{ ...action, color: colors.statusWarning }}>Access denied</Text>
-        <Text style={detail}>Ask the host owner to check inspection policy for this caller. Project access and capacity are unverified.</Text>
-      </View>}
-      <Text selectable style={detail}>Peer ID · {peer.peerId}</Text>
+      <Text selectable style={detail}>Machine ID · {peer.peerId}</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {peer.services.map(({ type, name }) => <View key={type + ":" + name} style={{ maxWidth: "100%", paddingHorizontal: 10,
+          paddingVertical: 6, borderRadius: 8, backgroundColor: colors.surface2 }}>
+          <Text selectable style={{ ...detail, color: colors.foreground }}>{type}://{name}</Text>
+        </View>)}
+      </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
         {Object.entries(peer.labels).map(([key, value]) => <Text key={key} selectable style={detail}>{key}={value}</Text>)}
       </View>
       {peer.services.some(item => item.type === "egress") &&
         <Text style={detail}>Egress destinations · discovery only. Access depends on mesh policy.</Text>}
       {services.length > 1 && <SettingsSelect label="Paseo service" value={service ?? ""} onValueChange={choose}
-        options={[{ label: "Choose a service", value: "" }, ...options(services)]} />}
-      {service && <TrustControls key={JSON.stringify([service, link?.requestId, link?.state, link?.phase])} {...props}
-        local={props.caller} peerId={peer.peerId} service={service} link={link} advertised={advertised.includes(service)} />}
-      {service && trusted && <>
-        {info.isPending && <Text style={detail}>Checking shared projects…</Text>}
-        {info.isError && <Text style={detail}>Inspection unavailable. Check the service and try again.</Text>}
-        {worker && <CapabilityRequest key={"capability:" + service} {...props} service={service} worker={worker}
-          refreshing={info.isFetching} refresh={() => void info.refetch()} />}
-        <Pressable accessibilityRole="button" disabled={info.isFetching} onPress={() => void info.refetch()} style={{ minHeight: 44, justifyContent: "center" }}>
-          <Text style={action}>{info.isFetching ? "Checking access…" : "Refresh access"}</Text>
-        </Pressable>
-      </>}
+        options={options(services)} />}
+      <TrustHistory theme={props.theme} link={link} />
+      {trusted && <Pressable accessibilityRole="button" disabled={info.isFetching} onPress={() => void info.refetch()} style={{ minHeight: 44, justifyContent: "center" }}>
+        <Text style={action}>{info.isFetching ? "Checking…" : "Check again"}</Text>
+      </Pressable>}
       <PairHostButton key={JSON.stringify([service, trusted])} host={host} theme={props.theme} peerId={peer.peerId}
         service={service ?? ""} trusted={trusted} canRequest={worker?.supportsNativePairing === true} />
     </>}
@@ -130,63 +125,64 @@ function CapabilityRequest({ theme: { colors }, host, caller, worker, peer, peer
   const detail = { color: colors.foregroundMuted, fontSize: 13 };
   const text = { color: colors.foreground, fontSize: 14 };
   const results = compare && request.success && matches.isSuccess && !matches.isFetching && !refreshing ? matches.data : undefined;
-  if (results?.excluded.some(row => row.peerId === peer.peerId &&
-      ["FORBIDDEN", "UNAUTHORIZED", "Project unavailable"].includes(row.reason)))
-    return <Text style={detail}>Access denied · review the project grant and refresh access.</Text>;
   const name = (id: string) => {
     const machine = peers.find(p => p.peerId === id);
     return machine ? machineName(machine) : id;
   };
+  const here = machineName(peer);
+  const primary = (title: string, press: () => void, disabled = false) => <Pressable accessibilityRole="button" accessibilityLabel={title}
+    disabled={disabled} onPress={press} style={{ backgroundColor: colors.accent, borderRadius: 9, minHeight: 44, paddingHorizontal: 14,
+      justifyContent: "center", alignItems: "center", opacity: disabled ? 0.5 : 1 }}>
+    <Text style={{ ...text, fontWeight: "600", color: colors.accentForeground ?? colors.surface0 }}>{title}</Text>
+  </Pressable>;
+  if (results?.excluded.some(row => row.peerId === peer.peerId &&
+      ["FORBIDDEN", "UNAUTHORIZED", "Project unavailable"].includes(row.reason)))
+    return <Text style={detail}>{here} no longer shares this project with you. Refresh to see what it shares now.</Text>;
   return <View style={{ gap: 10, borderTopWidth: 1, borderColor: colors.border, paddingTop: 12 }}>
-    <Text selectable style={detail}>Caller · {caller}</Text>
-    {!projects.length ? <Text style={text}>Discovery only · no shared projects. Ask the owner to review project access.</Text> :
-      !providers.length ? <Text style={text}>No verified task provider. Check the worker configuration.</Text> : <>
-        <Text style={{ ...text, fontWeight: "600" }}>Task requirements</Text>
-        <SettingsSelect label="Shared project" value={projectId ?? ""} onValueChange={id => { select(id); show(false); }}
-          options={[{ label: "Choose project", value: "" }, ...projects.map(p => ({ label: p.name, value: p.projectId }))]} />
-        <SettingsSelect label="Provider" value={provider?.id ?? ""} onValueChange={id => { choose(id); show(false); }}
-          options={[{ label: "Choose provider", value: "" }, ...options(providers.map(p => p.id))]} />
-        {projectId && <Text selectable style={text}>
-          {projects.find(p => p.projectId === projectId)?.name} · {provider?.id ?? "Choose provider"} · {provider?.freeSlots === undefined ? "Capacity unknown" : provider.freeSlots + (provider.freeSlots === 1 ? " free slot" : " free slots")}
-        </Text>}
-        {projectId && <>
-          <Text style={detail}>Project shared with mesh-authorized callers. Execution requires worker admission and task approval.</Text>
-          <Text style={detail}>{portable
-            ? "Portable handoff · worker may export to this caller. This caller may store the copy. Restore requires fresh approval."
-            : grant?.matched ? "Local handoff only · restore on this worker. Portable export and storage require matching portable grants."
-              : "No verified handoff · approve matching project and repository rules on both machines before export, storage or restore."}</Text>
-        </>}
-        <Text style={detail}>Worker tools · {worker.placement?.tools?.join(", ") || "Unknown"}</Text>
-        <TextInput accessibilityLabel="Required tools" value={required} placeholder="Required tools, separated by commas"
-          placeholderTextColor={colors.foregroundMuted} onChangeText={value => { edit(value); show(false); }}
-          style={{ ...text, padding: 10, borderColor: colors.border, borderRadius: 8, borderWidth: 1 }} />
-        {!!Object.keys(peer.labels).length && <SettingsSelect label="Require verified label"
-          value={label} onValueChange={key => { constrain(key); show(false); }}
-          options={[{ value: "", label: "Any" }, ...Object.entries(peer.labels).map(([key,value]) => ({ value: key, label: key + "=" + value }))]} />}
-        {projectId && provider && !request.success && <Text style={detail}>Check the tool names and selected label.</Text>}
-        <Pressable accessibilityRole="button" disabled={!request.success || refreshing || matches.isFetching}
-          onPress={() => compare ? void matches.refetch() : show(true)}>
-          <Text style={{ ...text, color: request.success ? colors.accent : colors.foregroundMuted, fontWeight: "600" }}>
-            {matches.isFetching ? "Checking machines…" : "Compare machines"}
-          </Text>
+    <Text style={{ ...text, fontWeight: "600" }}>Delegate a task to {here}</Text>
+    {!projects.length ? <Text style={detail}>{here} hasn't shared a project with you yet. Ask its owner to select this machine in Machines and choose Share projects.</Text> :
+      !providers.length ? <Text style={detail}>{here} has no coding agent ready. Its owner can choose one in Agent Mesh settings.</Text> : <>
+        {projects.length > 1 ? <SettingsSelect label="Project" value={projectId ?? ""} onValueChange={id => { select(id); show(false); }}
+          options={[{ label: "Choose a project", value: "" }, ...projects.map(p => ({ label: p.name, value: p.projectId }))]} />
+          : <Text style={text}>Project · {projects[0]!.name}</Text>}
+        {providers.length > 1 ? <SettingsSelect label="Agent" value={provider?.id ?? ""} onValueChange={id => { choose(id); show(false); }}
+          options={[{ label: "Choose an agent", value: "" }, ...options(providers.map(p => p.id))]} />
+          : <Text style={text}>Agent · {providers[0]!.id}{providers[0]!.freeSlots === undefined ? "" : " · " + providers[0]!.freeSlots + " free"}</Text>}
+        {projectId && <Text style={detail}>{portable
+          ? "If " + here + " goes offline, the work can continue on another machine."
+          : grant?.matched ? "If " + here + " goes offline, the work resumes there when it's back."
+            : "The work stays on " + here + ". Moving it elsewhere needs matching handoff rules on both machines."}</Text>}
+        {primary("Plan a task", () => projectId && provider && delegate({ peerId: peer.peerId, projectId, provider: provider.id, service }),
+          !projectId || !provider)}
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded: compare }} onPress={() => show(!compare)} style={{ minHeight: 44, justifyContent: "center" }}>
+          <Text style={{ ...text, color: colors.accent }}>{compare ? "Hide comparison" : "Compare with other machines"}</Text>
         </Pressable>
-        {compare && matches.isError && <Text style={detail}>Discovery unavailable. Refresh access and check the mesh.</Text>}
-        {results && !results.workers.length && <Text style={text}>No eligible machines for this request.</Text>}
-        {results?.excluded.map(item => <Text key={item.peerId} style={detail}>
-          {name(item.peerId)} · {["FORBIDDEN","UNAUTHORIZED"].includes(item.reason) ? "Access denied" : item.reason}
-        </Text>)}
-        {results?.workers.filter(item => links.some(l => l.peerId === item.peerId && l.service === service && l.state === "trusted")).map(item => <View key={item.peerId} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-          <Text style={{ ...text, flexGrow: 1 }}>Eligible · {name(item.peerId)} · {item.provider} · {item.freeSlots} free</Text>
-          <Pressable accessibilityRole="button" onPress={async () => {
-            const fresh = await matches.refetch();
-            if (fresh.isSuccess && projectId && fresh.data.workers.some(w => w.peerId === item.peerId && w.provider === item.provider))
-              delegate({ peerId: item.peerId, projectId, provider: item.provider, service });
-            else refresh();
-          }} style={{ backgroundColor: colors.accent, borderRadius: 8, padding: 10 }}>
-            <Text style={{ ...text, color: colors.accentForeground ?? colors.surface0 }}>Plan a task</Text>
-          </Pressable>
-        </View>)}
+        {compare && <>
+          <Text style={detail}>Agent tools on {here} · {worker.placement?.tools?.join(", ") || "Unknown"}</Text>
+          <TextInput accessibilityLabel="Required tools" value={required} placeholder="Required tools, separated by commas"
+            placeholderTextColor={colors.foregroundMuted} onChangeText={edit}
+            style={{ ...text, padding: 10, borderColor: colors.border, borderRadius: 8, borderWidth: 1 }} />
+          {!!Object.keys(peer.labels).length && <SettingsSelect label="Must match" value={label} onValueChange={constrain}
+            options={[{ value: "", label: "Anything" }, ...Object.entries(peer.labels).map(([key,value]) => ({ value: key, label: key + "=" + value }))]} />}
+          {!request.success && <Text style={detail}>Choose a project and agent, and check the tool names.</Text>}
+          {matches.isFetching && <Text style={detail}>Checking machines…</Text>}
+          {matches.isError && <Text style={detail}>Couldn't compare machines. Try again in a moment.</Text>}
+          {results && !results.workers.length && <Text style={text}>No machine can take this task right now.</Text>}
+          {results?.excluded.map(item => <Text key={item.peerId} style={detail}>
+            {name(item.peerId)} · {["FORBIDDEN","UNAUTHORIZED"].includes(item.reason) ? "Not connected" : item.reason}
+          </Text>)}
+          {results?.workers.filter(item => links.some(l => l.peerId === item.peerId && l.service === service && l.state === "trusted")).map(item =>
+            <View key={item.peerId} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+              <Text style={{ ...text, flexGrow: 1 }}>{name(item.peerId)} · {item.provider} · {item.freeSlots} free</Text>
+              {primary("Plan here", async () => {
+                const fresh = await matches.refetch();
+                if (fresh.isSuccess && projectId && fresh.data.workers.some(w => w.peerId === item.peerId && w.provider === item.provider))
+                  delegate({ peerId: item.peerId, projectId, provider: item.provider, service });
+                else refresh();
+              })}
+            </View>)}
+        </>}
       </>}
-    {worker.supportsNativePairing && <Text style={detail}>Native pairing is optional and grants broader Paseo access.</Text>}
+    {worker.supportsNativePairing && <Text style={detail}>{here} also allows full remote control of its Paseo. See Details.</Text>}
   </View>;
 }

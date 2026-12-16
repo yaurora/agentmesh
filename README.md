@@ -82,4 +82,5 @@ To find advertised egress destinations, use `mesh_discover_peers` with `{"type":
   - [ADR-0003: Hybrid Native Paseo Host Pairing over Tailscale & Relay](docs/adr/0003-hybrid-paseo-host-pairing-over-tailscale-and-relay.md)
   - [ADR-0004: One discovery contract across daemon platforms](docs/adr/0004-cross-platform-discovery.md)
   - [ADR-0005 — Exclusive coordinator succession](docs/adr/0005-exclusive-coordinator-succession.md)
+  - [ADR-0006 — Consent-based machine connections](docs/adr/0006-consent-based-machine-connections.md)
 - [Agent Context (`AGENTS.md`)](AGENTS.md) — Repo navigation and working rules for coding agents (Antigravity, Codex).

@@ -23,8 +23,8 @@ function WrapToggle() {
 export default function contribute(client: PluginClientContext) {
   const removeToggle = client.addComposerItem({ id: "mesh-wrap-toggle", Component: WrapToggle });
   const removeSettings = client.addSettingsScreen({ id: "mesh-settings", title: "Agent Mesh", icon: "Network", Component: MeshSettingsScreen });
-  const removeScreen = client.addScreen({ id: "mesh", title: "Mesh", Component: MeshScreen });
-  const removeItem = client.addSidebarHeaderItem({ id: "mesh", title: "Mesh", Component: MeshItem });
+  const removeScreen = client.addScreen({ id: "mesh", title: "Agent Mesh", Component: MeshScreen });
+  const removeItem = client.addSidebarHeaderItem({ id: "mesh", title: "Agent Mesh", Component: MeshItem });
   const panel = client.addWorkspacePanel({ id: "mesh-tasks", title: "Mesh tasks", icon: "Network", Component: TaskPanel });
   const pill = client.addComposerPillItem({ id: "mesh-status", title: "Mesh status", Component: TaskPill });
   const taps = client.onNotificationOpen(({ event, navigation, openScreen }) => {
@@ -32,6 +32,11 @@ export default function contribute(client: PluginClientContext) {
     if (typeof runId === "string" && typeof taskId === "string" && typeof meshTaskId === "string" &&
         [runId, taskId, meshTaskId].every(id => /^[\w-][\w.-]{0,127}$/.test(id))) {
       openScreen({ screenId: "mesh", params: { runId, taskId, meshTaskId } });
+      return;
+    }
+    const { view, peerId } = event.data ?? {};
+    if (view === "machines" && typeof peerId === "string" && /^[\w-]{1,128}$/.test(peerId)) {
+      openScreen({ screenId: "mesh", params: { view, peerId } });
       return;
     }
     if (typeof agentId === "string" && agentId) navigation.openAgent({ agentId });

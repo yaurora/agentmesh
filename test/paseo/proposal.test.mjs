@@ -19,7 +19,7 @@ async function team(t) {
     const workspace = { id: "ws", name: "Branch", directory: "/tmp", projectId: "checkout",
       agents: { async create() { created.push(id); return { id: "agent-" + id }; } } };
     const provider = await serverHost(t, worker.dataDir, {
-      settings: settings(worker),
+      settings: settings(worker), connections: [{ local: id, peerId: "lead", projects: ["checkout"], phase: "accepted" }],
       async execCommand(command, args) {
         assert.equal(command, "git");
         if (args[0] === "rev-parse") return { stdout: baseCommit };
@@ -39,7 +39,8 @@ async function team(t) {
     lead.faults.set("/mesh/peer/" + id + "/evidence", { status: 200, body: { peer_id: id, labels: { os } } });
     lead.targets.set("/mesh/" + id + "/mcp/paseo", { token: await readFile(provider.tokenFile, "utf8"), port: provider.bridgePort });
   }
-  const server = await serverHost(t, lead.dataDir, { settings: settings(lead), paseo: {
+  const server = await serverHost(t, lead.dataDir, { settings: settings(lead),
+    connections: ["studio", "macbook", "linux"].map(peerId => ({ local: "lead", peerId })), paseo: {
     agents: { ref: id => ({ refresh: async () => ({ agent: { id, workspaceId: "ws" } }) }) },
   } });
   await t.waitFor(async () => assert.ok((await server.rpc("mesh.status")).ready));

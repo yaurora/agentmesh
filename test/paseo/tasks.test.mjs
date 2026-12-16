@@ -38,7 +38,7 @@ async function pair(t, notify, coordination) {
     const node = await startNode(t, "tcp", id);
     node.catalog.mcp.push({ peer_id: id === "a" ? "b" : "a", srv_name: "paseo" });
     const server = await serverHost(t, node.dataDir, {
-      notify,
+      notify, connections: [{ local: id, peerId: id === "a" ? "b" : "a", projects: ["repo"] }],
       async execCommand(command, args) {
         commands.push([command, ...args]);
         if (coordination) return { stdout: "# branch.oid " + "a".repeat(40) + "\n# branch.head main\n" };
@@ -296,13 +296,18 @@ test("Paseo shows authorized competition, rejects stale decisions and removes re
   await t.waitFor(() => assert.deepEqual(snapshots.at(-1).coordination, []));
 });
 
-test("only worker-approved trusted projects launch Codex Full Access without per-task approvals", async t => {
+test("only an unattended connection launches Codex Full Access in projects the worker shared with that caller", async t => {
   const { a, b, created, execute } = await pair(t);
   assert.equal(created[1].config.toolPolicy.unmatched, "ask");
   const lead = { local: "a", peerId: "b", service: "paseo" };
   const worker = { local: "b", peerId: "a", service: "paseo" };
-  await a.server.rpc("mesh.trust", { ...lead, action: "check" });
-  const { requestId } = await a.server.rpc("mesh.trust", { ...lead, action: "request" });
+  const seeded = (await a.server.rpc("mesh.links", { local: "a" })).links[0].requestId;
+  await a.server.rpc("mesh.trust", { ...lead, action: "revoke", requestId: seeded });
+  await assert.rejects(a.server.rpc("mesh.trust", { ...lead, action: "connect" }), /trust/);
+  const { requestId, phase } = await a.server.rpc("mesh.trust", { ...lead, action: "connect", level: "unattended" });
+  assert.equal(phase, "outgoing");
+  const incoming = (await b.server.rpc("mesh.links", { local: "b" })).links.find(link => link.peerId === "a");
+  assert.equal(incoming.level, "unattended");
   const approval = { ...worker, requestId, action: "approve" };
   await assert.rejects(b.server.rpc("mesh.trust", { ...approval, projects: ["other"] }));
   await b.server.rpc("mesh.trust", { ...approval, projects: ["repo"] });
@@ -316,17 +321,21 @@ test("only worker-approved trusted projects launch Codex Full Access without per
   }
   const access = { ...worker, action: "access", requestId };
   await b.server.rpc("mesh.trust", { ...access, projects: [] });
-  assert.equal((await spawn("ordinary")).isError, false);
-  assert.equal(created.at(-1).config.toolPolicy.unmatched, "ask");
+  const before = created.length;
+  assert.equal((await spawn("unshared")).isError, true);
+  assert.equal(created.length, before);
   await b.server.rpc("mesh.trust", { ...access, projects: ["repo"] });
   assert.equal((await spawn("resumed")).isError, false);
   assert.equal(created.at(-1).config.modeId, "full-access");
   b.node.faults.set("/mesh/a/mcp/paseo", { status: 403 });
-  const before = created.length;
+  const denied = created.length;
   assert.equal((await spawn("denied")).isError, true);
-  assert.equal(created.length, before);
+  assert.equal(created.length, denied);
   b.node.faults.clear();
-  await b.server.rpc("mesh.trust", { ...worker, action: "revoke", requestId });
-  assert.equal((await spawn("normal")).isError, false);
+  await b.server.rpc("mesh.trust", { ...access, projects: ["repo"], level: "approval" });
+  await assert.rejects(b.server.rpc("mesh.trust", { ...access, projects: ["repo"], level: "unattended" }));
+  assert.equal((await spawn("lowered")).isError, false);
   assert.equal(created.at(-1).config.toolPolicy.unmatched, "ask");
+  await b.server.rpc("mesh.trust", { ...worker, action: "revoke", requestId });
+  assert.equal((await spawn("disconnected")).isError, true);
 });
