@@ -13,10 +13,14 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   const client = new query.QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   const peer = { peerId: "builder", labels: { host: "Studio", os: "linux" }, services: [{ type: "mcp", name: "paseo" }] };
   let denied = false;
+  const gpu = { peerId: "gpu", labels: { host: "Compute" }, services: [{ type: "inference", name: "model" }] };
+  let peers = [peer, gpu];
+  let inspections = 0;
   const invoke = async (name, input) => {
-    if (name === "mesh.peers") return { ready: true, localPeerId: "lead", peers: [peer] };
+    if (name === "mesh.peers") return { ready: true, localPeerId: "lead", peers };
     if (name === "mesh.status") return { ready: true, localPeerId: "lead" };
     if (name === "mesh.paired") return { peerIds: [] };
+    if (name === "mesh.worker") inspections++;
     if (name === "mesh.worker") return denied ? { denied: true } : {
       peerId: "builder", runtime: "paseo", supportsNativePairing: false,
       allowlistedProjects: [{ projectId: "repo", name: "Private checkout" }],
@@ -34,7 +38,7 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   const dispose = entry("index.client.tsx", {
     "@tanstack/react-query": query,
     "react-native": { Text: "Text", View: "View", Pressable: "Pressable" },
-    "@getpaseo/plugin/client/ui": { SettingsSelect: "SettingsSelect", ScrollView: "ScrollView",
+    "@getpaseo/plugin/client/ui": { SettingsSelect: "SettingsSelect", ScrollView: "ScrollView", Icon: "Icon",
       Modal: Object.assign(() => null, { Content: "ModalContent" }), useToast: () => ({}) },
     "@getpaseo/plugin/client": {
       useSubscription: () => ({ status: "live" }),
@@ -57,7 +61,14 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
     await button.props.onPress();
   });
   await press("Machines");
+  assert.match(visible(), /Machine mesh/);
   assert.match(visible(), /Studio/);
+  assert.equal(inspections, 0);
+  await press("Inspect machine · Compute");
+  assert.match(visible(), /inference:\/\/model/);
+  await press("Filter · MCP");
+  assert.doesNotMatch(visible(), /Compute|inference:\/\/model/);
+  assert.equal(inspections, 0);
   assert.doesNotMatch(visible(), /Peer ID · builder/);
   await press("Connection details");
   assert.match(visible(), /Local peer · lead/);
@@ -77,4 +88,19 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   assert.match(visible(), /Discovery only/);
   assert.match(visible(), /mcp:\/\/paseo/);
   assert.doesNotMatch(visible(), /Private checkout|codex|Portable handoff|Eligible|Plan a task|Pair Native Host/);
+  await press("Filter · All");
+  await press("Inspect machine · Studio");
+  await press("Inspect this machine");
+  assert.match(visible(), /Local peer · lead/);
+  assert.doesNotMatch(visible(), /Peer ID · builder/);
+  peers = Array.from({ length: 7 }, (_, i) => ({ ...gpu, peerId: "gpu-" + i, labels: { host: "GPU-" + i } }));
+  await press("Refresh");
+  await press("Next machines");
+  assert.match(visible(), /GPU-6/);
+  await press("Inspect machine · GPU-6");
+  assert.match(visible(), /Peer ID · gpu-6/);
+  peers = [];
+  await press("Refresh");
+  assert.doesNotMatch(visible(), /GPU-6|inference:\/\/model/);
+  assert.match(visible(), /No peers are advertising services/);
 });

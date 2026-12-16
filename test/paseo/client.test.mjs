@@ -13,7 +13,7 @@ function clientHost(t, invoke) {
   const contribute = entry("index.client.tsx", {
     "@tanstack/react-query": query,
     "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
-    "@getpaseo/plugin/client/ui": { SidebarRow: "SidebarRow", ScrollView: "ScrollView",
+    "@getpaseo/plugin/client/ui": { SidebarRow: "SidebarRow", ScrollView: "ScrollView", Icon: "Icon",
       Modal: Object.assign(({ open, children }) => open ? children : null, { Content: "ModalContent" }),
       useToast: () => ({ error: assert.fail, show: () => {} }),
     },
@@ -102,13 +102,12 @@ test("the screen reads verified services through the server entry and the local 
   const view = await host.render(host.screens.get("mesh").Component, props(false));
   await press(view, "Machines");
   await expectText(t, view, /Services and access/);
-  for (const button of view.root.findAllByType("Pressable").filter(node =>
-    node.findAllByType("Text").some(text => text.children.join("") === "Services and access"))) {
-    await act(async () => button.props.onPress());
-  }
+  await press(view, "Inspect machine · builder");
   await expectText(t, view, /mcp:\/\/memory/);
-  assert.match(visible(view), /team=ops/);
   assert.match(visible(view), /inference:\/\/model/);
+  await press(view, "Inspect machine · ops");
+  assert.doesNotMatch(visible(view), /mcp:\/\/memory/);
+  assert.match(visible(view), /team=ops/);
   assert.match(visible(view), /egress:\/\/api\.example\.org/);
   assert.match(visible(view), /discovery only/i);
 });
