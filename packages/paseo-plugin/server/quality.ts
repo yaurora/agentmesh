@@ -4,9 +4,13 @@ import { isDeepStrictEqual } from "node:util";
 import { MeshError, QualityGates, type QualityCandidate } from "@agentmesh/core";
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import type { registerBridge } from "./bridge";
-import { acceptOutputRpc, inspectionCell, qualityRpc, resultRpc, type QualityRequest } from "../shared/quality";
+import { acceptOutputRpc, combineRpc, inspectionCell, qualityRpc, resultRpc, type QualityRequest } from "../shared/quality";
 
 const commit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+function criterionId(taskId: string, index: number, title: string) {
+  return createHash("sha256").update(JSON.stringify([taskId, index, title])).digest("hex");
+}
+
 function denied(): never {
   throw new MeshError("FORBIDDEN", "Check project access and reopen Evidence for the current candidate.", 403);
 }
@@ -32,6 +36,15 @@ export function registerQuality(server: PluginServerContext, runtime: ReturnType
     return { accepted: true as const };
   });
 
+  server.handle(combineRpc, async ({ runId, revision, digest }, { paseo }) => {
+    const tasks = runtime.tasks;
+    if (!tasks || authorized(runId)?.revision !== revision) denied();
+    runtime.host.capture(paseo);
+    const head = await tasks.combine(runId, revision, digest);
+    if (runtime.tasks !== tasks || authorized(runId)?.revision !== revision) denied();
+    return { head };
+  });
+
   // A manual inspection can cover a combined revision only when each project
   // already has one unambiguous, independently verifiable output.
   function inputs(runId: string) {
@@ -41,6 +54,13 @@ export function registerQuality(server: PluginServerContext, runtime: ReturnType
       runId, planRevision: run.revision, stage: "integration", orderedTaskIds: [],
       dependencies: run.schedule ? { source: run.schedule.digest } : {}, contributors: [], repositories: [], criteria: [],
     };
+    const combined = new Map<string, string>();
+    for (const choice of run.combinations) {
+      if (!choice.head || !run.tasks.every(t => t.projectId !== choice.projectId || t.outputHead === choice.head ||
+          choice.inputs.some(i => i.taskId === t.id && i.head === t.acceptedHead))) continue;
+      combined.set(choice.projectId, choice.head);
+      candidate.dependencies[choice.digest] = choice.head;
+    }
     const pending = [...run.tasks];
     while (pending.length) {
       const index = pending.findIndex(item => item.requires.every(parent => candidate.orderedTaskIds.includes(parent)));
@@ -49,14 +69,15 @@ export function registerQuality(server: PluginServerContext, runtime: ReturnType
       const row = task.meshTaskId && runtime.tasks?.store.get(task.meshTaskId);
       if (task.pendingEffect || task.stale || !row || row.projectId !== task.projectId || row.state !== "completed" || !row.remoteAgentId || !row.git?.headSha ||
           !commit.test(row.git.headSha) || row.git.dirty !== false || !task.criteria?.length) return;
+      const head = combined.get(task.projectId) ?? row.git.headSha;
       const repo = candidate.repositories.find(item => item.projectId === task.projectId);
-      if (repo && (repo.head !== row.git.headSha || repo.base !== (task.baseCommit ?? ""))) return;
-      if (!repo) candidate.repositories.push({ projectId: task.projectId, base: task.baseCommit ?? "", head: row.git.headSha });
+      if (repo && (repo.head !== head || repo.base !== (task.baseCommit ?? ""))) return;
+      if (!repo) candidate.repositories.push({ projectId: task.projectId, base: task.baseCommit ?? "", head });
       candidate.orderedTaskIds.push(task.id);
       candidate.contributors.push({ peerId: row.calleePeerId, principalId: row.remoteAgentId,
         ...(row.confirmedProvider && { provider: row.confirmedProvider }) });
       for (const [i, title] of task.criteria.entries()) {
-        const id = createHash("sha256").update(JSON.stringify([task.id, i, title])).digest("hex");
+        const id = criterionId(task.id, i, title);
         candidate.criteria.push({ id, title, cells: [{
           id: inspectionCell, kind: "manual", required: true, checkId: task.id, peerId: run.owner,
           taskId: task.id, attemptId: row.meshTaskId, environment: {},
@@ -165,7 +186,7 @@ export function registerQuality(server: PluginServerContext, runtime: ReturnType
     const current = "candidateDigest" in checked && snapshot && snapshot.stage === "integration" && snapshot.candidateDigest === checked.candidateDigest &&
       snapshot.criteria.every(r => r.status !== "stale") ? snapshot : undefined;
     const criteria = run.tasks.flatMap(task => (task.criteria ?? []).map((title, index) => {
-      const key = createHash("sha256").update(JSON.stringify([task.id, index, title])).digest("hex");
+      const key = criterionId(task.id, index, title);
       const check = current?.criteria.find(row => row.id === key);
       const cell = check?.cells.find(c => c.taskId === task.id && c.attemptId === task.meshTaskId);
       const repo = current?.repositories.find(r => r.projectId === task.projectId);

@@ -67,7 +67,13 @@ function install(t, authorityStatus) {
             criteria: [], questions: [], checks: [{ input: "checkout", result: "pending" }], inputs: [], milestones: [],
             nextAction: "Prove atomicity", effects: [], omissions: [] },
         });
-        if (contract.name === "mesh.peers") return { ready: true, localPeerId: "local", peers: [] };
+        if (contract.name === "mesh.peers") return { ready: true, localPeerId: "local", peers: input.type === "mcp"
+          ? [{ peerId: "builder", labels: {}, services: [{ type: "mcp", name: "paseo" }] }] : [] };
+        if (contract.name === "mesh.worker") return contract.output.parse({ peerId: "builder", runtime: "paseo",
+          allowlistedProjects: [{ projectId: "repo", name: "Repo" }], supportsNativePairing: false,
+          placement: { bases: { repo: "a".repeat(40) }, providers: [{ id: "codex", freeSlots: 1 }] } });
+        if (contract.name === "mesh.propose-run") return contract.output.parse({ runId: input.runId, blockers: [],
+          roles: input.roles.map(role => ({ ...role, reason: "Verified project and capacity" })) });
         return { ok: true };
       },
     },
@@ -465,4 +471,43 @@ for (const compact of [false,true]) test("review a changed placement and preserv
   await show({ state: "submitted" });
   assert.match(text(view), /Reconciling existing claim/);
   assert.ok(!button(view, "Check placement · Guard retries"));
+});
+
+for (const compact of [false, true]) test("Teams edits a conversation proposal before approval · " + compact, async t => {
+  const ui = install(t, () => ({ state: "waiting" }));
+  const view = await ui.show("mesh-tasks", compact);
+  await ui.send([], [{ ...decisionRun, approval: "pending",
+    schedule: { proposal: true, maxParallel: 1, requirements: [], source: "Goal", digest: "c".repeat(64) },
+    members: [{ id: "dev", provider: "codex", role: "Developer", peerId: "builder" }],
+    tasks: [{ id: "task-0", title: "Protect checkout", memberId: "dev", projectId: "repo", state: "ready",
+      requires: [], waiting: [], attempts: [], writes: ["server"], baseCommit: "a".repeat(40), criteria: ["Unit tests"] }] }]);
+  await press(view, "Plan · Review assignments");
+  await press(view, "Edit proposal");
+  assert.ok(!button(view, "Approve this plan for one hour"));
+  const role = view.root.findAllByType("TextInput").find(item => item.props.accessibilityLabel === "Role");
+  assert.equal(role.props.value, "Developer");
+  await act(async () => role.props.onChangeText("Backend"));
+  await press(view, "Review changes");
+  assert.match(text(view), /Developer → Backend/);
+  await press(view, "Save for approval");
+  const saves = ui.calls.filter(([name, input]) => name === "mesh.propose-run" && input.save);
+  assert.equal(saves.length, 1);
+  assert.equal(saves[0][1].revision, 1);
+  assert.equal(saves[0][1].runId, decisionRun.id);
+  assert.equal(saves[0][1].roles[0].role, "Backend");
+  assert.ok(!ui.calls.some(([name]) => name === "mesh.plan-action"));
+});
+
+test("the plan shows the exact integration inputs and binds approval to their digest", async t => {
+  const ui = install(t);
+  const view = await ui.show("mesh-tasks", true);
+  const digest = "c".repeat(64);
+  const inputs = ["api", "client"].map((taskId, i) => ({ taskId, head: String(i).repeat(40) }));
+  await ui.send([], [{ ...decisionRun, approval: "approved", expiresAt: Date.now() + 60_000,
+    schedule: { source: "Issue", digest: "e".repeat(64), maxParallel: 2, requirements: [] },
+    combinations: [{ projectId: "repo", digest, inputs, consumers: ["check"] }] }]);
+  await press(view, "Plan · Approved");
+  for (const input of inputs) assert.ok(text(view).includes(input.head));
+  await press(view, "Combine reviewed outputs");
+  assert.deepEqual(ui.calls.at(-1), ["mesh.combine", { runId: decisionRun.id, revision: 1, digest }]);
 });

@@ -93,6 +93,16 @@ export class PaseoRuntimeAdapter implements TaskHost {
     };
   }
 
+  async hasCommit(projectId: string, baseCommit: string) {
+    if (!this.policy.allowedProjectIds.includes(projectId) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(baseCommit)) return false;
+    const cwd = (await this.listProjects()).find(project => project.projectId === projectId)?.rootPath;
+    if (!cwd || !isAbsolute(cwd)) return false;
+    const result = await execCommand("git", ["rev-parse", "--verify", baseCommit + "^{commit}"], {
+      cwd, timeout: 5000, env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
+    }).catch(() => undefined);
+    return result?.stdout.trim() === baseCommit;
+  }
+
   async verifyBase(workspace: HostWorkspace, base: string) {
     const git = await this.gitStatus(workspace.cwd);
     return git?.headSha === base && git.dirty === false;

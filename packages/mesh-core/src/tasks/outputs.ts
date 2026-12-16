@@ -40,3 +40,30 @@ export function evaluateOutputs(run: TeamRun, latest: (id: string) => MeshTaskRe
   run.tasks.forEach(evaluate);
   return outputs;
 }
+
+// A consumer can only use the reviewed set of inputs for its own repository.
+export function integrationChoices(run: TeamRun, outputs: Map<string, Output>) {
+  const choices = new Map<string, { projectId: string; digest: string; head?: string;
+    inputs: { taskId: string; head: string; review: string }[]; consumers: string[] }>();
+  function add(projectId: string, keys: string[], consumer?: string) {
+    const tasks = run.tasks.filter(t => t.projectId === projectId && keys.includes(t.id));
+    if (tasks.length < 2 || tasks.some(t => !outputs.get(t.id)?.acceptedHead || !t.writes?.length)) return;
+    const inputs = tasks.map(t => ({ taskId: t.id, head: outputs.get(t.id)!.acceptedHead!, review: outputs.get(t.id)!.reviewDigest! }));
+    if (new Set(inputs.map(input => input.head)).size < 2) return;
+    const digest = createHash("sha256").update(JSON.stringify([run.id, projectId, inputs])).digest("hex");
+    const saved = run.integrated?.find(item => item.digest === digest);
+    const choice = choices.get(digest) ?? { projectId, inputs, digest, consumers: [] as string[], ...(saved && { head: saved.head }) };
+    if (consumer) choice.consumers.push(consumer);
+    choices.set(digest, choice);
+  }
+  if (run.schedule && run.approval === "approved" && !run.cancelRequested) {
+    for (const task of run.tasks) add(task.projectId, task.requires, task.id);
+    for (const project of new Set(run.tasks.map(t => t.projectId))) {
+      const group = run.tasks.filter(t => t.projectId === project);
+      if (![...choices.values()].some(c => c.projectId === project && c.head &&
+          group.every(t => c.inputs.some(i => i.taskId === t.id) || outputs.get(t.id)?.outputHead === c.head)))
+        add(project, group.map(t => t.id));
+    }
+  }
+  return [...choices.values()];
+}

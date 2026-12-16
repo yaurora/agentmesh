@@ -138,3 +138,30 @@ test("a pre-dispatch departure moves only the reviewed role and rejects stale al
   assert.equal(runs()[0].tasks[0].attempts.length, 1);
   assert.equal(runs()[0].tasks[1].attempts.length, 0);
 });
+
+test("a pending conversation proposal is editable on its original revision without starting work", async t => {
+  const { server, propose, runs, created } = await team(t);
+  const tool = (await server.open()).tools.find(t => t.name === "mesh_propose_run");
+  const { lead, ...objective } = goal;
+  const result = await server.execute(tool, objective);
+  assert.equal(result.isError, false, result.text);
+  const { runId, roles } = result.structuredContent;
+  const edits = roles.map(({ reason, ...role }) => role);
+  edits[0].role = "Backend";
+  edits[1].requires = [edits[0].id];
+  const input = { ...goal, runId, roles: edits, revision: 1 };
+  assert.equal((await propose(input)).runId, runId);
+  const results = await Promise.allSettled([propose({ ...input, save: true }), propose({ ...input, save: true })]);
+  assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
+  await t.waitFor(() => assert.equal(runs()[0]?.revision, 2));
+  assert.equal(runs().length, 1);
+  assert.equal(runs()[0].id, runId);
+  assert.equal(runs()[0].members[0].role, "Backend");
+  assert.deepEqual(runs()[0].tasks[1].requires, [edits[0].id]);
+  assert.equal(runs()[0].approval, "pending");
+  await assert.rejects(propose({ ...input, save: true }));
+  assert.equal((await server.rpc("mesh.plan-action", { runId, revision: 1, action: "approve" })).ok, false);
+  assert.equal((await server.rpc("mesh.plan-action", { runId, revision: 2, action: "approve" })).ok, true);
+  await assert.rejects(propose({ ...input, revision: 3, save: true }));
+  assert.deepEqual(created, []);
+});

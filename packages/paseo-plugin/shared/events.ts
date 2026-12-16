@@ -25,6 +25,10 @@ const run = z.object({
     provider: z.string(), revision: z.number() })).optional(),
   cancelRequested: z.boolean().optional(),
   approval: z.enum(["pending", "approved", "paused"]).optional(), expiresAt: z.number().optional(),
+  combinations: z.array(z.object({
+    projectId: z.string(), digest: z.string(), head: z.string().optional(), consumers: z.array(z.string()),
+    inputs: z.array(z.object({ taskId: z.string(), head: z.string() })),
+  })).optional(),
   schedule: z.object({ proposal: z.literal(true).optional(), source: z.string(), digest: z.string(), maxParallel: z.number(),
     requirements: z.array(z.object({ id: z.string(), text: z.string(), criteria: z.array(z.string()) })) }).optional(),
   workspaceId: z.string().nullable(), total: z.number(), completed: z.number(),

@@ -6,11 +6,11 @@ import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { planRpc, replanRpc, type Run } from "../shared/events";
 import { coverage, matches, TaskStatus, TeamGraph, type Filter, type ViewMode } from "./graph";
-import { StartTask } from "./run-editor";
+import { PendingProposal, StartTask } from "./run-editor";
 import { LeadChange } from "./lead";
 import { Recovery } from "./recovery";
 import { RunResult } from "./result";
-import { OutputReview } from "./output-review";
+import { CombinationReview, OutputReview } from "./output-review";
 import { Quality } from "./quality";
 import { Release } from "./release";
 import { Knowledge } from "./knowledge";
@@ -311,7 +311,9 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
   </View>;
 }
 
-function ReviewPlan({ run, theme: { colors } }: Props & { run: Run }) {
+function ReviewPlan(props: RunProps) {
+  const { run, theme: { colors } } = props;
+  const [editing, edit] = useState<number>();
   const apply = useRpc(planRpc);
   const [open, toggle] = useState(false);
   const request = useMutation({ mutationFn: (action: "approve" | "pause" | "release" | "cancel") =>
@@ -324,11 +326,17 @@ function ReviewPlan({ run, theme: { colors } }: Props & { run: Run }) {
       style={{ padding: 10, backgroundColor: colors.surface2, borderRadius: 8 }}>
       <Text style={{ color: colors.foreground, fontWeight: "600" }}>{title}</Text>
     </Pressable>;
+  const editable = schedule.proposal && run.approval === "pending" && !run.tasks.some(t => t.attempts.length);
+  if (editable && editing === run.revision) return <View style={{ gap: 8 }}>
+    {button("Discard edits", () => edit(undefined))}
+    <PendingProposal {...props} close={() => edit(undefined)} />
+  </View>;
   return <View style={{ gap: 8 }}>
     {button("Plan · " + (approved ? "Approved" : "Review assignments"), () => toggle(!open))}
     {open && <>
       <Text selectable style={detail}>{schedule.source} · Revision {run.revision} · Limit {schedule.maxParallel} concurrent</Text>
       <Text selectable style={detail}>{schedule.digest}</Text>
+      {editable && button("Edit proposal", () => edit(run.revision))}
       <Text style={detail}>First attempts only · No replacement, production write or release authorized.</Text>
       {schedule.requirements.map(r => <Text key={r.id} style={detail}>{r.text} · {r.criteria.join(", ")}</Text>)}
       {run.tasks.map(t => {
@@ -349,6 +357,7 @@ function ReviewPlan({ run, theme: { colors } }: Props & { run: Run }) {
           <Text style={detail}>Checks · {t.criteria?.join(", ")} · Requires · {t.requires.join(", ") || "None"}</Text>
         </View>;
       })}
+      {run.combinations?.map(choice => <CombinationReview key={run.revision + choice.digest} {...props} choice={choice} />)}
       <Text style={detail}>Paths describe intended changes. Worktrees isolate edits but cannot enforce file or spend limits.</Text>
       {run.cancelRequested ? <Text style={detail}>New starts stopped. Check remaining attempts for confirmation.</Text> : approved ? <>
         {button("Release ready tasks", () => request.mutate("release"))}

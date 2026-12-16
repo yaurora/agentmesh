@@ -70,7 +70,7 @@ export async function integrateChanges(host: IntegrationHost, runId: string) {
       if (!isAbsolute(objects)) deny("Check project mapping.");
       await git(dir, ["merge-base", "--is-ancestor", base, head], objects);
       const files = await git(dir, ["diff", "--no-renames", "--name-only", "-z", base, head], objects);
-      if (files.split("\0").some(path => path && !task.paths.includes(path))) deny("Undeclared write in task " + taskId);
+      if (files.split("\0").some(path => path && !task.paths.some(scope => path === scope || path.startsWith(scope + "/")))) deny("Undeclared write in task " + taskId);
       const tree = (await git(dir, ["merge-tree", "--write-tree", repo.head, head], objects)).trim();
       if (!tree) deny("Integration conflict between tasks " + [...orderedTaskIds, taskId].join(", ").slice(-400));
       repo.head = sha.parse((await git(dir, ["commit-tree", sha.parse(tree), "-p", repo.head,

@@ -25,6 +25,7 @@ export interface HostRuntimeAdapter {
   createNativePairingOffer?(caller: { peerId: string; roles: readonly string[] }): Promise<NativePairingOffer>;
   readonly runtimeName: string;
   listProjects(): Promise<HostProject[]>;
+  hasCommit?(projectId: string, baseCommit: string): Promise<boolean>;
   listWorkspaces(filter: { projectId: string }): Promise<HostWorkspace[]>;
   getNodeCapabilities(includeBases?: boolean): Promise<{
     runtime: string;

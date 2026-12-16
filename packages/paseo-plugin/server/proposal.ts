@@ -32,6 +32,13 @@ export function registerProposal(server: PluginServerContext, runtime: ReturnTyp
     const agent = current?.agent;
     if (!client || !tasks || agent?.id !== lead || !agent.workspaceId || agent.archivedAt || agent.status === "closed")
       throw new Error("Select an active lead in a local workspace.");
+    if (input.revision !== undefined) {
+      const current = tasks.teams().find(run => run.id === runId && run.revision === input.revision);
+      if (!current?.schedule?.proposal || current.approval !== "pending" || current.lead !== lead ||
+          current.workspaceId !== agent.workspaceId || current.title !== title || !input.roles ||
+          current.tasks.some(t => t.projectId !== projectId || t.baseCommit !== baseCommit || t.attempts.length))
+        throw new Error("Refresh the pending proposal before editing.");
+    }
     const original = outline(title);
     const requested = input.roles ?? original;
     if (!original.length || original.length > 32 || requested.length !== original.length ||
@@ -78,7 +85,7 @@ export function registerProposal(server: PluginServerContext, runtime: ReturnTyp
         tasks: roles.map(r => ({ id: r.id, title: r.title, memberId: r.id, projectId, baseCommit, requiredOS: r.os,
           requires: r.requires, writes: r.writes, criteria: [r.check] })),
       };
-      await tasks.plan(lead, plan, agent.workspaceId, runId);
+      await tasks.plan(lead, plan, agent.workspaceId, runId, input.revision);
     }
     return { runId, roles, blockers };
   }
