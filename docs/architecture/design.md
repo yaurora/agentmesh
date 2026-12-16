@@ -249,6 +249,26 @@ For the write test, three isolated Paseo homes loaded those same installed packa
 
 The test mesh, credentials and isolated homes were removed. Both primary plugins remained enabled with empty project allowlists and no recovery grants. Without a running enrolled node, discovery reports `UNREACHABLE`. This check covers operator-confirmed recovery after reconnection. Automatic failover, live mixed-provider execution, separate NATs and native visual sign-off remain unverified.
 
+#### Persistent two-Mac discovery
+
+On 2026-12-16, the two primary Paseo hosts moved to a private, discovery-only mesh on the same LAN. Both use per-user LaunchAgents at login. The hub Mac must be awake and logged in. Its `agentmesh-one` listener is loopback-only. A small TCP forwarder accepts only the two configured LAN source addresses and passes TLS through to the hub. Each node trusts the hub certificate through its own `--ca-cert` file. There is no public tunnel or system trust change.
+
+Each machine generated its own node key and used a separate single-use bootstrap token. The node role permits the enrollment labels. Only the two exact peer-ID bindings grant publication of `mcp://paseo` and access to the opposite node's catalog. Selecting `runtime=paseo` and the other host's label narrows discovery. Labels alone grant no access. Both providers also deny MCP calls locally. A2A is absent, so the plugin's A2A diagnostic is expected to flag the missing service. Existing project, pairing and gateway settings remain in place. The MacBook's `paseo-node` launcher keeps Codex wrap on its original gateway while discovery uses the dedicated Unix socket.
+
+**Operations.** Node state lives in `~/Library/Application Support/agentmesh-paseo` on each Mac. Hub state and `lan.cjs` live in `~/Library/Application Support/agentmesh-one` on the hub Mac. Keep these directories owner-only. Inspect the jobs and node readiness as the logged-in user.
+
+```sh
+launchctl print "gui/$(id -u)/io.github.yaurora.agentmesh.node"
+curl --fail --unix-socket "$HOME/Library/Application Support/agentmesh-paseo/agentmesh.sock" http://localhost/readyz
+# Hub Mac only
+launchctl print "gui/$(id -u)/io.github.yaurora.agentmesh.hub"
+launchctl print "gui/$(id -u)/io.github.yaurora.agentmesh.lan"
+```
+
+Use Mesh → Settings → Run checks after the router reconnects. Check the address allowlist if DHCP leases change. A hub IP change also requires updating the control-plane URL, TLS subject alternative name and node trust files. Rotate the pinned certificate on the hub and both nodes before 2027-12-16. For removal, use `launchctl bootout` on the individual job targets above and move only their matching plists out of `~/Library/LaunchAgents`. Clear the three dedicated node paths in Mesh settings. Preserve the default gateway and private state.
+
+After terminating just these four jobs, launchd restarted them and both peer identities persisted. One initial directory request timed out during reconnection. Both plugins subsequently selected the correct peer and excluded an incorrect label. Remote MCP initialization returned HTTP 403 both ways. Unauthenticated hub policy access returned HTTP 401. Both enrollment tokens were exhausted. This test did not cover a full reboot or operation away from the shared LAN.
+
 #### Codex gateway routing
 
 On 2026-12-15, Codex 0.177.4 selected its built-in `openai` provider when the wrapper supplied only environment variables. An isolated `codex app-server` with no account credentials and an outbound HTTPS proxy rejecting connections reached the turn deadline with zero inference requests recorded by the gateway. An explicit Responses provider sent the same public-model request to the gateway and received HTTP 403 in offline mode.
