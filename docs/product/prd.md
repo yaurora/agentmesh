@@ -172,6 +172,7 @@ The [redesign acceptance criteria](../specs/mesh-team-redesign.md#acceptance-cri
 - **FR-9.2 — Portable work (AC4–AC5).** Capture approved context and edits at safe milestones. Show the last independently verified copy, uncovered progress and transfer constraints. Never start another writer solely because contact was lost. Require explicit operator confirmation for each replacement.
 - **FR-9.3 — Team continuity (AC6–AC7).** Preserve run and task identities through worker, lead and coordinator changes. A successor may direct work only with proven exclusive authority and reconciled outstanding claims. Keep unrelated authorized work moving within its existing limits.
 - **FR-9.4 — Verified outcome (AC8–AC9).** Keep effects, dependencies, checks and decisions traceable across attempts. Surface blockers and recovery gaps on desktop and compact clients. Report evidence against the delivered revision. Keep external release approval independent.
+- **FR-9.5 — Approved experience.** Follow the [interaction design](../specs/mesh-team-redesign.md#approved-interaction-design) across Overview, Teams, Machines and Settings. Keep planning, live inspection, recovery and results anchored to the same run. Apply the [ten review criteria](../specs/mesh-team-redesign.md#acceptance-criteria) to desktop and mobile, including authorized conversations, Git evidence, model routing and measured costs.
 
 ---
 

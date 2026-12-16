@@ -481,6 +481,8 @@ The core owns validation, coordination, integrity and decisions. Host capabiliti
 
 ### 4.4 Continuity across machines
 
+**Presentation target.** The [approved interaction design](../specs/mesh-team-redesign.md#approved-interaction-design) uses the same run and task identities for the wide inspector and compact hierarchy. Resolve conversations, diffs, artifacts and routing measurements against the authorized attempt and relevant revision. Keep unavailable data explicit. A discovery result alone cannot authorize inspection or dispatch.
+
 **Current boundary.** The assigning host serializes dispatch and recovery for its scope, including each nested assignment. Local persistence supports reopening that host. A portable task checkpoint on the assigning host can protect against losing the worker, but does not protect against losing the only copy of the run. Stock Paseo lacks independent worker isolation evidence. The [live recovery check](#installed-plugin-and-live-portable-recovery) required the original worker host to reconnect.
 
 **Target boundary.** For the [redesign](../specs/mesh-team-redesign.md), separate three responsibilities even when one machine performs all of them.

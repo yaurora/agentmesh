@@ -1,6 +1,6 @@
 # Agent Mesh redesign — teams that survive machine failure
 
-**Status** — Post-release product target. The [PRD](../product/prd.md) sets the product direction. The [architecture](../architecture/design.md#44-continuity-across-machines) distinguishes existing host support from the requirements below. This document changes no deployment permissions.
+**Status** — Design direction approved for implementation. This remains a post-release target. The [PRD](../product/prd.md) sets the product direction. The [architecture](../architecture/design.md#44-continuity-across-machines) distinguishes existing host support from the requirements below. This document changes no deployment permissions.
 
 ## Problem Statement
 
@@ -29,6 +29,12 @@ The default view answers three questions at a glance. What is moving? What needs
 - **Dependencies** shows which output or decision each task needs. Follow a blocking link to its owner. After reassignment, keep one task card, update its owner and retain the prior attempt in its history.
 
 For example, a blocked card can read **Linux regression test · Waiting for backend revision**. Its upstream card can read **Studio unreachable · Changes saved on MacBook · Waiting for stop confirmation**. The inspector shows what proof is missing and the last safe action. Use text alongside status colors.
+
+### Approved interaction design
+
+Use four primary destinations in order — **Overview**, **Teams**, **Machines** and **Settings**. Keep **Plan**, **Live** and **Result** inside the same run in Teams. Open recovery from the affected task or decision. Preserve the selected task when switching perspectives or returning from inspection.
+
+On wide screens, place the team graph beside the selected member’s inspector. On compact screens, show the same relationships as a linked hierarchy with inline inspection. Lead with the goal, the next decision and the last confirmed update. Count verified deliverables against the total. Use a milestone when finer progress is unknown. The prototype’s sample roster, progress bars, simulation controls and isolation events are illustrative.
 
 ### Product surfaces
 
@@ -134,6 +140,23 @@ Use the existing two test seams. Observe task history, accepted commands, worktr
 - **Live acceptance.** Use three independently enrolled hosts with a disposable project. Record roles, peer identities, plan revision, capture acknowledgements, artifact digests and attempt IDs. First disconnect a live writer and verify refusal to duplicate it. Then isolate the worker using independent evidence, keep it offline and finish on another host. In a separate run lose the coordinator, establish one successor and reconnect the former owner. Verify the same run from another client. Record unsupported host capabilities as blocked. A test that first reconnects the failed host cannot establish offline recovery.
 
 ### Acceptance criteria
+
+Review the following ten areas on both wide and compact layouts alongside AC1–AC9. Use the [discovery-only setup](../architecture/design.md#persistent-two-mac-discovery) and a separate authorized team scenario. Keep visual review, simulated behavior and live host evidence distinct.
+
+| Area | What reviewers must be able to verify |
+| --- | --- |
+| Live team graph | Follow a blocked dependency to its owner, switch to the machine view and find the same selected task, actual provider and last verified milestone. |
+| Machine management | Recognize a machine by name, inspect its verified identity and distinguish discovery from project access and execution. A discovery-only host offers access review without a pairing error or dispatch action. |
+| Interruption recovery | See the last verified copy, possible lost work and missing stop evidence. Confirm a safe replacement and find both attempts under one task. |
+| Agent conversations | Open authorized messages, questions and decisions for the selected attempt. Identify the participants and return to the same task. An inaccessible conversation stays private. |
+| Task planning and allocation | Edit the proposed team, see placement reasons, data movement and dependencies, then review the changed plan before work starts. |
+| Git changes and artifacts | Trace a deliverable to the relevant diff, base and candidate revisions, artifacts and check results. Identify evidence invalidated by later edits. |
+| Approvals and security | See who requests which operation on which project and machine. Stale or revoked access prevents action. Pairing, recovery and release remain separate decisions. |
+| Model routing and costs | Distinguish requested and observed provider, model and route when available. Show the scope of measured usage and cost. Label missing measurements as unknown. |
+| Mobile experience | Inspect a blocker and review a handoff on a phone without horizontal graph navigation, lost selection or hidden approval conditions. |
+| Visual polish | In both Paseo themes, keep name, state and next action legible with long labels and larger text. Use text with color, clear selection and focus, and place technical IDs in details. |
+
+#### Continuity checks
 
 - [ ] **AC1 — Goal to plan.** A user enters one objective and receives an editable, capability-based proposal with reasons, constraints, dependency order and recovery coverage before any work starts.
 - [ ] **AC2 — Sovereign hosts.** Denied, stale or unverifiable access creates no worktree, transfer or alternate local execution. An approved independent branch can still proceed.
