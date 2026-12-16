@@ -2,6 +2,8 @@
 
 Zero-trust, multi-machine agent orchestration for **Paseo** (with a reusable mesh core for future **Orca** and CLI adapters), built on [google/agentmesh](https://github.com/google/agentmesh).
 
+The [product redesign](docs/specs/mesh-team-redesign.md) starts with one goal and keeps a team's work recoverable as machines change. It defines the target for capability-based placement, portable task context and coordinator succession. Current operator-confirmed recovery still requires the original Paseo worker host to reconnect.
+
 > **Development status** — The workspace includes discovery, MCP and A2A delegation, task tracking, permission forwarding, gateway wrapping, native pairing and standalone packaging. Local contract tests use simulated hosts. [Two Macs on one LAN](docs/architecture/design.md#two-mac-relay-validation) passed the #3 transport and Paseo prompt checks via a router relay. [Release checks (#17)](docs/architecture/design.md#two-mac-release-checks-for-17) confirmed live delegation, remote permission denial, wakeups, A2A and native relay pairing. Wrapped Codex passed a local routing check. Direct Tailscale pairing, human visual sign-off, separate-NAT validation and live Windows ACL checks remain open.
 >
 > **Task delegation requires the [peer-binding patch](docs/architecture/design.md#peer-bound-task-credentials)** on the issuing and serving nodes. Stock discovery remains available. The pinned stock node rejects the new task token request, so delegated MCP and A2A calls stop before dispatch.
@@ -63,6 +65,7 @@ To find advertised egress destinations, use `mesh_discover_peers` with `{"type":
 
 ## Documentation map
 
+- [Agent Mesh redesign](docs/specs/mesh-team-redesign.md) — Product experience, handoff requirements and live acceptance criteria for worker, lead and coordinator loss.
 - [Agent Mesh capability map](docs/architecture/agentmesh-capabilities.md) — Plugin coverage, operator responsibilities and next integration opportunities.
 
 - [Live agent team graph](docs/specs/live-agent-team-graph.md) and [interrupted task recovery](docs/specs/interrupted-task-recovery.md) — Post-release specifications [#18](https://github.com/yaurora/agentmesh/issues/18) and [#19](https://github.com/yaurora/agentmesh/issues/19).

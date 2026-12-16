@@ -4,20 +4,26 @@
 - **Target v1 Platform:** Paseo (`>=0.21.3`, desktop/standalone/Docker daemon + Desktop/Web/Mobile clients)
 - **Underlying Mesh Transport:** [google/agentmesh](https://github.com/google/agentmesh) (`agentmesh-node`, `agentmesh-one` / control plane + router)
 - **Future Platforms (v2+):** Orca (`trusted-worker` plugin), standalone headless CLI adapter
-- **Last Updated:** 2026-12-15
+- **Last Updated:** 2026-12-16
 
 ---
 
 ## 1. Executive Summary & Problem Statement
 
-Modern coding-agent IDEs such as **Paseo** and **Orca** excel at managing parallel coding agents (Claude Code, Codex CLI, Gemini CLI, Antigravity, OpenCode, Pi) inside isolated Git worktrees on a single machine, and both have added manual remote-host pairing (`paseo host add` / Remote Orca Servers). However, running agents across multiple machines as a **true mesh** still breaks down in four places:
+**Product promise.** Give the team one goal. Let it use the tools, compute and project access that each trusted machine offers. Keep the goal, decisions and verified work available as agents and machines change.
 
-1. **Manual, static peer topology:** Every daemon must manually register every peer's address, SSH target, or pairing URL; there is no automatic discovery by capability or node labels (e.g., `gpu=rtx4090`, `os=linux`, `env=staging`, `repo=payments`).
-2. **Coarse trust & credential boundaries:** Native daemon pairing grants broad host access rather than deny-by-default, identity-bound, short-lived, task-scoped authorization across machines and NAT boundaries.
-3. **Walled-garden ecosystems:** Paseo agents cannot cleanly discover or delegate to non-Paseo agents (e.g., an `a2a-serve` ops expert, a standalone Claude Code/Codex box, or a future Orca host), and external A2A/MCP agents cannot delegate tasks back into a Paseo daemon with structured async lifecycle tracking.
-4. **No unified bridge between zero-trust mesh and native IDE ergonomics:** Networking layers like `google/agentmesh` provide cryptographic identity (OIDC + Biscuits), Noise-encrypted libp2p NAT traversal, Datalog policy, and MCP/A2A routing, **but** have no git worktree management, multi-agent IDE UI, or Paseo lifecycle integration.
+An operator may have the source on a laptop, a Linux test environment, a Mac build host and an internal service reachable only from one network. Manually pairing every host, copying prompts and moving files leaves the operator responsible for placement, handoffs and recovery. A disconnected laptop should not strand the team or start a second writer.
 
-**Product goal:** Build a reusable, host-agnostic mesh core (`@agentmesh/core`) and a first-class **Paseo plugin (`@agentmesh/paseo`)** that combine `google/agentmesh`'s zero-trust P2P/relay discovery and bidirectional **A2A 1.0 + MCP** orchestration with **optional hybrid native Paseo host pairing** over Tailscale or Paseo's E2EE relay.
+The [Agent Mesh redesign](../specs/mesh-team-redesign.md) makes the run the unit of work. The user can start in a conversation, review a proposed team and follow the result from another authorized client. Every placement should explain what that machine contributes. Every handoff should show what survived, what remains uncertain and who can continue.
+
+- **Discover and distribute.** Match work to verified capabilities, current availability, project access and data location. Independent branches can proceed in parallel.
+- **Collaborate.** Give each role the relevant decisions, dependencies, artifact references and evidence. Return one result evaluated against the original criteria.
+- **Preserve continuity.** Save portable context before failure. Recover the same task on another authorized machine when the previous attempt can no longer write. Recover coordination separately if the assigning machine fails.
+- **Keep hosts in control.** Each host independently authorizes execution, export, storage and restoration. Missing authority pauses the affected operation and leaves a clear next action.
+
+**Product test.** Turn off a participating machine during real work. From a surviving host, can the operator see the same run, preserve verified work, continue eligible tasks and finish without reconstructing the brief? Repeat with the coordinating machine. A safe refusal when proof is missing is required, but does not count as successful failover.
+
+**Platform foundation.** The host-agnostic core (`@agentmesh/core`) and Paseo plugin (`@agentmesh/paseo`) use `google/agentmesh` discovery and bidirectional A2A 1.0 and MCP. Optional Tailscale or Paseo relay pairing adds native IDE access. The redesign builds on this foundation and preserves the current deployment gate.
 
 ---
 
@@ -37,6 +43,8 @@ Modern coding-agent IDEs such as **Paseo** and **Orca** excel at managing parall
 | `@agentmesh/orca` (`trusted-worker` adapter) | Deferred to v2 | M4 |
 
 ### Post-release priorities
+
+**Target and evidence.** The [redesign](../specs/mesh-team-redesign.md) brings the following workstreams into one product experience. The current plugin supports manual team creation and live inspection. The approved planning path and operator-confirmed recovery are separate. Stock Paseo still needs the source host to confirm retirement. Durable off-host coordination, automatic redistribution of active work and full handoffs across providers are not established by the existing checks.
 
 These goals follow [release sign-off #17](https://github.com/yaurora/agentmesh/issues/17). The [live agent team graph](../specs/live-agent-team-graph.md) ([#18](https://github.com/yaurora/agentmesh/issues/18)) establishes shared task and attempt identities for [interrupted task recovery](../specs/interrupted-task-recovery.md) ([#19](https://github.com/yaurora/agentmesh/issues/19)). Two Macs verified approved dispatch, live progress events and operator-confirmed MCP recovery on the [original machine](../architecture/design.md#two-mac-team-and-recovery-checks) and a [replacement machine](../architecture/design.md#installed-plugin-and-live-portable-recovery) with real Codex processes and scripted model replies. The replacement waited for the source to reconnect and confirm retirement. [Paseo Web checks](../architecture/design.md#portable-recovery-and-team-display-checks) used a fixture subscription. Live mixed-provider execution, native visual sign-off and full acceptance remain open.
 
@@ -65,6 +73,12 @@ After the team graph and recovery, a lead should be able to take an objective fr
 3. **Cross-IDE Builder (v2+):** Runs Paseo on some machines and Orca (or headless CLIs) on others, expecting them to participate in the same A2A 1.0 + MCP mesh.
 
 ### Core User Journeys
+
+**Target journey — from goal to verified result.** Describe a project outcome and constraints. Review the proposed team, machine choices, prerequisites and recovery gaps. Approve the scope once for eligible first attempts, then follow the work by role, machine or dependency. Intervene where authorization or judgment is required. Inspect one combined result with evidence and unresolved risks.
+
+**Target journey — lose a machine.** The operator sees which tasks can continue, which work was saved elsewhere and which prerequisites are blocked. An authorized replacement can pick up verified work after safe transfer and confirmation. Losing the lead session requires a new brief. Losing the coordinating host additionally requires proof of exclusive succession. The operator never has to infer ownership from an offline icon.
+
+The following platform journeys support those outcomes.
 
 - **J1 — Zero-config peer discovery:** User installs the plugin on two Paseo daemons enrolled in the same `google/agentmesh` network. Without exchanging IPs or SSH keys, each Paseo daemon discovers the other peer, its labels (`os`, `arch`, `gpu`, `team`, `repos`), and its exposed `a2a://` and `mcp://` services.
   - **Acceptance on macOS, Linux and Windows:** A ready discovery result includes the local peer ID, discovered services and verified peer labels. The same label filters must work on every platform. When identity or label evidence cannot be verified, report an actionable setup or access error. A verified peer with no labels is a valid result.
@@ -150,6 +164,15 @@ After the team graph and recovery, a lead should be able to take an objective fr
   - Optional Tailscale / Paseo relay readiness for hybrid pairing.
 - **FR-8.2:** Guide operators through installing and rotating node and client credentials. Keep keys and tokens outside Paseo settings, generated snippets, RPC responses and logs. Report the failed setup step and how to correct it.
 
+### FR-9 — Teams and continuity across machines (post-release)
+
+The [redesign acceptance criteria](../specs/mesh-team-redesign.md#acceptance-criteria) govern these requirements. The earlier specifications continue to govern their individual releases.
+
+- **FR-9.1 — Plan and placement (AC1–AC3).** Offer a goal as the primary starting point and retain manual assignment. Explain eligible placements and missing capabilities. Re-evaluate unstarted work when membership changes. Verify current host admission and require review of changes outside approved scope.
+- **FR-9.2 — Portable work (AC4–AC5).** Capture approved context and edits at safe milestones. Show the last independently verified copy, uncovered progress and transfer constraints. Never start another writer solely because contact was lost. Require explicit operator confirmation for each replacement.
+- **FR-9.3 — Team continuity (AC6–AC7).** Preserve run and task identities through worker, lead and coordinator changes. A successor may direct work only with proven exclusive authority and reconciled outstanding claims. Keep unrelated authorized work moving within its existing limits.
+- **FR-9.4 — Verified outcome (AC8–AC9).** Keep effects, dependencies, checks and decisions traceable across attempts. Surface blockers and recovery gaps on desktop and compact clients. Report evidence against the delivered revision. Keep external release approval independent.
+
 ---
 
 ## 5. Non-Functional Requirements
@@ -171,6 +194,8 @@ After the team graph and recovery, a lead should be able to take an objective fr
 ---
 
 ## 7. Phased Delivery Milestones
+
+The [redesign delivery order](../specs/mesh-team-redesign.md#delivery-order-and-decision-boundaries) is a post-release track. It leaves M0–M4 and #17 intact. Track first-dispatch approval, verified off-machine recovery, lead replacement and coordinator succession as distinct acceptance results.
 
 | Milestone | Scope | Exit Criteria |
 | :--- | :--- | :--- |

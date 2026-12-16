@@ -8,7 +8,7 @@ Zero-trust multi-machine agent orchestration plugin for Paseo (with a reusable m
 
 - `README.md` — Project overview and documentation index.
 - `docs/product/prd.md` — Canonical product requirements, acceptance criteria, non-goals, and milestones.
-- `docs/specs/` — Post-release specifications for the [live agent team graph](docs/specs/live-agent-team-graph.md) (#18) and [interrupted task recovery](docs/specs/interrupted-task-recovery.md) (#19). The [distributed SDLC design](docs/architecture/design.md#43-distributed-software-delivery) links the subsequent specifications for planning, verification, delivery and engineering memory. Keep these in sync with their GitHub issues.
+- `docs/specs/` — The [Agent Mesh redesign](docs/specs/mesh-team-redesign.md) defines the post-release product target and continuity acceptance criteria. Existing specifications cover the [live agent team graph](docs/specs/live-agent-team-graph.md) (#18) and [interrupted task recovery](docs/specs/interrupted-task-recovery.md) (#19). The [distributed SDLC design](docs/architecture/design.md#43-distributed-software-delivery) links the subsequent specifications for planning, verification, delivery and engineering memory. Keep these in sync with their GitHub issues.
 - `docs/architecture/design.md` — System architecture, wire contracts, Paseo/Orca boundaries, security & failure modes.
 - `docs/architecture/agentmesh-capabilities.md` — Upstream capability map, current plugin coverage and exploratory integration priorities.
 - `docs/adr/` — Architecture Decision Records (`0001`–`0004`). [ADR-0004](docs/adr/0004-cross-platform-discovery.md) governs cross-platform discovery and the #2, #4 and #6 boundaries.
