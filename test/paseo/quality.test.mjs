@@ -90,6 +90,10 @@ test("a local operator inspects the verified team revision before a manual verdi
   assert.equal(verified, true);
   assert.equal(before.ready, false);
   const result = () => a.server.rpc("mesh.run-result", { runId, revision: plan.revision });
+  // The project is allowed but this task declared no paths for a Git preview.
+  await assert.rejects(a.server.rpc("mesh.review-changes", {
+    runId, revision: plan.revision, candidateDigest: before.candidateDigest, projectId: "alpha",
+  }), /access/i);
   const pending = await result();
   assert.equal(pending.verified, false);
   assert.equal(pending.owner, "local");

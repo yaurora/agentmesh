@@ -5,11 +5,13 @@ export const inspectionCell = "inspection";
 const runId = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const commit = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+export const previewFiles = 100;
+export const previewBytes = 32768;
 export const changesRpc = defineRpc({
   name: "mesh.review-changes",
   input: z.strictObject({ runId, revision: z.int().positive(), candidateDigest: digest, projectId: z.string().min(1).max(128) }),
   output: z.object({
-    base: commit, head: commit, patch: z.string().max(32768), files: z.int().min(0).max(100),
+    base: commit, head: commit, patch: z.string().max(previewBytes), files: z.int().min(0).max(previewFiles),
     omitted: z.boolean(), truncated: z.boolean(),
   }),
 });

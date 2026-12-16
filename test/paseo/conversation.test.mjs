@@ -14,6 +14,7 @@ test("only the assigned caller receives a bounded worker conversation and access
     timeline: { async refetch() { return { entries: [
       { timestamp: at, item: { type: "user_message", text: "private input" } },
       { timestamp: at, item: { type: "reasoning", text: "private thoughts" } },
+      { timestamp: "invalid", item: { type: "assistant_message", text: "Running tests" } },
       { timestamp: at, item: { type: "assistant_message", text: "Tests green" } },
     ] }; } },
   };
@@ -51,7 +52,7 @@ test("only the assigned caller receives a bounded worker conversation and access
   const result = await inspect(a.server);
   assert.deepEqual(result.conversation, {
     meshTaskId, worker: "qa", peerId: "builder", lead: "local-agent", revision: 1,
-    messages: [{ at, text: "Tests green" }],
+    messages: [{ text: "Running tests" }, { at, text: "Tests green" }],
   });
   assert.doesNotMatch(JSON.stringify(result), /private|reasoning|user_message/);
   await assert.rejects(inspect(b.server));

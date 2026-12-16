@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
 import { executable } from "./executable";
 import { meshSettings } from "../shared/settings";
+import { messageLimit } from "../shared/events";
 import { offer } from "../shared/pairing";
 import { launchRequest, workerReport } from "../shared/routing";
 import { MeshError, type TaskHost, type HostWorkspace, type Worktree, type GitStatus } from "@agentmesh/core";
@@ -136,6 +137,7 @@ export class PaseoRuntimeAdapter implements TaskHost {
       ...options, config: { provider: defaultProvider + "/" + model, toolPolicy },
     });
     const provider = agent.current?.()?.provider;
+    // Optional routing metadata must not cause a second launch after successful creation.
     const launch = launchRequest.safeParse({ provider: defaultProvider, model, gateway: enableGatewayWrap });
     return { agentId: agent.id, workspaceId, ...(provider ? { provider } : {}),
       ...(launch.success && { launchRequest: launch.data }) };
@@ -147,7 +149,9 @@ export class PaseoRuntimeAdapter implements TaskHost {
     if (!snapshot || snapshot.id !== agentId || snapshot.workspaceId !== workspaceId || snapshot.archivedAt)
       throw new MeshError("FORBIDDEN", "Check the worker session and workspace.", 403);
     // Provider reports may include account data. Only return bounded per-session fields.
-    return workerReport.parse({ provider: snapshot.provider, model: snapshot.model ?? undefined, usage: snapshot.lastUsage });
+    const report = workerReport.safeParse({ provider: snapshot.provider, model: snapshot.model ?? undefined, usage: snapshot.lastUsage });
+    if (!report.success) throw new MeshError("UNREADY", "Check the worker model and reported usage.");
+    return report.data;
   }
 
   async respondPermission(agentId: string, permissionId: string, decision: "allow" | "deny", reason?: string) {
@@ -168,7 +172,7 @@ export class PaseoRuntimeAdapter implements TaskHost {
     const { entries } = await api.agents.ref(agentId).timeline.refetch({ direction: "tail", limit });
     return { entries: entries.slice(-limit).map(({ item, timestamp, turnId }) => ({
       type: item.type, timestamp, turnId,
-      ...(item.type === "assistant_message" ? { text: item.text.slice(0, 2000) } : {}),
+      ...(item.type === "assistant_message" ? { text: item.text.slice(0, messageLimit) } : {}),
     })) };
   }
 

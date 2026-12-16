@@ -26,9 +26,15 @@ export function artifactFiles(entries: string[]) {
 }
 
 export function safeText(input: string, limit = 8192) {
-  if (/-----BEGIN .*PRIVATE KEY-----/.test(input)) return "[redacted]";
-  const text = input.split("\n").map(line => secret.test(line) ? "[redacted]" : line).join("\n");
-  return Buffer.from(text).subarray(0, limit).toString().replace(/\ufffd$/, "");
+  return boundedText(input, limit).text;
+}
+
+export function boundedText(input: string, limit: number) {
+  const clean = /-----BEGIN .*PRIVATE KEY-----/.test(input) ? "[redacted]" :
+    input.split("\n").map(line => secret.test(line) ? "[redacted]" : line).join("\n");
+  const bytes = Buffer.from(clean);
+  const text = bytes.subarray(0, limit).toString().replace(/\ufffd$/, "");
+  return { text, redacted: clean !== input, truncated: bytes.length > limit };
 }
 
 async function git(cwd: string, ...args: string[]) {
@@ -63,5 +69,6 @@ export async function gitArtifact(host: HostRuntimeAdapter, row: MeshTaskRecord)
   }
   const patch = paths.length ? await git(cwd, "diff", "--relative", "--no-ext-diff", "--no-textconv",
     "--no-renames", "--no-color", "--unified=0", "HEAD", "--", ...paths) : "";
-  return { headSha, branch: safeText(branch), stats, patch: safeText(patch, 32768), truncated: stats.files > paths.length || Buffer.byteLength(patch) > 32768 };
+  const result = boundedText(patch, 32768);
+  return { headSha, branch: safeText(branch), stats, patch: result.text, truncated: stats.files > paths.length || result.truncated };
 }
