@@ -61,6 +61,8 @@ A global scheduler for unrelated runs, automatic recovery of a stopped writer, u
 
 ## Further Notes
 
+The [cross-session coordination specification](cross-session-coordination.md) extends conflict checks to shared resources across participating runs and standalone sessions. Each run keeps its own plan and approvals. Unrelated runs remain independently scheduled.
+
 This post-release extension follows #19. It adds approved first dispatch to the graph in #18. Existing manual delegation stays available. Until the quality workflow is supported, plans requiring automated evidence gates stay blocked.
 
 ### Acceptance criteria
