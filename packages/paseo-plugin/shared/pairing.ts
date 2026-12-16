@@ -25,6 +25,7 @@ export const pairRpc = defineRpc({
     confirmServerId: id.optional(), confirmationId: id.optional(),
   }),
   output: z.discriminatedUnion("status", [
+    z.object({ status: z.literal("unavailable"), reason: z.enum(["policy", "connection", "discovery", "offer"]) }),
     z.object({ status: z.literal("paired"), serverId: id }),
     z.object({ status: z.literal("server_id_mismatch"), serverId: id, confirmationId: id }),
   ]),

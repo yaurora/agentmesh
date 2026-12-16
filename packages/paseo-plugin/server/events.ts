@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { MeshTaskRecord } from "@agentmesh/core";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { planRpc, actionRpc, events, type Task } from "../shared/events";
+import { workerRpc } from "../shared/discovery";
+import { createRunRpc, dispatchRpc, planRpc, actionRpc, events, type Task } from "../shared/events";
 import type { registerBridge } from "./bridge";
 
 function view(record: MeshTaskRecord): Task {
@@ -55,6 +56,59 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
       for (const publish of subscribers) publish(value);
     }
     if (record) void notify(server, record).catch(() => console.warn("Mesh notification delivery failed."));
+  });
+  async function worker(peerId: string, service: string) {
+    const { client } = runtime;
+    const advertised = () => client?.snapshot({ type: "mcp" }).peers.some(peer =>
+      peer.peerId === peerId && peer.services.some(s => s.name === service));
+    if (!client || !advertised()) throw new Error("Refresh Machines and select an advertised service.");
+    const info = workerRpc.output.parse(await client.callMcp(peerId, service, "mesh_node_info", {}));
+    if (info.peerId !== peerId || client !== runtime.client || !advertised()) throw new Error("Verify machine identity.");
+    return info;
+  }
+  server.handle(workerRpc, ({ peerId, service }) => worker(peerId, service));
+  server.handle(createRunRpc, async ({ title, lead, assignments }, { paseo }) => {
+    runtime.host.capture(paseo);
+    const { tasks } = runtime;
+    const current = await paseo.agents.ref(lead).refresh();
+    if (!tasks || !current || current.agent.id !== lead || current.agent.archivedAt || !current.agent.workspaceId)
+      throw new Error("Select an active lead in a local workspace.");
+    const checked = new Map<string, Awaited<ReturnType<typeof worker>>>();
+    for (const row of assignments) {
+      const key = row.peerId + ":" + row.service;
+      const info = checked.get(key) ?? await worker(row.peerId, row.service);
+      checked.set(key, info);
+      if (!info.allowlistedProjects.some(project => project.projectId === row.projectId) ||
+          (row.provider && !info.placement?.providers.some(p => p.id === row.provider))) {
+        throw new Error("Check the remote project and permitted provider.");
+      }
+    }
+    if (tasks !== runtime.tasks) throw new Error("Refresh the mesh connection.");
+    const run = await tasks.plan(lead, {
+      title,
+      members: assignments.map(({ role, peerId, provider, service }, i) => ({ id: "worker-" + i, role, peerId, provider, service })),
+      tasks: assignments.map(({ title, projectId, requires, parentId }, i) => ({
+        id: "task-" + i, title, projectId, requires, parentId, memberId: "worker-" + i,
+      })),
+    }, current.agent.workspaceId);
+    return { id: run.id };
+  });
+  server.handle(dispatchRpc, async ({ runId, taskId, revision, prompt }, { paseo }) => {
+    runtime.host.capture(paseo);
+    const { tasks } = runtime;
+    const run = tasks?.teams().find(r => r.id === runId && r.revision === revision);
+    const task = run?.tasks.find(t => t.id === taskId);
+    const member = run?.members.find(m => m.id === task?.memberId);
+    if (!tasks || !run || run.schedule || !member || !task || task.state !== "ready" || task.attempts.length)
+      throw new Error("Review the current assignment and prerequisites.");
+    const current = await paseo.agents.ref(run.lead).refresh();
+    const serviceName = member.service ?? "paseo";
+    if (!current || current.agent.id !== run.lead || current.agent.archivedAt || current.agent.workspaceId !== run.workspaceId ||
+        tasks !== runtime.tasks || !runtime.client?.snapshot({ type: "mcp" }).peers.some(p =>
+          p.peerId === member.peerId && p.services.some(s => s.name === serviceName))) throw new Error("Check the lead and remote machine.");
+    await tasks.spawn(run.lead, { peerId: member.peerId, serviceName, projectId: task.projectId,
+      assignment: { runId, taskId, revision }, title: task.title, prompt, createWorktree: { action: "branch-off" } }, run.workspaceId);
+    return { started: true as const };
   });
   server.handle(planRpc, async ({ runId, revision, action }, { paseo }) => {
     runtime.host.capture(paseo);

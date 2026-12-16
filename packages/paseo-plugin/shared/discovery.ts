@@ -40,3 +40,14 @@ export const peersRpc = defineRpc({
     unavailable.extend({ peers: z.tuple([]) }),
   ]),
 });
+
+export type Peer = z.output<typeof peer>;
+export const workerRpc = defineRpc({
+  name: "mesh.worker",
+  input: z.strictObject({ peerId: z.string().min(1), service: z.string().min(1) }),
+  output: z.object({
+    peerId: z.string(), runtime: z.string(), supportsNativePairing: z.boolean(),
+    allowlistedProjects: z.array(z.object({ projectId: z.string(), name: z.string() })),
+    placement: z.object({ providers: z.array(z.object({ id: z.string() })) }).optional(),
+  }),
+});

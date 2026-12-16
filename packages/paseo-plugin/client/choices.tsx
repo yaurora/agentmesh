@@ -1,0 +1,73 @@
+import { useState } from "react";
+import { SettingsAction, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
+import type { MeshSettings } from "../shared/settings";
+
+export type Option = { label: string; value: string };
+export const options = (ids: string[]): Option[] => [...new Set(ids)].map(value => ({ value, label: value }));
+
+export function withSaved(items: Option[], values: string[]) {
+  const known = new Set(items.map(item => item.value));
+  return [...items, ...options(values.filter(value => value && !known.has(value)))
+    .map(item => ({ ...item, label: item.label + " (saved)" }))];
+}
+
+export function MultiChoice({ label, items, selected, onChange, custom, hint }: {
+  label: string; items: Option[]; selected: string[]; onChange: (values: string[]) => void;
+  custom?: RegExp; hint: string;
+}) {
+  const [open, expand] = useState(false);
+  const [search, filter] = useState("");
+  const choices = withSaved(items, selected);
+  const term = search.trim();
+  const visible = choices.filter(item => [item.label, item.value].some(s => s.toLowerCase().includes(term.toLowerCase())));
+  const summary = choices.filter(item => selected.includes(item.value)).map(item => item.label);
+  return <>
+    <SettingsAction label={label} actionLabel={open ? "Done" : "Choose"} hint={summary.length ? summary.join(", ") : hint}
+      onPress={() => { filter(""); expand(!open); }} />
+    {open && <>
+      <SettingsInput label={"Search " + label.toLowerCase()} initialValue={search} onChangeText={filter}
+        placeholder={custom ? "Search or add an exact name" : "Filter by name or ID"} />
+      {visible.map(item => <SettingsSwitch key={item.value} label={item.label}
+        hint={item.label === item.value ? undefined : item.value} value={selected.includes(item.value)}
+        onValueChange={enabled => onChange(enabled ? [...selected, item.value] : selected.filter(id => id !== item.value))} />)}
+      {custom && term && !choices.some(item => item.value === term)
+        ? <SettingsAction label={term} actionLabel="Add" disabled={!custom.test(term)}
+          error={custom.test(term) ? null : "Enter one valid name at a time."} onPress={() => onChange([...selected, term])} />
+        : !visible.length && <SettingsRow label="No matches" />}
+    </>}
+  </>;
+}
+
+type Grant = MeshSettings["recovery"][number];
+export function RecoveryRules({ rules, peers, projects, change }: {
+  rules: Grant[]; peers: Option[]; projects: Option[]; change: (rules: Grant[]) => void;
+}) {
+  const [generation, reset] = useState(0);
+  return <>
+    <SettingsRow label="Recovery permissions" hint="Add matching rules on both machines. Portable recovery allows source files to leave this machine." />
+    {rules.map((rule, index) => {
+      const update = (patch: Partial<Grant>) => change(rules.map((row, i) => index === i ? { ...row, ...patch } : row));
+      return <SettingsCardRule key={generation + ":" + index} rule={rule} peers={peers} projects={projects} update={update}
+        remove={() => { reset(generation + 1); change(rules.filter((_, i) => i !== index)); }} />;
+    })}
+    <SettingsAction label="Allow recovery" actionLabel="Add rule" disabled={rules.length >= 64}
+      onPress={() => change([...rules, { peerId: "", projectId: "", repositoryId: "", mode: "local" }])} />
+  </>;
+}
+
+function SettingsCardRule({ rule, peers, projects, update, remove }: {
+  rule: Grant; peers: Option[]; projects: Option[]; update: (patch: Partial<Grant>) => void; remove: () => void;
+}) {
+  return <>
+    <SettingsSelect label="Machine" value={rule.peerId} options={[{ value: "", label: "Choose machine" }, ...withSaved(peers, [rule.peerId])]}
+      onValueChange={peerId => update({ peerId })} />
+    <SettingsSelect label="Project" value={rule.projectId} options={[{ value: "", label: "Choose project" }, ...withSaved(projects, [rule.projectId])]}
+      onValueChange={projectId => update({ projectId })} />
+    <SettingsInput label="Repository ID" initialValue={rule.repositoryId} hint="Use the same identifier on both machines."
+      error={/^[\w.-]+$/.test(rule.repositoryId) ? null : "Enter a repository ID using letters, digits, periods, underscores or hyphens."}
+      onChangeText={repositoryId => update({ repositoryId: repositoryId.trim() })} />
+    <SettingsSelect label="Transfer" value={rule.mode} options={[{ value: "local", label: "Local only" },
+      { value: "portable", label: "Allow source transfer" }]} onValueChange={mode => update({ mode })} />
+    <SettingsAction label="Recovery rule" actionLabel="Remove" onPress={remove} />
+  </>;
+}

@@ -1,3 +1,4 @@
+import { MeshError } from "@agentmesh/core";
 import { randomUUID } from "node:crypto";
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "@getpaseo/client";
@@ -53,7 +54,7 @@ export function registerPairing(server: PluginServerContext, runtime: ReturnType
     runtime.host.capture(paseo);
     const { client } = runtime;
     const target = client?.snapshot({ type: "mcp" }).peers.find(peer => peer.peerId === peerId);
-    if (!client || !target?.services.some(item => item.name === service)) throw new Error("Check peer discovery.");
+    if (!client || !target?.services.some(item => item.name === service)) return { status: "unavailable" as const, reason: "discovery" as const };
     const sourceKey = "agentmesh:" + peerId;
     const previous = (await registrations(paseo)).find(host => host.source.key === sourceKey);
     const confirm = confirmationId !== undefined || confirmServerId !== undefined;
@@ -69,8 +70,15 @@ export function registerPairing(server: PluginServerContext, runtime: ReturnType
       ({ connection, serverId } = saved);
     } else {
       pending.delete(peerId);
-      const result = offer.safeParse(await client.callMcp(peerId, service, "mesh_request_host_pairing", {}));
-      if (!result.success) throw new Error("Invalid native pairing offer.");
+      let response;
+      try {
+        response = await client.callMcp(peerId, service, "mesh_request_host_pairing", {});
+      } catch (cause) {
+        const denied = cause instanceof MeshError && (cause.status === 403 || cause.status === 401);
+        return { status: "unavailable" as const, reason: denied ? "policy" as const : "connection" as const };
+      }
+      const result = offer.safeParse(response);
+      if (!result.success) return { status: "unavailable" as const, reason: "offer" as const };
       ({ connection, serverId } = result.data);
     }
     const mismatch = () => {

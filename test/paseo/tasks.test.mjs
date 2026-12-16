@@ -35,6 +35,7 @@ async function pair(t, notify) {
   };
   async function host(id) {
     const node = await startNode(t, "tcp", id);
+    if (id === "a") node.catalog.mcp.push({ peer_id: "b", srv_name: "paseo" });
     const server = await serverHost(t, node.dataDir, {
       notify,
       async execCommand(command, args) {
@@ -247,4 +248,18 @@ test("the operator reviews the exact scheduled run before releasing work", async
   await t.waitFor(() => assert.equal(snapshots.at(-1).runs[0]?.approval, "approved"));
   assert.equal((await a.server.rpc("mesh.plan-action", request)).ok, false);
   assert.equal(created.length, count);
+});
+
+test("operator dispatch starts one eligible assignment and refuses a repeated start", async t => {
+  const { a, execute, agent, created } = await pair(t);
+  agent.refresh = async () => ({ agent: { id: "local-agent", workspaceId: null } });
+  const plan = await execute("mesh_plan_run", {
+    title: "Review", members: [{ id: "qa", role: "QA", peerId: "b" }],
+    tasks: [{ id: "verify", memberId: "qa", title: "Verify", projectId: "repo" }],
+  });
+  const input = { runId: plan.structuredContent.id, revision: 1, taskId: "verify", prompt: "Run checks" };
+  const count = created.length;
+  assert.deepEqual(await a.server.rpc("mesh.start-assignment", input), { started: true });
+  await assert.rejects(a.server.rpc("mesh.start-assignment", input));
+  assert.equal(created.length, count + 2);
 });
