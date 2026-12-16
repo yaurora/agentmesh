@@ -71,6 +71,9 @@ test("one connect asks the other owner, who accepts with Git-matched projects pr
   const both = await Promise.all([a.act("check"), a.act("check")]);
   assert.deepEqual(both.map(r => r.state), ["trusted", "trusted"]);
   assert.deepEqual((await a.link()).projects, ["app"]);
+  const shared = await b.act("access", requestId, { projects: ["clone", "docs"] });
+  assert.deepEqual([shared.state, shared.projects], ["trusted", ["clone", "docs"]]);
+  assert.equal((await b.link()).state, "trusted");
   await a.host.update(a.settings);
   await t.waitFor(async () => assert.ok((await a.host.rpc("mesh.status")).ready));
   assert.equal((await a.link()).state, "offline");

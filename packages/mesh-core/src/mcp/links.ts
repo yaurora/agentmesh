@@ -123,7 +123,7 @@ export class PeerLinks {
         await rename(temp, this.path);
       } finally { await rm(temp, { force: true }); }
       this.rows.set(id, after);
-      this.checks.delete(id);
+      if (after.phase !== before.phase || after.requestId !== before.requestId) this.checks.delete(id);
       for (const listener of this.listeners) try { listener({ row: after, event, remote }); } catch { /* Listeners cannot block consent. */ }
       return after;
     });
