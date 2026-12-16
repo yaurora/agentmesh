@@ -24,14 +24,13 @@ export function ConnectGuide({ theme }: PluginSurfaceProps) {
   </View>;
 }
 
-type MachineProps = PluginSurfaceProps & {
+export type MachineProps = PluginSurfaceProps & {
   peer: Peer; peers: Peer[]; caller: string;
   delegate: (target: { peerId: string; service: string; projectId: string; provider: string }) => void;
 };
 
-export function MachineCard(props: MachineProps) {
-  const { host, theme: { colors }, peer } = props;
-  const [details, expand] = useState(false);
+export function MachineCard(props: MachineProps & { details: boolean; expand: (open: boolean) => void }) {
+  const { host, theme: { colors, fontSize }, peer, details, expand } = props;
   const [choice, choose] = useState("");
   const services = peer.services.filter(item => item.type === "mcp").map(item => item.name);
   const service = services.includes(choice) ? choice : services.length === 1 ? services[0] : undefined;
@@ -41,11 +40,12 @@ export function MachineCard(props: MachineProps) {
     queryFn: () => inspect({ peerId: peer.peerId, service: service! }), retry: false, gcTime: 0, refetchInterval: 10_000,
   });
   const worker = info.isSuccess && info.isFetchedAfterMount && !("denied" in info.data) ? info.data : undefined;
-  const title = { color: colors.foreground, fontSize: 16, fontWeight: "600" as const };
-  const detail = { color: colors.foregroundMuted, fontSize: 13 };
-  const action = { color: colors.foreground, fontSize: 14, fontWeight: "600" as const };
-  return <View style={{ gap: 10, backgroundColor: colors.surface1, padding: 16,
-    borderColor: colors.border, borderWidth: 1, borderRadius: 12 }}>
+  const title = { color: colors.foreground, fontSize: fontSize?.lg ?? 16, fontWeight: "600" as const };
+  const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 13 };
+  const action = { color: colors.foreground, fontSize: fontSize?.base ?? 14, fontWeight: "600" as const };
+  return <View style={{ gap: 12, backgroundColor: colors.surface1, padding: 18,
+    borderColor: colors.border, borderWidth: 1, borderRadius: 18 }}>
+    <Text style={{ ...detail, fontWeight: "600" }}>Machine inspector</Text>
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
       <Text selectable style={{ ...title, flexGrow: 1, flexShrink: 1, flexBasis: 130 }}>{machineName(peer)}</Text>
       <View style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 12, backgroundColor: colors.surface2 }}>
@@ -56,16 +56,29 @@ export function MachineCard(props: MachineProps) {
     </View>
     <Text selectable style={detail}>{[peer.labels.os, peer.labels.arch, peer.labels.gpu,
       ...new Set(peer.services.map(item => item.type.toUpperCase()))].filter(Boolean).join(" · ")}</Text>
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16 }}>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded: details }} onPress={() => expand(!details)}
-        style={{ padding: 12, minHeight: 44, justifyContent: "center", backgroundColor: colors.surface2, borderRadius: 10 }}>
-        <Text style={action}>{details ? "Hide details" : "Services and access"}</Text>
-      </Pressable>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+      {peer.services.map(({ type, name }) => <View key={type + ":" + name} style={{ maxWidth: "100%", paddingHorizontal: 10,
+        paddingVertical: 6, borderRadius: 8, backgroundColor: colors.surface2 }}>
+        <Text selectable style={{ ...detail, color: colors.foreground }}>{type}://{name}</Text>
+      </View>)}
     </View>
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded: details }} onPress={() => expand(!details)}
+      style={{ padding: 12, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 10,
+        backgroundColor: details ? colors.surface2 : colors.accent }}>
+      <Text style={{ ...action, color: details ? colors.foreground : colors.accentForeground ?? colors.surface0 }}>
+        {details ? "Hide details" : "Services and access"}
+      </Text>
+    </Pressable>
     {details && <>
+      {info.isSuccess && "denied" in info.data && <View style={{ borderLeftWidth: 3, borderColor: colors.statusWarning,
+        paddingLeft: 10, gap: 5 }}>
+        <Text style={{ ...action, color: colors.statusWarning }}>Access denied</Text>
+        <Text style={detail}>Ask the host owner to check inspection policy for this caller. Project access and capacity are unverified.</Text>
+      </View>}
       <Text selectable style={detail}>Peer ID · {peer.peerId}</Text>
-      {Object.entries(peer.labels).map(([key, value]) => <Text key={key} selectable style={detail}>{key}={value}</Text>)}
-      {peer.services.map(({ type, name }) => <Text key={type + name} selectable style={detail}>{type}://{name}</Text>)}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+        {Object.entries(peer.labels).map(([key, value]) => <Text key={key} selectable style={detail}>{key}={value}</Text>)}
+      </View>
       {peer.services.some(item => item.type === "egress") &&
         <Text style={detail}>Egress destinations · discovery only. Access depends on mesh policy.</Text>}
       {services.length > 1 && <SettingsSelect label="Paseo service" value={service ?? ""} onValueChange={choose}
@@ -73,8 +86,6 @@ export function MachineCard(props: MachineProps) {
       {service && <>
         {info.isPending && <Text style={detail}>Checking shared projects…</Text>}
         {info.isError && <Text style={detail}>Inspection unavailable. Check the service and try again.</Text>}
-        {info.isSuccess && "denied" in info.data &&
-          <Text style={detail}>Access denied · Ask the host owner to check inspection policy for this caller. Project access and capacity are unverified.</Text>}
         {worker && <CapabilityRequest key={"capability:" + service} {...props} service={service} worker={worker}
           refreshing={info.isFetching} refresh={() => void info.refetch()} />}
         <Pressable accessibilityRole="button" disabled={info.isFetching} onPress={() => void info.refetch()} style={{ minHeight: 44, justifyContent: "center" }}>

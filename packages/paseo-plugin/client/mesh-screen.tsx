@@ -7,7 +7,8 @@ import { TaskCard, useTasks } from "./tasks";
 import { CoordinationCard, needsReview } from "./coordination";
 import { RunResult } from "./result";
 import { Teams } from "./teams";
-import { ConnectGuide, MachineCard, machineName } from "./machines";
+import { ConnectGuide, machineName } from "./machines";
+import { MachineMap } from "./machine-map";
 import { MeshSettingsScreen } from "./settings";
 import { RunEditor, type Target } from "./run-editor";
 import { peersRpc, statusRpc } from "../shared/discovery";
@@ -83,6 +84,16 @@ function Dashboard(props: PluginScreenProps) {
   const remaining = ready ? live.tasks.filter(t => !t.pendingPermission) : [];
   const issues = live.runs.flatMap(run => run.tasks.filter(t => t.pendingEffect || t.workBlocked || t.stale || t.waiting.length ||
     ["failed", "input_required", "interrupted"].includes(t.state)).map(task => ({ task, run })));
+  const connection = ready && <>
+    {details && <Text selectable style={detail}>Local peer · {data.localPeerId}</Text>}
+    {details && status?.ready && status.localPeerId === data.localPeerId && <>
+      {status.orgLocked && <Text style={detail}>Organization policy enforced</Text>}
+      {status.providerCount !== undefined && <Text style={detail}>Visible providers · {status.providerCount}</Text>}
+      {status.meshModelCount !== undefined && <Text style={detail}>Mesh models · {status.meshModelCount}</Text>}
+    </>}
+    {status?.ready && status.localPeerId === data.localPeerId && status.zoneError && <Text style={detail}>Gateway · {status.zoneError.message}</Text>}
+  </>;
+  const connectionButton = button(details ? "Hide connection details" : "Connection details", () => expand(!details));
   return <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
     <View style={{ ...row, gap: 4, paddingHorizontal: padding, paddingVertical: 8, borderBottomWidth: 1, borderColor: colors.border }}>
       {tabs.map(name => button(name, () => {
@@ -103,7 +114,27 @@ function Dashboard(props: PluginScreenProps) {
           switchTo("Teams");
         }, true)}
       </View>}
-      {tab !== "Teams" && <View style={{ ...card, gap: 10 }}>
+      {tab === "Machines" && ready && <>
+        <View style={{ ...row, justifyContent: "space-between" }}>
+          <View style={{ gap: 5 }}>
+            <Text accessibilityRole="header" style={section}>Machine mesh</Text>
+            <View style={row}>
+              <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.statusSuccess }} />
+              <Text style={detail}>Connected · {peers.length} {peers.length === 1 ? "peer" : "peers"}</Text>
+              {status?.ready && status.localPeerId === data.localPeerId && status.zone && <Text style={detail}>Trust zone · {status.zone}</Text>}
+            </View>
+          </View>
+          <View style={row}>
+            {button(isFetching ? "Refreshing…" : "Refresh", () => void refetch())}
+            {button(guide ? "Close guide" : "Connect a machine", () => showGuide(!guide), true)}
+          </View>
+        </View>
+        {guide && <ConnectGuide {...props} />}
+        <MachineMap {...props} key={data.localPeerId} peers={peers} caller={data.localPeerId}
+          local={() => expand(true)} connection={<>{connectionButton}{connection}</>}
+          delegate={target => { plan(target); switchTo("Teams"); }} />
+      </>}
+      {(tab === "Overview" || (tab === "Machines" && !ready)) && <View style={{ ...card, gap: 10 }}>
         <View style={row}>
           <View style={{ width: 9, height: 9, borderRadius: 5,
             backgroundColor: ready ? colors.statusSuccess : failed ? colors.statusDanger : colors.foregroundMuted }} />
@@ -114,13 +145,7 @@ function Dashboard(props: PluginScreenProps) {
         </View>
         {ready ? <>
           <Text style={detail}>{peers.length ? peers.length + (peers.length === 1 ? " machine advertising services" : " machines advertising services") : "No peers are advertising services."}</Text>
-          {details && <Text style={detail} selectable>Local peer · {data.localPeerId}</Text>}
-          {details && status?.ready && status.zone && <>
-            {status.orgLocked && <Text style={detail}>Organization policy enforced</Text>}
-            {status.providerCount !== undefined && <Text style={detail}>Visible providers · {status.providerCount}</Text>}
-            {status.meshModelCount !== undefined && <Text style={detail}>Mesh models · {status.meshModelCount}</Text>}
-          </>}
-          {status?.ready && status.zoneError && <Text style={detail}>Gateway · {status.zoneError.message}</Text>}
+          {connection}
         </> : <>
           <Text style={detail}>{isError ? "Check the Paseo host connection." : error?.message ?? "Reading the latest mesh status…"}</Text>
           {!isError && error && failed && <Text selectable style={detail}>
@@ -128,13 +153,13 @@ function Dashboard(props: PluginScreenProps) {
           </Text>}
         </>}
         <View style={row}>
-          {ready && button(details ? "Hide connection details" : "Connection details", () => expand(!details))}
+          {ready && connectionButton}
           {(tab === "Machines" || !peers.length) && button(guide ? "Close guide" : "Connect a machine", () => showGuide(!guide))}
           {button(isFetching ? "Refreshing…" : "Refresh", () => void refetch())}
           {tab === "Overview" && !!peers.length && button("View machines", () => switchTo("Machines"))}
         </View>
       </View>}
-      {guide && tab !== "Teams" && <ConnectGuide {...props} />}
+      {guide && (tab === "Overview" || (tab === "Machines" && !ready)) && <ConnectGuide {...props} />}
       {tab === "Machines" && work.length > 0 && <View style={card}>
         <Text style={title}>Reserved work by machine</Text>
         {[...new Set(work.map(w => w.worker))].map(worker => <Text key={worker} style={detail}>
@@ -150,12 +175,6 @@ function Dashboard(props: PluginScreenProps) {
           return <CoordinationCard key={w.version} {...props} work={w} rows={work}
             {...(local && assignment ? { openTask: () => openTeam(assignment.runId, assignment.taskId) } : {})} />;
         })}
-      </>}
-      {tab === "Machines" && <>
-        <Text accessibilityRole="header" style={section}>Machines</Text>
-        {ready && peers.map(peer =>
-          <MachineCard {...props} key={data.localPeerId + ":" + peer.peerId} peer={peer} peers={peers} caller={data.localPeerId}
-            delegate={target => { plan(target); switchTo("Teams"); }} />)}
       </>}
       {tab === "Overview" && <>
         <Text accessibilityRole="header" style={section}>Needs attention</Text>
