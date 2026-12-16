@@ -103,17 +103,20 @@ export function Tasks(props: PluginSurfaceProps & { workspaceId?: string; agentI
     (!props.workspaceId || !t.workspaceId || t.workspaceId === props.workspaceId));
   const visibleRuns = runs.filter(r => !props.workspaceId || r.workspaceId === props.workspaceId);
   const showTeams = (!props.agentId || props.workspaceId) && visibleRuns.length > 0;
+  const assigned = new Set(visibleRuns.flatMap(run => run.tasks.map(task => task.meshTaskId)));
+  const standalone = showTeams ? filtered.filter(t => !assigned.has(t.meshTaskId)) : filtered;
   return <View style={{ gap: 10 }}>
     {showTeams && <Teams key={props.host.id} {...props} stale={status !== "live"} runs={visibleRuns}
       renderTask={id => {
         const task = filtered.find(t => t.meshTaskId === id);
         return task && <TaskCard key={id} {...props} task={task} />;
       }} />}
-    <Text accessibilityRole="header" style={{ fontSize: fontSize?.xl ?? 20, color: colors.foreground, fontWeight: "600" }}>Tasks</Text>
-    {!filtered.length && <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 }}>
+    {(!showTeams || standalone.length > 0) && <Text accessibilityRole="header"
+      style={{ fontSize: fontSize?.xl ?? 20, color: colors.foreground, fontWeight: "600" }}>{showTeams ? "Other tasks" : "Tasks"}</Text>}
+    {!showTeams && !filtered.length && <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 }}>
       {status === "live" ? "No tasks yet." : status === "connecting" ? "Connecting…" : "Task updates unavailable."}
     </Text>}
-    {filtered.map(task => <TaskCard key={task.meshTaskId} {...props} task={task} />)}
+    {standalone.map(task => <TaskCard key={task.meshTaskId} {...props} task={task} />)}
   </View>;
 }
 

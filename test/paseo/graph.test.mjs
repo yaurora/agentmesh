@@ -79,7 +79,7 @@ test("machine and prerequisite links preserve selected node and update after the
   assert.match(graph.text(), /Review · Idle/);
   await graph.select("Dependencies");
   assert.equal(graph.button("Inspect Verify · qa").props.accessibilityState.selected, true);
-  assert.match(graph.text(), /Needs · Define API/);
+  assert.match(graph.text(), /Waiting for Define API/);
   assert.doesNotMatch(graph.text(), /Delegated by Define API/);
   await graph.push([{ ...run, revision: 2, tasks: [{ ...api, state: "completed" }, { ...qa, state: "ready", waiting: [] }] }]);
   assert.match(graph.text(), /Satisfied prerequisite · Define API/);
@@ -99,11 +99,23 @@ test("a recovered task follows the replacement in Team while its history retains
   ] };
   await graph.push([{ ...run, revision: 2, tasks: [moved, qa] }]);
   assert.doesNotMatch(graph.text(), /Developer · build/);
-  assert.match(graph.text(), /Developer · backup Define API · completed/);
+  assert.match(graph.text(), /Developer · backup/);
+  assert.match(graph.text(), /Done/);
   assert.match(graph.text(), /Attempt 1 · build · agent6 · failed/);
   assert.match(graph.text(), /Attempt 2 · backup · agent7 · completed/);
   await graph.render(false);
   assert.match(graph.text(), /Developer · backup/);
   await graph.select("Machines");
   assert.match(graph.text(), /Hosted on backup/);
+});
+
+test("Attention preserves the delegation path and excludes unrelated ready work", async t => {
+  const graph = await panel(t);
+  await graph.push([{ ...run, tasks: [...run.tasks, { ...api, id: "standalone", title: "Ready job", state: "ready" }] }]);
+  await graph.select("Show attention");
+  assert.ok(graph.button("Inspect Define API · api"));
+  assert.ok(graph.button("Inspect Verify · qa"));
+  assert.ok(!graph.button("Inspect Ready job · standalone"));
+  await graph.select("Show all");
+  assert.ok(graph.button("Inspect Ready job · standalone"));
 });

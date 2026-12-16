@@ -163,6 +163,7 @@ test("wide and compact team panels disclose evidence details and bind the action
       assert.ok(action, label);
       await action.props.onPress();
     });
+    await choose("Run tools");
     await choose("Evidence");
     await choose("Login works · untested");
     await choose("Mark inspection passed");

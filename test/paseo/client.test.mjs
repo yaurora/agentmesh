@@ -19,6 +19,10 @@ function clientHost(t, invoke) {
     },
     "@getpaseo/plugin/client": {
       useSubscription: () => ({ status: "live" }),
+      usePaseo: () => ({ agents: { list: async () => ({
+        entries: [{ agent: { id: "lead", title: "Captain", provider: "codex", workspaceId: "ws", status: "idle" } }],
+        pageInfo: { hasMore: false },
+      }) } }),
       useRpc: contract => async input => contract.output.parse(await invoke(contract.name, input)),
     },
   });
@@ -185,4 +189,47 @@ test("Mesh identity mismatch requires tapping the confirmation modal before repl
   await press(view, "Replace verified identity");
   assert.equal(requests[1].confirmServerId, "srv_changed");
   assert.equal(requests[1].confirmationId, "change1");
+});
+
+test("editing the roster and deleting an earlier role preserves the review dependency", async t => {
+  let saved;
+  const host = clientHost(t, async (name, input) => {
+    if (name === "mesh.status") return { ready: true, localPeerId: "local" };
+    if (name === "mesh.peers") return { ready: true, localPeerId: "local",
+      peers: [{ peerId: "builder", labels: {}, services: [{ type: "mcp", name: "paseo" }] }] };
+    if (name === "mesh.worker") return { peerId: "builder", runtime: "paseo", supportsNativePairing: false,
+      allowlistedProjects: [{ projectId: "repo", name: "Sample" }] };
+    assert.equal(name, "mesh.create-run");
+    saved = input;
+    return { id: crypto.randomUUID() };
+  });
+  const view = await host.render(host.screens.get("mesh").Component, props(false));
+  const edit = (label, text, index = 0) => act(async () => {
+    view.root.findAllByType("TextInput").filter(item => item.props.accessibilityLabel === label)[index].props.onChangeText(text);
+  });
+  await expectText(t, view, /Connected/);
+  await press(view, "Teams");
+  await press(view, "Create team run");
+  await edit("Team goal", "Ship the API");
+  await press(view, "Lead agent · Choose an agent in a local workspace");
+  await press(view, "Captain · codex");
+  await press(view, "Machine · Choose machine");
+  await press(view, "builder");
+  await expectText(t, view, /Choose project/);
+  await press(view, "Shared project · Choose project");
+  await press(view, "Sample");
+  await edit("Role", "Optional");
+  await press(view, "Add role");
+  await edit("Role", "Backend", 1);
+  await edit("Task", "Build API", 1);
+  await press(view, "Add reviewer");
+  await edit("Role", "Developer", 1);
+  await press(view, "Remove Optional");
+  await press(view, "Overview");
+  await press(view, "Teams");
+  assert.match(visible(view), /Developer · Build API/);
+  await press(view, "Create run");
+  assert.equal(saved.lead, "lead");
+  assert.deepEqual(saved.assignments.map(a => [a.role, a.projectId, a.requires]),
+    [["Developer", "repo", []], ["Reviewer", "repo", ["task-0"]]]);
 });

@@ -16,6 +16,12 @@ export function entry(file, modules, platform = process.platform) {
     jsx: "automatic", write: false, logLevel: "silent",
   });
   const module = { exports: {} };
+  const ui = modules["@getpaseo/plugin/client/ui"];
+  if (ui) modules = {
+    ...modules,
+    "@getpaseo/plugin/client/ui": { Icon: "Icon", ProviderIcon: "ProviderIcon", TextInput: "TextInput", ...ui },
+    "@getpaseo/plugin/client": { useAgent: () => null, ...modules["@getpaseo/plugin/client"] },
+  };
   const load = name => Object.hasOwn(modules, name) ? modules[name] : require(name);
   new Function("module", "require", result.outputFiles[0].text)(module, load);
   return module.exports.default;
