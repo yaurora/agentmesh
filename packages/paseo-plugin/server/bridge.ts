@@ -1,4 +1,8 @@
-import { PeerLinks, type LinkChange, A2AClient, AgentMeshClient, startInspectionBridge, MeshTaskStore, TaskCoordinator, type MeshTaskRecord } from "@agentmesh/core";
+import {
+  PeerLinks, MeshMachines, TeamStateReplica, ArtifactStore,
+  type IntroNotification, type LinkChange, A2AClient, AgentMeshClient,
+  startInspectionBridge, MeshTaskStore, TaskCoordinator, type MeshTaskRecord,
+} from "@agentmesh/core";
 import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/server";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -17,9 +21,13 @@ export function registerBridge(server: PluginServerContext) {
   let a2a: A2AClient | undefined;
   let tasks: TaskCoordinator | undefined;
   let links: PeerLinks | undefined;
+  let machines: MeshMachines | undefined;
+  let teamState: TeamStateReplica | undefined;
+  let artifacts: ArtifactStore | undefined;
   let store: MeshTaskStore | undefined;
   const listeners = new Set<(record?: MeshTaskRecord) => void>();
   const linkListeners = new Set<(change: LinkChange) => void>();
+  const introListeners = new Set<(note: IntroNotification) => void>();
   let client: AgentMeshClient | null | undefined;
   let bridge: Awaited<ReturnType<typeof startInspectionBridge>> | undefined;
   let bridgeFailed = false;
@@ -34,7 +42,9 @@ export function registerBridge(server: PluginServerContext) {
     tasks?.stop();
     tasks = undefined;
     const stopped = links?.stop();
+    const stoppedMachines = machines?.stop();
     links = host.links = undefined;
+    machines = undefined;
     for (const listener of listeners) listener();
     client?.stop();
     const closing = bridge?.close();
@@ -45,6 +55,7 @@ export function registerBridge(server: PluginServerContext) {
     pending = pending.then(async () => {
       await closing;
       await stopped;
+      await stoppedMachines;
       if (current !== generation) return;
       if (state?.status !== "ready") {
         if (state) client = null;
@@ -80,11 +91,29 @@ export function registerBridge(server: PluginServerContext) {
       const settingsProjects = state.values.allowedProjectIds;
       // Remote callers see only their own shares. Local lead functions use every project in mesh use.
       const scope = () => [...new Set([...settingsProjects, ...nextLinks.sharedProjects()])];
-      const coordinator = new TaskCoordinator({ client, host, store, get allowedProjectIds() { return scope(); }, access: nextLinks,
+      const nextMachines = await MeshMachines.open(client, state.values.mcpServiceName, dataDir, {
+        legacyLinks: nextLinks,
+        getLocalProjects: scope,
+      });
+      if (current !== generation) return;
+      nextMachines.onNotificationIntro(note => { for (const listener of introListeners) listener(note); });
+      nextMachines.subscribe(() => { for (const listener of listeners) listener(); });
+      if (!artifacts) artifacts = await ArtifactStore.open(dataDir);
+      const localPeer = client.status().ready ? client.status().localPeerId : "local";
+      if (!teamState || (localPeer !== "local" && teamState.localPeerId !== localPeer)) {
+        teamState = await TeamStateReplica.open({
+          localPeerId: localPeer || "local",
+          dataDir,
+          access: nextMachines,
+          scopes: ["scope:teams", ...scope().map(id => `project:${id}`)],
+        });
+      }
+      const coordinator = new TaskCoordinator({ client, host, store, get allowedProjectIds() { return scope(); }, access: nextMachines,
         coordination: state.values.coordination, recovery: state.values.recovery, serviceName: state.values.mcpServiceName });
       links = host.links = nextLinks;
+      machines = nextMachines;
       const next = await startInspectionBridge({
-        links, access: nextLinks,
+        links, machines, teamState, artifacts, access: nextMachines,
         client, host, tasks: coordinator, dataDir, port: bridgePort, get allowedProjectIds() { return scope(); }, pairing: state.values.pairing,
       });
       if (current !== generation) return next.close();
@@ -119,6 +148,24 @@ export function registerBridge(server: PluginServerContext) {
     get values() { return values; },
     get a2a() { return a2a; },
     get links() { return links; },
+    get machines() { return machines; },
+    get teamState() { return teamState; },
+    get artifacts() { return artifacts; },
+    async ensureTeamState() {
+      await settingsLoaded;
+      await pending;
+      const livePeer = client?.status().ready ? client.status().localPeerId : undefined;
+      if (teamState && (!livePeer || teamState.localPeerId === livePeer)) return teamState;
+      const fallbackAccess = machines ?? { admits: () => false, projectsFor: () => [] };
+      const projectIds = [...new Set([...(values?.allowedProjectIds ?? []), ...(links?.sharedProjects() ?? [])])];
+      teamState = await TeamStateReplica.open({
+        localPeerId: livePeer || "local",
+        dataDir,
+        access: fallbackAccess,
+        scopes: ["scope:teams", ...projectIds.map(id => `project:${id}`)],
+      });
+      return teamState;
+    },
     /** Projects this host uses with the mesh: host settings plus every per-machine share. */
     get meshProjects(): string[] { return [...new Set([...(values?.allowedProjectIds ?? []), ...(links?.sharedProjects() ?? [])])]; },
     get tasks() { return tasks; },
@@ -129,6 +176,10 @@ export function registerBridge(server: PluginServerContext) {
     subscribeLinks(listener: (change: LinkChange) => void) {
       linkListeners.add(listener);
       return () => { linkListeners.delete(listener); };
+    },
+    subscribeIntroNotifications(listener: (note: IntroNotification) => void) {
+      introListeners.add(listener);
+      return () => { introListeners.delete(listener); };
     },
     get client() { return client; },
     get discoveryClient() { return bridgeFailed ? "BRIDGE_UNAVAILABLE" as const : client; },

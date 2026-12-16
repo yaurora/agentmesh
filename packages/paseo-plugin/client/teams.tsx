@@ -15,6 +15,8 @@ import { CombinationReview, OutputReview } from "./output-review";
 import { Quality } from "./quality";
 import { Release } from "./release";
 import { Knowledge } from "./knowledge";
+import { PersistentTeamsBar } from "./team-editor";
+import { AccentCard, MicroLabel, StatusPill } from "./pulse";
 
 type Props = PluginSurfaceProps & {
   runs: Run[]; stale: boolean; initialRun?: string; initialTask?: string;
@@ -35,28 +37,32 @@ export function Teams(props: Props) {
     <Icon name="Plus" color={colors.accentForeground} size={16} />
     <Text style={{ color: colors.accentForeground ?? colors.surface0, fontSize: fontSize?.base ?? 14, fontWeight: "600" }}>Create team run</Text>
   </Pressable>;
-  if (!run) return <View style={{ alignItems: "center", paddingVertical: 32, gap: 16 }}>
-    <View style={{ alignItems: "center" }}>
-      <View style={{ backgroundColor: colors.accent, padding: 12, borderRadius: 15 }}>
-        <Icon name="Workflow" size={25} color={colors.accentForeground} />
+  if (!run) return <View style={{ gap: 16 }}>
+    <PersistentTeamsBar {...props} />
+    <View style={{ alignItems: "center", paddingVertical: 24, gap: 16 }}>
+      <View style={{ alignItems: "center" }}>
+        <View style={{ backgroundColor: colors.accent, padding: 12, borderRadius: 15 }}>
+          <Icon name="Workflow" size={25} color={colors.accentForeground} />
+        </View>
+        <View style={{ height: 14, width: 2, backgroundColor: colors.border }} />
+        <View style={{ width: 128, height: 16, borderColor: colors.border, borderWidth: 2, borderBottomWidth: 0, borderTopLeftRadius: 10, borderTopRightRadius: 10 }}>
+          <View style={{ alignSelf: "center", height: 14, width: 2, backgroundColor: colors.border }} />
+        </View>
+        <View style={{ flexDirection: "row", gap: 24 }}>
+          {["Code", "Search", "ListChecks"].map(name => <View key={name} style={{ padding: 10, borderRadius: 12, backgroundColor: colors.surface2 }}>
+            <Icon name={name} color={colors.foreground} size={20} />
+          </View>)}
+        </View>
       </View>
-      <View style={{ height: 14, width: 2, backgroundColor: colors.border }} />
-      <View style={{ width: 128, height: 16, borderColor: colors.border, borderWidth: 2, borderBottomWidth: 0, borderTopLeftRadius: 10, borderTopRightRadius: 10 }}>
-        <View style={{ alignSelf: "center", height: 14, width: 2, backgroundColor: colors.border }} />
-      </View>
-      <View style={{ flexDirection: "row", gap: 24 }}>
-        {["Code", "Search", "ListChecks"].map(name => <View key={name} style={{ padding: 10, borderRadius: 12, backgroundColor: colors.surface2 }}>
-          <Icon name={name} color={colors.foreground} size={20} />
-        </View>)}
-      </View>
+      <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: fontSize?.xl ?? 23, fontWeight: "600" }}>Build your first team</Text>
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.base ?? 14, lineHeight: 21, maxWidth: 380, textAlign: "center" }}>
+        Choose a lead, assign roles across machines and decide which tasks can run together.
+      </Text>
+      {primary}
     </View>
-    <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: fontSize?.xl ?? 23, fontWeight: "600" }}>Build your first team</Text>
-    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.base ?? 14, lineHeight: 21, maxWidth: 380, textAlign: "center" }}>
-      Choose a lead, assign roles across machines and decide which tasks can run together.
-    </Text>
-    {primary}
   </View>;
   return <View style={{ gap: 16 }}>
+    <PersistentTeamsBar {...props} />
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
       <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 220, gap: 6 }}>
         <Text accessibilityRole="header" style={{ color: colors.foreground, fontWeight: "600", fontSize: fontSize?.xl ?? 22 }}>{run.title}</Text>
@@ -261,6 +267,8 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
   const { run, task, theme, stale, select } = props;
   const { colors, fontSize } = theme;
   const [identity, showIdentity] = useState(false);
+  const [panelTab, setPanelTab] = useState<"All" | "Details" | "Chat" | "Diff" | "Recovery">("All");
+  const show = (tab: "Details" | "Chat" | "Diff" | "Recovery") => panelTab === "All" || panelTab === tab;
   const member = run.members.find(m => m.id === task.memberId);
   const peer = task.currentPeer ?? member?.peerId;
   const muted = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
@@ -268,12 +276,25 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
   const heading = { ...normal, fontWeight: "600" as const };
   const links = run.tasks.filter(t => task.requires.includes(t.id) || t.requires.includes(task.id) ||
     t.parentId === task.id || task.parentId === t.id);
-  return <View style={{ gap: 12, borderWidth: 1, borderColor: colors.border, borderRadius: 14, padding: 15 }}>
+  return <View style={{ gap: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, borderRadius: 14, padding: 15 }}>
     <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
       <TaskStatus theme={theme} task={task} />
       <Pressable accessibilityRole="button" accessibilityLabel="Close details" onPress={() => select("")} style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
         <Icon name="X" color={colors.foregroundMuted} size={17} />
       </Pressable>
+    </View>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, backgroundColor: colors.surface0, padding: 3, borderRadius: 9, borderWidth: 1, borderColor: colors.border }}>
+      {(["All", "Details", "Chat", "Diff", "Recovery"] as const).map(tabName => {
+        const activeTab = panelTab === tabName;
+        return <Pressable key={tabName} accessibilityRole="tab" accessibilityLabel={"Inspector · " + tabName}
+          accessibilityState={{ selected: activeTab }} onPress={() => setPanelTab(tabName)}
+          style={{ flexGrow: 1, minHeight: 34, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 6,
+            alignItems: "center", justifyContent: "center",
+            backgroundColor: activeTab ? colors.surface2 : colors.surface0 }}>
+          <Text style={{ fontSize: fontSize?.sm ?? 12, fontWeight: "600",
+            color: activeTab ? colors.foreground : colors.foregroundMuted }}>{tabName}</Text>
+        </Pressable>;
+      })}
     </View>
     <View style={{ gap: 5 }}>
       <Text style={{ ...heading, fontSize: fontSize?.lg ?? 18 }}>{task.title}</Text>
@@ -287,26 +308,30 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
       {!stale && <Text style={muted}>{task.projectId}</Text>}
       {!stale && props.openInTeams && task.meshTaskId && <Pressable accessibilityRole="button" accessibilityLabel="Open in Teams"
         onPress={() => props.openInTeams?.({ runId: run.id, taskId: task.id, meshTaskId: task.meshTaskId! })} style={{ paddingVertical: 8 }}>
-        <Text style={{ color: colors.accent }}>Open in Teams</Text>
+        <Text style={{ color: colors.accent, fontSize: fontSize?.base ?? 14 }}>Open in Teams</Text>
       </Pressable>}
     </View>
-    {!stale && <View style={{ gap: 5, paddingTop: 10, borderTopWidth: 1, borderColor: colors.border }}>
+    {!stale && show("Details") && <View style={{ gap: 5, paddingTop: 10, borderTopWidth: 1, borderColor: colors.border }}>
+      <MicroLabel theme={theme}>Provider & Execution (ADR-0010)</MicroLabel>
       <Text style={muted}>Requested · {member?.provider ?? "Host default"}</Text>
       <Text style={normal}>Confirmed · {task.confirmedProvider ?? "Unknown"}</Text>
       <Text style={muted}>Capability · {task.protocol?.toUpperCase() ?? "Unconfirmed"}{member?.service ? " · " + member.service : ""}</Text>
       {task.updatedAt && <Text style={muted}>Updated · {new Date(task.updatedAt).toLocaleString()}</Text>}
-      {!!task.workReceipts?.length && <Text selectable style={{ color: colors.foregroundMuted }}>Work receipts · {task.workReceipts.join(", ")}</Text>}
-      {task.similarGoal && <Text style={{ color: colors.statusWarning }}>A task with the same title is active. Check for duplicate work.</Text>}
-      {task.workBlocked && <Text style={{ color: colors.statusWarning }}>Ownership conflict · review with the coordinator before replanning.</Text>}
-      {!run.schedule && task.baseCommit && <Text selectable style={{ color: colors.foregroundMuted }}>
+      {!!task.workReceipts?.length && <Text selectable style={{ ...muted }}>Work receipts · {task.workReceipts.join(", ")}</Text>}
+      {task.similarGoal && <Text style={{ color: colors.statusWarning, fontSize: fontSize?.sm ?? 12 }}>A task with the same title is active. Check for duplicate work.</Text>}
+      {task.workBlocked && <Text style={{ color: colors.statusWarning, fontSize: fontSize?.sm ?? 12 }}>Ownership conflict · review with the coordinator before replanning.</Text>}
+      {!run.schedule && task.baseCommit && <Text selectable style={{ ...muted }}>
         {task.baseCommit} · Writes · {task.writes?.join(", ") || "Entire repository"}
         {!!task.contracts?.length && " · Shared resources · " + task.contracts.join(", ")}
       </Text>}
-      {task.stale && <Text style={{ color: colors.statusWarning }}>Last confirmed state · {task.state}</Text>}
+      {task.stale && <AccentCard theme={theme} tone="warning">
+        <StatusPill theme={theme} label="WAITING FOR STOP CONFIRMATION" tone="warning" mono dot />
+        <Text style={{ color: colors.statusWarning, fontSize: fontSize?.sm ?? 12 }}>Last confirmed state · {task.state}</Text>
+      </AccentCard>}
     </View>}
-    {!stale && <Routing key={"routing:" + (task.meshTaskId ?? task.id)} {...props} />}
-    {!stale && <OutputReview {...props} />}
-    {!stale && task.meshTaskId && task.protocol !== "a2a" && <View style={{ gap: 5 }}>
+    {!stale && show("Details") && <Routing key={"routing:" + (task.meshTaskId ?? task.id)} {...props} />}
+    {!stale && show("Diff") && <OutputReview {...props} />}
+    {!stale && show("Recovery") && task.meshTaskId && task.protocol !== "a2a" && <View style={{ gap: 5 }}>
       <Text style={heading}>{coverage(task)}</Text>
       {task.checkpoint?.capturedAt && Number.isFinite(Date.parse(task.checkpoint.capturedAt)) &&
         <Text style={muted}>Captured {age(task.checkpoint.capturedAt)} · {new Date(task.checkpoint.capturedAt).toLocaleString()}</Text>}
@@ -318,14 +343,14 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
         : "Waiting for a safe checkpoint"}</Text>}
       <Text style={muted}>Resume requires a compatible host, fresh grants and proof the previous worker cannot write.</Text>
     </View>}
-    {!stale && task.progress && <View style={{ gap: 7 }}>
+    {!stale && show("Details") && task.progress && <View style={{ gap: 7 }}>
       <Text style={heading}>Reported · {task.progress.phase}</Text>
       {task.progress.milestones.map(m => <View key={m.id} style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
         <Icon name={m.done ? "CircleCheck" : "Circle"} color={m.done ? colors.statusSuccess : colors.foregroundMuted} size={15} />
         <Text style={{ ...normal, flexShrink: 1 }}>{m.id}</Text>
       </View>)}
     </View>}
-    {links.map(link => {
+    {show("Details") && links.map(link => {
       const relation = task.waiting.includes(link.id) ? "Waiting for" : task.requires.includes(link.id) ? "Requires" :
         link.requires.includes(task.id) ? "Required by" : task.parentId === link.id ? "From" : "Assigned to";
       return <Pressable key={link.id} accessibilityRole="button" onPress={() => select(link.id)}
@@ -335,14 +360,14 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
       </Pressable>;
     })}
     {!stale && !task.stale && !run.schedule && !task.pendingEffect && task.state === "ready" && !task.attempts.length && <StartTask run={run} task={task} />}
-    {!stale && !task.stale && !task.pendingEffect && task.meshTaskId && props.renderTask?.(task.meshTaskId)}
-    {!stale && task.attempts.map((attempt, i) => <Text key={attempt.meshTaskId} selectable style={muted}>
+    {!stale && !task.stale && !task.pendingEffect && task.meshTaskId && (show("Chat") || show("Details")) && props.renderTask?.(task.meshTaskId)}
+    {!stale && show("Details") && task.attempts.map((attempt, i) => <Text key={attempt.meshTaskId} selectable style={muted}>
       Attempt {i + 1} · {props.machineNames?.get(attempt.peerId) ?? attempt.peerId}{attempt.agentId && " · " + attempt.agentId} · {attempt.state}
       {attempt.retired && " · Retired before handoff"}
       {attempt.lateResult && " · Late result (history only) · " + attempt.lateResult}
     </Text>)}
-    {task.protocol === "a2a" ? <Text style={muted}>A2A service · {member?.service} · Status only</Text>
-      : <Recovery {...props} task={task} />}
+    {show("Recovery") && (task.protocol === "a2a" ? <Text style={muted}>A2A service · {member?.service} · Status only</Text>
+      : <Recovery {...props} task={task} />)}
   </View>;
 }
 

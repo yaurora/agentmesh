@@ -1,0 +1,118 @@
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+const peerId = z.string().regex(/^[\w-]{1,128}$/);
+const serviceName = z.string().regex(/^[\w-][\w.-]{0,127}$/);
+const serverId = z.string().regex(/^[\w-][\w.-]{0,127}$/);
+
+export const meshMachineSchema = z.strictObject({
+  local: peerId,
+  peerId,
+  serverId: serverId.optional(),
+  name: z.string().min(1).max(128),
+  service: serviceName,
+  introducedAt: z.number().int().nonnegative(),
+  introducedBy: z.enum(["registry", "notification", "migrated"]),
+  verifiedAt: z.number().int().nonnegative().optional(),
+});
+
+export const removedMachineSchema = z.strictObject({
+  local: peerId,
+  peerId,
+  removedAt: z.number().int().nonnegative(),
+  by: peerId,
+});
+
+export const introNotificationSchema = z.strictObject({
+  local: peerId,
+  peerId,
+  serverId: serverId.optional(),
+  name: z.string().min(1).max(128),
+  service: serviceName,
+  requestId: z.uuid(),
+  receivedAt: z.number().int().nonnegative(),
+});
+
+export type MeshMachine = z.output<typeof meshMachineSchema>;
+export type RemovedMachine = z.output<typeof removedMachineSchema>;
+export type PendingIntro = z.output<typeof introNotificationSchema>;
+
+export const machinesRpc = defineRpc({
+  name: "mesh.machines",
+  input: z.strictObject({ local: peerId }),
+  output: z.strictObject({
+    localPeerId: peerId,
+    machines: z.array(meshMachineSchema),
+    removed: z.array(removedMachineSchema),
+    pendingIntros: z.array(introNotificationSchema),
+  }),
+});
+
+/** Strict schema ensures credentials, daemon passwords, relay keys, or pairing URLs are never accepted. */
+export const introduceMachineRpc = defineRpc({
+  name: "mesh.introduce-machine",
+  input: z.strictObject({
+    local: peerId,
+    peerId,
+    serverId: serverId.optional(),
+    name: z.string().min(1).max(128).optional(),
+    service: serviceName.optional(),
+    method: z.enum(["registry", "notification", "migrated"]).default("registry"),
+  }),
+  output: meshMachineSchema,
+});
+
+export const requestIntroRpc = defineRpc({
+  name: "mesh.request-intro",
+  input: z.strictObject({
+    local: peerId,
+    peerId,
+    serverId,
+    name: z.string().min(1).max(128).optional(),
+    service: serviceName.optional(),
+  }),
+  output: z.strictObject({ peerId, requestId: z.uuid() }),
+});
+
+export const acceptIntroRpc = defineRpc({
+  name: "mesh.accept-intro",
+  input: z.strictObject({
+    local: peerId,
+    peerId,
+    requestId: z.uuid(),
+  }),
+  output: meshMachineSchema,
+});
+
+export const removeMachineRpc = defineRpc({
+  name: "mesh.remove-machine",
+  input: z.strictObject({
+    local: peerId,
+    peerId,
+  }),
+  output: removedMachineSchema,
+});
+
+export const manifestRpc = defineRpc({
+  name: "mesh.manifest",
+  input: z.strictObject({}),
+  output: z.strictObject({
+    peerId,
+    os: z.string(),
+    arch: z.string(),
+    hardware: z.array(z.string()),
+    providers: z.array(z.strictObject({
+      id: z.string(),
+      ready: z.boolean(),
+      models: z.array(z.string()),
+      modes: z.array(z.string()),
+      defaultModel: z.string().optional(),
+    })),
+    tools: z.array(z.string()),
+    skills: z.array(z.string()),
+    repositories: z.array(z.string()),
+    load: z.strictObject({ active: z.number().int().min(0), max: z.number().int().min(1) }),
+    allowClone: z.boolean(),
+    updatedAt: z.number().int().nonnegative(),
+  }),
+});

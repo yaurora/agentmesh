@@ -13,11 +13,15 @@ import { registerBridge } from "./server/bridge";
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
 import { discovery, discoveryStatus } from "./server/discovery";
 import { registerTrust } from "./server/trust";
+import { registerMachines } from "./server/machines";
+import { registerTeams } from "./server/teams";
 import { peersRpc, statusRpc } from "./shared/discovery";
 
 export default function contribute(server: PluginServerContext) {
   const runtime = registerBridge(server);
   const stopTrust = registerTrust(server, runtime);
+  const stopMachines = registerMachines(server, runtime);
+  registerTeams(server, runtime);
   const quality = registerQuality(server, runtime);
   registerRelease(server, runtime, quality);
   registerKnowledge(server, runtime, quality);
@@ -95,6 +99,7 @@ export default function contribute(server: PluginServerContext) {
   });
   return async () => {
     stopEvents();
+    stopMachines();
     stopTrust();
     await remove();
     await tasks.dispose();

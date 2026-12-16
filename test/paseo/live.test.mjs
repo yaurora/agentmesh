@@ -130,7 +130,7 @@ test("workspace tasks display Git and each permission kind, send scoped decision
   assert.deepEqual(destination, { screenId: "mesh" });
 });
 
-test("composer pill hides when idle and opens a bounded active task or wrap popover", async t => {
+test("composer pill hides when idle and opens a bounded active task popover", async t => {
   const ui = install(t);
   let content;
   const view = await ui.show("mesh-status", true, { openPopover: c => content = c });
@@ -142,10 +142,11 @@ test("composer pill hides when idle and opens a bounded active task or wrap popo
   await ui.send([task]);
   assert.match(text(view), /builder/);
   assert.ok(view.root.findAllByType("View").some(n => n.props.style.flex === 1 && n.props.style.minHeight === 0));
+  // ADR-0010: legacy agentmesh.wrap metadata never shows a gateway wrap pill when no remote tasks are active
   ui.wrap();
   await ui.show("mesh-status");
   await ui.send([]);
-  assert.match(view.root.findByType("ComposerPill").props.label, /wrap/i);
+  assert.equal(view.toJSON(), null);
 });
 
 test("task cards send linked activity and cancel actions only when available", async t => {
