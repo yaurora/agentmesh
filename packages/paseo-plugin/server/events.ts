@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { MeshTaskRecord } from "@agentmesh/core";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { workerRpc } from "../shared/discovery";
+import { registerWorkerInspection } from "./placement";
 import { coordinateRpc, createRunRpc, dispatchRpc, planRpc, actionRpc, events, type Task } from "../shared/events";
 import type { registerBridge } from "./bridge";
 
@@ -21,14 +21,16 @@ function view(record: MeshTaskRecord): Task {
 async function notify(server: PluginServerContext, record: MeshTaskRecord) {
   if (record.direction !== "outbound" || !["input_required", "completed", "canceled", "failed"].includes(record.state)) return;
   const { agentId, state, projectId, peerId } = view(record);
+  const params = record.assignment && { runId: record.assignment.runId, taskId: record.assignment.taskId, meshTaskId: record.meshTaskId };
   const open = agentId ? { type: "agent" as const, agentId } : undefined;
   const fits = open && Buffer.byteLength(JSON.stringify(open)) <= 1024;
   // Prompts, summaries and permission text can be private. Never send them to push services.
   const result = await server.notifications.send({
     key: record.meshTaskId + ":" + record.lastSeq + ":" + state,
     title: state === "input_required" ? "Mesh permission requested" : "Mesh task " + state,
-    body: Array.from(projectId + " · " + peerId).slice(0, 240).join(""),
-    open: fits ? open : { type: "screen", screenId: "mesh" }, data: fits ? { agentId: open.agentId } : {},
+    body: params ? "Review the current assignment in Teams." : Array.from(projectId + " · " + peerId).slice(0, 240).join(""),
+    open: params ? { type: "screen", screenId: "mesh", params } : fits ? open : { type: "screen", screenId: "mesh" },
+    data: params ?? (fits ? { agentId: open.agentId } : {}),
   });
   switch (result.status) {
     case "sent":
@@ -60,16 +62,7 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
     }
     if (record) void notify(server, record).catch(() => console.warn("Mesh notification delivery failed."));
   });
-  async function worker(peerId: string, service: string) {
-    const { client } = runtime;
-    const advertised = () => client?.snapshot({ type: "mcp" }).peers.some(peer =>
-      peer.peerId === peerId && peer.services.some(s => s.name === service));
-    if (!client || !advertised()) throw new Error("Refresh Machines and select an advertised service.");
-    const info = workerRpc.output.parse(await client.callMcp(peerId, service, "mesh_node_info", {}));
-    if (info.peerId !== peerId || client !== runtime.client || !advertised()) throw new Error("Verify machine identity.");
-    return info;
-  }
-  server.handle(workerRpc, ({ peerId, service }) => worker(peerId, service));
+  const worker = registerWorkerInspection(server, runtime);
   server.handle(createRunRpc, async ({ title, lead, assignments }, { paseo }) => {
     runtime.host.capture(paseo);
     const { tasks } = runtime;

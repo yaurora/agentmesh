@@ -9,8 +9,9 @@ test("recommendations inspect the remote host's permitted runtime without dispat
   lead.catalog.mcp = [{ peer_id: "builder", srv_name: "paseo" }];
   const worker = await startNode(t, "tcp", "builder");
   const options = node => ({ nodeTransport: "tcp", nodePort: node.server.address().port, allowedProjectIds: ["repo"] });
+  const grant = peerId => ({ peerId, projectId: "repo", repositoryId: "shared", mode: "portable" });
   const provider = await serverHost(t, worker.dataDir, {
-    settings: { ...options(worker), defaultProvider: "pi" },
+    settings: { ...options(worker), defaultProvider: "pi", recovery: [grant("lead"), grant("other")] },
     paseo: {
       providers: { async listAvailable() { return { providers: [
         { provider: "pi", available: true }, { provider: "codex", available: true },
@@ -19,7 +20,7 @@ test("recommendations inspect the remote host's permitted runtime without dispat
       projects: { async list() { return { projects: [{ projectId: "repo", projectRootPath: "/private", projectDisplayName: "Hidden name" }] }; } },
     },
   });
-  const host = await serverHost(t, lead.dataDir, { settings: options(lead), paseo: {
+  const host = await serverHost(t, lead.dataDir, { settings: { ...options(lead), recovery: [grant("builder")] }, paseo: {
     agents: { ref: id => ({ refresh: async () => ({ agent: { id, workspaceId: "workspace" } }) }) },
   } });
   for (const server of [host, provider]) await t.waitFor(async () => assert.ok((await server.rpc("mesh.status")).ready));
@@ -36,6 +37,9 @@ test("recommendations inspect the remote host's permitted runtime without dispat
   const target = { peerId: "builder", service: "paseo" };
   const info = await host.rpc("mesh.worker", target);
   assert.deepEqual(info.allowlistedProjects, [{ projectId: "repo", name: "Hidden name" }]);
+  assert.deepEqual(info.placement.providers, [{ id: "pi", freeSlots: 1 }]);
+  assert.deepEqual(info.handoffs, [{ projectId: "repo", remote: "portable", local: "portable", matched: true }]);
+  assert.doesNotMatch(JSON.stringify(info), /other|shared|private/);
   await assert.rejects(host.rpc("mesh.worker", { ...target, service: "unknown" }));
   const assignment = { ...target, title: "Review", role: "Reviewer", projectId: "repo", provider: "pi", requires: [] };
   const create = row => host.rpc("mesh.create-run", { title: "Delivery", lead: "local-agent", assignments: [row] });
@@ -49,6 +53,25 @@ test("recommendations inspect the remote host's permitted runtime without dispat
   for (const [key, value] of Object.entries(scope)) assert.deepEqual(run.tasks[0][key], value);
   assert.equal(run.tasks[0].attempts.length, 0);
   await assert.rejects(host.rpc("mesh.start-assignment", { runId: id, taskId: "task-0", revision: 2, prompt: "Review" }));
+  const request = { serviceName: "paseo", projectId: "repo", provider: "pi" };
+  const matches = await host.rpc("mesh.match-workers", request);
+  assert.deepEqual(matches.workers, [{ peerId: "builder", provider: "pi", freeSlots: 1 }]);
+  assert.deepEqual((await host.rpc("mesh.match-workers", { ...request, tools: ["swift"] })).workers, []);
+  lead.faults.set("/mesh/builder/mcp/paseo", { status: 403 });
+  assert.deepEqual(await host.rpc("mesh.worker", target), { denied: true });
+  assert.deepEqual((await host.rpc("mesh.match-workers", request)).excluded, [{ peerId: "builder", reason: "FORBIDDEN" }]);
+  await assert.rejects(create(assignment));
+  lead.faults.delete("/mesh/builder/mcp/paseo");
+  await provider.update({ ...options(worker), allowedProjectIds: [], recovery: [grant("lead")] });
+  await t.waitFor(async () => assert.ok((await provider.rpc("mesh.status")).ready));
+  const revoked = await host.rpc("mesh.worker", target);
+  assert.deepEqual(revoked.allowlistedProjects, []);
+  assert.deepEqual(revoked.handoffs, []);
+  assert.doesNotMatch(JSON.stringify(revoked), /Hidden name|repo/);
+  await assert.rejects(create(assignment));
+  assert.deepEqual((await host.rpc("mesh.match-workers", request)).workers, []);
+  lead.catalog.mcp = [];
+  await assert.rejects(host.rpc("mesh.worker", target));
   lead.faults.set("/readyz", { status: 503 });
   assert.equal((await host.execute(tool, { projectId: "repo" })).isError, true);
 });

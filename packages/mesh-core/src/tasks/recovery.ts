@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { AgentMeshClient } from "../client/discovery.js";
 import { MeshError } from "../client/errors.js";
 import { assignmentSchema, teamId } from "./runs.js";
+import { handoffBrief, intent, briefNotes } from "./brief.js";
 import { captureCheckpoint, restoreCheckpoint, verifyCheckpoint, type Checkpoint } from "./checkpoint.js";
 import type { TaskHost } from "./coordinator.js";
 import type { MeshTaskRecord, MeshTaskStore } from "./store.js";
@@ -14,6 +15,8 @@ import type { MeshTaskRecord, MeshTaskStore } from "./store.js";
 const oid = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 export const checkpointInfo = z.object({
   digest: z.string().regex(/^[a-f0-9]{64}$/), base: oid, tree: oid,
+  capturedAt: z.iso.datetime().optional(), acknowledgedAt: z.iso.datetime().optional(),
+  omissions: briefNotes.shape.omissions.optional(),
   repositoryId: teamId, availability: z.enum(["local","portable"]),
 });
 const destination = z.strictObject({ peerId: teamId, projectId: teamId, provider: teamId });
@@ -44,8 +47,9 @@ async function persist(store: MeshTaskStore, checkpoint: Checkpoint) {
   const path = join(store.directory, checkpoint.digest + ".checkpoint");
   const tmp = path + "." + randomUUID();
   try {
-    await writeFile(tmp, JSON.stringify(checkpoint), { flag: "wx", mode: 0o600 });
+    await writeFile(tmp, JSON.stringify(checkpoint), { flag: "wx", mode: 0o600, flush: true });
     await rename(tmp, path);
+    await load(store, checkpoint.digest);
   } catch (error) {
     await rm(tmp, { force: true });
     throw error;
@@ -57,6 +61,32 @@ async function load(store: MeshTaskStore, digest: string) {
   const snapshot = verifyCheckpoint(JSON.parse(await readFile(join(store.directory, id + ".checkpoint"), "utf8")));
   if (snapshot.digest !== id) block();
   return snapshot;
+}
+
+function verifyCopy(store: MeshTaskStore, row: MeshTaskRecord, info: CheckpointInfo, copy: Checkpoint) {
+  const run = store.runs.list(row.callerPeerId).find(r => r.id === row.assignment?.runId);
+  const task = run?.tasks.find(t => t.id === row.assignment?.taskId);
+  if (!run || !task || run.lead !== row.callerAgentId) block();
+  const brief = copy.brief;
+  if (!brief || brief.attempt !== row.meshTaskId || brief.source !== row.calleePeerId ||
+      brief.coordinator !== row.callerPeerId || brief.projectId !== row.projectId ||
+      brief.repositoryId !== info.repositoryId || !isDeepStrictEqual(brief.assignment, row.assignment) ||
+      brief.goal !== run.title || brief.task !== task.title || !isDeepStrictEqual(brief.criteria, task.criteria ?? []) ||
+      brief.capturedAt !== info.capturedAt || !isDeepStrictEqual(brief.omissions, info.omissions) ||
+      copy.digest !== info.digest || copy.base !== info.base || copy.tree !== info.tree) block();
+  return brief;
+}
+
+// The event stream must not mark a missing or damaged copy as verified after restart.
+export async function verifySavedCoverage(store: MeshTaskStore, row: MeshTaskRecord) {
+  const info = row.checkpoint;
+  if (row.direction !== "outbound" || row.retired || info?.availability !== "portable" || !info.acknowledgedAt) return;
+  try {
+    verifyCopy(store, row, info, await load(store, info.digest));
+  } catch {
+    delete info.acknowledgedAt;
+    row.checkpointPending = true;
+  }
 }
 
 type Review = { taskId: string; seq: number; revision: number; digest: string; target: Destination; expires: number };
@@ -82,28 +112,66 @@ export class Recovery {
     return { row, run, task, grant: this.grant(row.calleePeerId, row.projectId) };
   }
 
+  coverage(row: MeshTaskRecord) {
+    const info = row.checkpoint;
+    if (!info || row.direction !== "outbound" || row.retired) return;
+    const grants = this.config.recovery?.filter(g => g.peerId === row.calleePeerId && g.projectId === row.projectId);
+    if (grants?.length !== 1 || grants[0]!.repositoryId !== info.repositoryId ||
+        (info.availability === "portable" && (!info.acknowledgedAt || grants[0]!.mode !== "portable"))) return;
+    return info;
+  }
+
+  async inspect(id: string) {
+    const { row } = this.source(id);
+    const info = this.coverage(row);
+    if (!info?.acknowledgedAt || info.availability !== "portable") block();
+    const copy = await this.readCopy(row, info);
+    return { ...info, brief: copy.brief };
+  }
+
+  private async readCopy(row: MeshTaskRecord, info: CheckpointInfo) {
+    const copy = await load(this.config.store, info.digest).catch(async () => {
+      const current = this.source(row.meshTaskId).row;
+      if (current.checkpoint?.digest === info.digest) {
+        delete current.checkpoint.acknowledgedAt;
+        await this.config.store.put({ ...current, checkpointPending: true });
+      }
+      return block("The saved checkpoint is incomplete or damaged.");
+    });
+    if (this.coverage(this.source(row.meshTaskId).row)?.digest !== info.digest) block();
+    return { ...copy, brief: verifyCopy(this.config.store, row, info, copy) };
+  }
+
   async checkpoint(id: string) {
-    const { row, grant } = this.source(id);
+    const { row, run, task, grant } = this.source(id);
     if (row.state === "completed" || row.state === "canceled") block();
+    const approved = intent.parse({ goal: run.title, task: task.title, criteria: task.criteria ?? [] });
+    if (!row.checkpointPending) await this.config.store.put({ ...row, checkpointPending: true });
     const response = await this.config.client.callMcp(row.calleePeerId, row.calleeServiceName, "mesh_checkpoint", {
-      meshTaskId: id, repositoryId: grant.repositoryId, portable: grant.mode === "portable",
+      meshTaskId: id, repositoryId: grant.repositoryId, portable: grant.mode === "portable", intent: approved,
     });
     const info = checkpointInfo.parse(response);
-    if (response.meshTaskId !== id || response.calleePeerId !== row.calleePeerId || info.repositoryId !== grant.repositoryId) block();
+    if (response.meshTaskId !== id || response.calleePeerId !== row.calleePeerId || info.repositoryId !== grant.repositoryId ||
+        !info.capturedAt || info.acknowledgedAt) block();
     if (info.availability === "portable") {
+      if (grant.mode !== "portable" || row.calleePeerId === row.callerPeerId) block();
       const copy = verifyCheckpoint(response.snapshot);
-      if (grant.mode !== "portable" || copy.digest !== info.digest || copy.base !== info.base || copy.tree !== info.tree) block();
+      verifyCopy(this.config.store, row, info, copy);
       await persist(this.config.store, copy);
+      info.acknowledgedAt = new Date().toISOString();
     }
-    this.local();
-    await this.config.store.put({ ...row, checkpoint: info });
+    const current = this.source(id);
+    if (current.run.revision !== run.revision || current.row.lastSeq !== row.lastSeq ||
+        current.grant.repositoryId !== info.repositoryId || (info.availability === "portable" && current.grant.mode !== "portable")) block();
+    await this.config.store.put({ ...current.row, checkpoint: info, checkpointPending: false });
     return info;
   }
 
   prepare(id: string, input: Destination) {
     const { run, row, grant } = this.source(id);
     const target = destination.parse(input);
-    if (row.state !== "failed" || !row.checkpoint) block("Waiting for stop confirmation and a verified checkpoint.");
+    if (!(row.state === "failed" || (row.stale && row.state === "working")) || !row.checkpoint) block("Waiting for stop confirmation and a verified checkpoint.");
+    if (!this.coverage(row)) block();
     const same = target.peerId === row.calleePeerId && target.projectId === row.projectId;
     const next = this.grant(target.peerId, target.projectId);
     if (row.checkpoint.repositoryId !== grant.repositoryId || next.repositoryId !== grant.repositoryId || (!same && (row.checkpoint.availability !== "portable" ||
@@ -121,14 +189,15 @@ export class Recovery {
     return this.reviews.get(confirmation) ?? block("Review checkpoint and destination again.");
   }
 
-  async claim(confirmation: string, effectsResolved: boolean) {
+  async claim(confirmation: string, effectsResolved: boolean, offline: boolean) {
     const review = this.review(confirmation);
     if (effectsResolved !== true) block("Reconcile external effects before continuing.");
     this.reviews.delete(confirmation);
     const { taskId, target, digest } = review;
     const { run, row, grant, task } = this.source(taskId);
     if (!row.checkpoint || row.checkpoint.repositoryId !== grant.repositoryId || row.checkpoint.digest !== digest || row.lastSeq !== review.seq ||
-        review.revision !== run.revision || row.state !== "failed" || review.expires < Date.now()) block();
+        review.revision !== run.revision || review.expires < Date.now()) block();
+    if (row.state !== "failed" && !(offline && row.stale && row.state === "working")) block("Waiting for stop confirmation.");
     const policy = this.config.coordination;
     if (row.workAuthority !== policy?.authority || (policy && !policy.projects.some(p =>
         p.peerId === target.peerId && p.projectId === target.projectId && p.repositoryId === grant.repositoryId))) block();
@@ -136,23 +205,32 @@ export class Recovery {
     if (destinationGrant.repositoryId !== grant.repositoryId || (row.checkpoint.availability === "portable" &&
         (grant.mode !== "portable" || destinationGrant.mode !== "portable"))) block();
     const { client, store } = this.config;
-    const snapshot = row.checkpoint.availability === "portable" ? await load(store, digest) : undefined;
+    const snapshot = row.checkpoint.availability === "portable" ? await this.readCopy(row, row.checkpoint) : undefined;
     const meshTaskId = randomUUID();
     const check = await client.callMcp(target.peerId, row.calleeServiceName, "mesh_check_team", {
       meshTaskId, projectId: target.projectId, provider: target.provider, assignment: row.assignment,
       repositoryId: grant.repositoryId, portable: !!snapshot,
     });
     if (check.version !== 1 || check.calleePeerId !== target.peerId || check.authority !== this.config.coordination?.authority) block();
-    const isolated = !this.config.coordination && snapshot && target.peerId !== row.calleePeerId &&
-      await this.config.host.verifyIsolation?.({ peerId: row.calleePeerId, meshTaskId: taskId,
-        runId: run.id, taskId: task.id, challenge: meshTaskId });
-    if (!isolated) {
+    if (offline) {
+      const host = this.config.host;
+      if (policy || !snapshot || target.peerId === row.calleePeerId || !host.verifyIsolation)
+        block("Waiting for stop confirmation.");
+      // This trusted adapter verifies durable exclusion independently of the missing worker.
+      // A boolean, client assertion or acknowledgement of an earlier challenge cannot authorize recovery.
+      const request = { peerId: row.calleePeerId, meshTaskId: taskId, executionId: row.remoteAgentId!,
+        projectId: row.projectId, runId: run.id, taskId: task.id, revision: row.assignment!.revision, challenge: meshTaskId };
+      const proof = await host.verifyIsolation({ ...request }).catch(() => undefined);
+      if (!isDeepStrictEqual(proof, { ...request, enforcement: "writes-and-resume-disabled" }))
+        block("Waiting for stop confirmation.");
+    } else {
       const receipt = await client.callMcp(row.calleePeerId, row.calleeServiceName, "mesh_retire", {
-        meshTaskId: taskId, repositoryId: grant.repositoryId, digest,
+        meshTaskId: taskId, repositoryId: grant.repositoryId, digest, executionId: row.remoteAgentId,
         transfer: { replacement: meshTaskId, destination: target.peerId, projectId: target.projectId, digest },
       });
       if (receipt.meshTaskId !== taskId || receipt.calleePeerId !== row.calleePeerId || receipt.retired !== true ||
-          receipt.digest !== digest) block("Waiting for stop confirmation.");
+          receipt.digest !== digest || receipt.executionId !== row.remoteAgentId || receipt.challenge !== meshTaskId)
+        block("Waiting for stop confirmation.");
     }
     if (this.source(taskId).run.revision !== review.revision || review.expires < Date.now()) block();
     const now = new Date().toISOString();
@@ -199,7 +277,9 @@ export class Recovery {
           prior.projectId !== projectId || prior.checkpoint?.digest !== digest || prior.checkpoint.repositoryId !== grant.repositoryId)) block();
       if (args.snapshot && grant.mode !== "portable") block();
       const snapshot = args.snapshot ? verifyCheckpoint(args.snapshot) : await load(store, digest);
-      if (snapshot.digest !== digest) block();
+      if (snapshot.digest !== digest || !snapshot.brief || snapshot.brief.attempt !== args.prior ||
+          snapshot.brief.coordinator !== peerId || snapshot.brief.repositoryId !== grant.repositoryId ||
+          !isDeepStrictEqual(snapshot.brief.assignment, assignment)) block();
       const title = z.string().min(1).max(120).parse(args.title);
       const criteria = z.array(z.string().max(120)).max(32).parse(args.criteria);
       const now = new Date().toISOString();
@@ -264,11 +344,12 @@ export class Recovery {
     if (!row?.assignment || !row.localAgentId || !row.localWorkspaceId || row.protocol !== "mcp") block();
     const agent = await host.getAgentStatus(row.localAgentId);
     if (name === "mesh_retire") {
-      if (agent.state !== "closed" || row.state !== "failed" || row.checkpoint?.repositoryId !== grant.repositoryId || args.digest !== row.checkpoint.digest)
+      const target = transfer.parse(args.transfer);
+      if (args.executionId !== row.localAgentId || target.digest !== args.digest || row.retired ||
+          agent.state !== "closed" || row.state !== "failed" || row.checkpoint?.repositoryId !== grant.repositoryId || args.digest !== row.checkpoint.digest)
         block("Waiting for stop confirmation.");
       if (row.work || this.config.coordination) {
         const policy = this.config.coordination;
-        const target = transfer.parse(args.transfer);
         if (!row.work || !policy || !row.workVersion || row.work.authority !== policy.authority ||
             target.digest !== args.digest || row.work.repositoryId !== grant.repositoryId) block();
         await reportWork(policy, store.registry, this.config.client, row.work, {
@@ -276,21 +357,33 @@ export class Recovery {
         });
       }
       await store.put({ ...row, retired: true });
-      return { meshTaskId: id, calleePeerId, digest: row.checkpoint.digest, retired: true };
+      return { meshTaskId: id, calleePeerId, executionId: row.localAgentId,
+        challenge: target.replacement, digest: row.checkpoint.digest, retired: true };
     }
     if (row.retired || (agent.state !== "closed" && agent.state !== "idle")) block("Wait for a safe checkpoint.");
     const workspace = (await host.listWorkspaces({ projectId })).find(w =>
       w.projectId === projectId && w.workspaceId === row.localWorkspaceId);
     if (!workspace?.cwd) block();
-    const copy = await captureCheckpoint(workspace.cwd);
+    const brief = handoffBrief.parse({
+      ...intent.parse(args.intent),
+      ...(row.brief ?? { decisions: [], inputs: [], checks: [], questions: [], effects: [],
+        nextAction: "Review the restored changes against the approved criteria.",
+        omissions: ["No worker handoff notes supplied."] }),
+      milestones: row.progress?.milestones.filter(m => m.done).map(m => m.id) ?? [],
+      attempt: id, assignment: row.assignment, coordinator: peerId, source: calleePeerId, projectId,
+      repositoryId: grant.repositoryId, capturedAt: new Date().toISOString(), seq: row.lastSeq,
+    });
+    const copy = await captureCheckpoint(workspace.cwd, brief);
+    if ((await host.getAgentStatus(row.localAgentId)).state !== agent.state) block("Wait for a safe checkpoint.");
     if (row.work && (copy.base !== row.work.base || (row.work.writes.length &&
         copy.files.some(file => !row.work!.writes.some(path => file.path === path || file.path.startsWith(path + "/"))))))
       block("Review changes outside the approved checkpoint scope.");
-    const portable = grant.mode === "portable" && args.portable === true;
-    const info = checkpointInfo.parse({ ...copy, repositoryId: grant.repositoryId, availability: portable ? "portable" : "local" });
+    const portable = grant.mode === "portable" && args.portable === true && peerId !== calleePeerId;
+    const info = checkpointInfo.parse({ ...copy, repositoryId: grant.repositoryId, availability: "local",
+      capturedAt: brief.capturedAt, omissions: brief.omissions.length ? ["Review exclusions on the worker."] : [] });
     await persist(store, copy);
     this.local();
     await store.put({ ...row, checkpoint: info });
-    return { ...info, meshTaskId: id, calleePeerId, ...(portable ? { snapshot: copy } : {}) };
+    return { ...info, meshTaskId: id, calleePeerId, ...(portable ? { availability: "portable", omissions: brief.omissions, snapshot: copy } : {}) };
   }
 }

@@ -26,10 +26,18 @@ export function registerRecovery(server: PluginServerContext, runtime: ReturnTyp
     try {
       if (input.action === "capture") {
         pending.delete(meshTaskId);
-        const { base, tree, digest, availability } = await tasks.checkpoint(meshTaskId);
-        return { status: "saved" as const, base, tree, digest, availability };
+        const saved = await tasks.checkpoint(meshTaskId);
+        return { status: "saved" as const, ...saved };
       }
-      if (row.state !== "failed" || !row.checkpoint) {
+      if (input.action === "inspect") {
+        const copy = await tasks.inspectCheckpoint(meshTaskId);
+        if (runtime.tasks !== tasks || !tasks.teams().some(current => current.id === runId && current.revision === revision &&
+            current.tasks.some(t => t.meshTaskId === meshTaskId && t.checkpoint?.digest === copy.digest)))
+          return { status: "blocked" as const, reason: "Review current checkpoint access." };
+        return { status: "inspected" as const, ...copy };
+      }
+      const disconnected = row.stale && row.state === "working";
+      if ((row.state !== "failed" && !disconnected) || !row.checkpoint) {
         return { status: "blocked" as const, reason: "Waiting for stop confirmation and a verified checkpoint." };
       }
       const { destination } = input;
@@ -50,6 +58,10 @@ export function registerRecovery(server: PluginServerContext, runtime: ReturnTyp
       return { status: "started" as const, meshTaskId: next.meshTaskId };
     } catch (error) {
       // Do not forward backend paths, credential material or checkpoint contents.
+      if (error instanceof MeshError && error.message === "Waiting for stop confirmation.")
+        return { status: "blocked" as const, reason: error.message };
+      if (input.action === "inspect")
+        return { status: "blocked" as const, reason: "Check permission and the integrity of the saved copy." };
       const reason = error instanceof MeshError && error.code === "FORBIDDEN"
         ? "Check recovery policy, peer and project mappings on both hosts."
         : input.action === "capture" ? "Wait for a safe point and check the workspace and checkpoint limits."

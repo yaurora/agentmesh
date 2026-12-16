@@ -1,7 +1,8 @@
+import { briefNotes } from "./brief.js";
 import { MeshError } from "../client/errors.js";
 import { WorkRegistry, workClaim, type WorkClaim } from "../delivery/coordination.js";
 import { AdmissionBook } from "../delivery/admission.js";
-import { checkpointInfo, type CheckpointInfo } from "./recovery.js";
+import { checkpointInfo, verifySavedCoverage, type CheckpointInfo } from "./recovery.js";
 import { RunBook, relayedSchema, type Relayed, assignmentSchema, progressSchema, teamId, type Assignment, type Progress } from "./runs.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -35,6 +36,8 @@ export interface MeshTaskRecord {
   remoteTaskId?: string;
   state: typeof states[number];
   checkpoint?: CheckpointInfo;
+  checkpointPending?: boolean;
+  brief?: NonNullable<Progress["brief"]>;
   retired?: boolean;
   stopReported?: boolean;
   scheduledBase?: string;
@@ -100,6 +103,8 @@ function valid(row: unknown): row is MeshTaskRecord {
     (row.spawnClaimed === undefined || typeof row.spawnClaimed === "boolean") &&
     (row.stopReported === undefined || typeof row.stopReported === "boolean") &&
     (row.retired === undefined || typeof row.retired === "boolean") &&
+    (row.brief === undefined || (row.direction === "inbound" && briefNotes.safeParse(row.brief).success)) &&
+    (row.checkpointPending === undefined || typeof row.checkpointPending === "boolean") &&
     (row.checkpoint === undefined || checkpointInfo.safeParse(row.checkpoint).success) &&
     (row.assignment === undefined || assignmentSchema.safeParse(row.assignment).success) &&
     (row.stale === undefined || typeof row.stale === "boolean") &&
@@ -131,7 +136,10 @@ export class MeshTaskStore {
     });
     const rows: unknown = JSON.parse(json);
     if (!Array.isArray(rows) || !rows.every(valid)) throw new Error("Invalid mesh task store.");
-    for (const row of rows) store.#records.set(row.meshTaskId, row);
+    for (const row of rows) {
+      await verifySavedCoverage(store, row);
+      store.#records.set(row.meshTaskId, row);
+    }
     return store;
   }
 
@@ -170,9 +178,11 @@ export class MeshTaskStore {
       const records = new Map(this.#records).set(row.meshTaskId, row);
       if (previous) {
         const current = this.#records.get(previous.meshTaskId);
-        if (!current || current.retired || current.lastSeq !== previous.lastSeq || current.state !== "failed" ||
+        if (!current || current.retired || current.lastSeq !== previous.lastSeq ||
+            current.remoteAgentId !== previous.remoteAgentId || current.checkpoint?.digest !== previous.checkpoint?.digest ||
+            current.state !== previous.state || !(current.state === "failed" || (current.stale && current.state === "working")) ||
             this.#records.has(row.meshTaskId)) throw new Error("Attempt changed.");
-        records.set(current.meshTaskId, { ...current, retired: true });
+        records.set(current.meshTaskId, { ...current, state: "failed", retired: true });
       }
       const tmp = this.path + "." + randomUUID();
       try {

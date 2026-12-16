@@ -46,6 +46,11 @@ export class AdmissionBook {
     return new AdmissionBook(path, rows);
   }
 
+  freeSlots(peerId: string, capacity: number) {
+    const used = this.rows.filter(row => !row.settled && row.claim.peerId === peerId).length;
+    return Math.max(0, capacity - used);
+  }
+
   reservations(runId: string) {
     return structuredClone(this.rows.filter(row => row.claim.runId === runId));
   }

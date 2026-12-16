@@ -54,7 +54,7 @@ export function registerTasks(server: PluginServerContext, runtime: ReturnType<t
         if (!run) throw new MeshError("FORBIDDEN", "Check team ownership.");
         return run;
       }),
-    tool("mesh_report_progress", "Report the phase and explicit milestones for your assigned task. Set shareWith to authorize a lead peer, or shareTask to relay a consenting child's status.",
+    tool("mesh_report_progress", "Report phase and milestones. Set handoff to request a safe checkpoint. Include only approved transfer notes in brief. Set shareWith to authorize a lead peer, or shareTask to relay a consenting child's status.",
       progressSchema.extend({ shareTask: id.optional() }),
       (tasks, { shareTask, ...input }, agent) => tasks.progress(agent, input, shareTask)),
     membershipTool(runtime),

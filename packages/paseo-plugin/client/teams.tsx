@@ -4,7 +4,7 @@ import { Icon, SettingsSelect } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { planRpc, type Run } from "../shared/events";
-import { matches, TaskStatus, TeamGraph, type Filter, type ViewMode } from "./graph";
+import { coverage, matches, TaskStatus, TeamGraph, type Filter, type ViewMode } from "./graph";
 import { StartTask } from "./run-editor";
 import { Recovery } from "./recovery";
 import { Quality } from "./quality";
@@ -15,6 +15,7 @@ type Props = PluginSurfaceProps & {
   runs: Run[]; stale: boolean; initialRun?: string; initialTask?: string;
   renderTask?: (id: string) => React.ReactNode;
   create?: () => void;
+  openInTeams?: (params: Record<string, string>) => void;
 };
 
 export function Teams(props: Props) {
@@ -68,6 +69,62 @@ type RunProps = Props & { run: Run };
 const views = { Team: "Network", Machines: "Monitor", Dependencies: "GitBranch" } as const;
 const filters: Filter[] = ["All", "Working", "Attention", "Ready", "Done"];
 
+type RunTask = Run["tasks"][number];
+
+function nextDecision(run: Run) {
+  const choices: [string, (task: RunTask) => boolean][] = [
+    ["Review input", task => task.state === "input_required" && !task.stale],
+    ["Review ownership", task => !!task.workBlocked],
+    ["Check connection", task => !!task.stale],
+    ["Review interruption", task => ["failed", "interrupted"].includes(task.state)],
+    ["Review checkpoint", task => !!task.workAtRisk],
+    ["Check prerequisite", task => !!task.waiting.length],
+    [run.schedule ? "Review plan" : "Review assignment", task => task.state === "ready"],
+  ];
+  for (const [action, applies] of choices) {
+    const task = run.tasks.find(applies);
+    if (!task) continue;
+    const blocker = run.tasks.find(t => t.id === task.waiting[0]);
+    return { action, task: blocker ?? task };
+  }
+}
+
+function RunStatus({ run, theme: { colors }, stale, focus }: RunProps & { focus: (id: string) => void }) {
+  const next = nextDecision(run);
+  const workers = run.tasks.filter(task => task.meshTaskId && !["completed", "canceled"].includes(task.state));
+  const missing = workers.filter(task => coverage(task) !== "Verified off machine");
+  const atRisk = workers.filter(task => task.workAtRisk);
+  const updated = Math.max(0, ...run.tasks.map(t => Date.parse(t.updatedAt ?? "") || 0));
+  const muted = { color: colors.foregroundMuted, fontSize: 12 };
+  const affected = new Set<string>();
+  if (next) {
+    const queue = [next.task.id];
+    for (const id of queue) {
+      for (const t of run.tasks) if (t.waiting.includes(id) && !affected.has(t.id)) {
+        affected.add(t.id);
+        queue.push(t.id);
+      }
+    }
+  }
+  const owner = next?.task.currentPeer ?? run.members.find(m => m.id === next?.task.memberId)?.peerId;
+  return <View style={{ gap: 6 }}>
+    <Text style={muted}>Last confirmed update · {updated ? new Date(updated).toLocaleString() : "No report yet"}</Text>
+    {!stale && workers.length > 0 && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+      <Text style={muted}>Off-machine copies · {workers.length - missing.length} of {workers.length} open tasks</Text>
+      {!!missing.length && <Text style={{ ...muted, color: colors.statusWarning }}>{missing.length} without independent coverage</Text>}
+      {!!atRisk.length && <Text style={{ ...muted, color: colors.statusWarning }}>Newer work at risk · {atRisk.map(t => t.title).join(", ")}</Text>}
+    </View>}
+    {next ? <Pressable accessibilityRole="button" accessibilityLabel={next.action + " · " + next.task.title}
+      onPress={() => focus(next.task.id)} style={{ borderRadius: 12, backgroundColor: colors.surface1,
+        padding: 13, gap: 5, borderLeftWidth: 3, borderLeftColor: stale ? colors.border : colors.accent }}>
+      <Text style={muted}>{stale ? "Last confirmed decision" : "Next decision"}</Text>
+      <Text style={{ color: colors.foreground, fontSize: 15, fontWeight: "600" }}>{next.action} · {next.task.title}</Text>
+      {!!affected.size && <Text style={muted}>Affected · {run.tasks.filter(t => affected.has(t.id)).map(t => t.title).join(", ")}</Text>}
+      {owner && <Text style={muted}>{affected.size ? "Single-machine dependency" : "Assigned machine"} · {owner}</Text>}
+    </Pressable> : <Text style={muted}>No pending decision</Text>}
+  </View>;
+}
+
 function RunView(props: RunProps) {
   const { run, theme: { colors }, stale, layout } = props;
   const [mode, change] = useState<ViewMode>("Team");
@@ -87,6 +144,7 @@ function RunView(props: RunProps) {
   const inspector = active && <Inspector key={active.id} {...props} task={active} select={focus} />;
   return <View onLayout={event => resize(event.nativeEvent.layout.width)} style={{ gap: 14 }}>
     {stale && <Text style={{ color: colors.statusWarning }}>Disconnected · last confirmed status</Text>}
+    <RunStatus {...props} focus={focus} />
     {!stale && run.schedule && <ReviewPlan {...props} />}
     <View style={{ ...row, borderBottomWidth: 1, borderColor: colors.border }}>
       {(Object.keys(views) as ViewMode[]).map(value => <Pressable key={value} accessibilityRole="button"
@@ -136,6 +194,15 @@ function RunView(props: RunProps) {
   </View>;
 }
 
+function age(iso: string) {
+  const minutes = Math.floor((Date.now() - Date.parse(iso)) / 60_000);
+  if (minutes < 0) return "with unknown clock offset";
+  if (!minutes) return "just now";
+  if (minutes < 60) return minutes + " min ago";
+  if (minutes < 1440) return Math.floor(minutes / 60) + " h ago";
+  return Math.floor(minutes / 1440) + " d ago";
+}
+
 function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: string) => void }) {
   const { run, task, theme, stale, select } = props;
   const { colors } = theme;
@@ -155,11 +222,16 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
     <View style={{ gap: 5 }}>
       <Text style={{ ...heading, fontSize: 18 }}>{task.title}</Text>
       <Text style={normal}>{member?.role} · {task.currentPeer ?? member?.peerId}</Text>
-      <Text style={muted}>{task.projectId}</Text>
+      {!stale && <Text style={muted}>{task.projectId}</Text>}
+      {!stale && props.openInTeams && task.meshTaskId && <Pressable accessibilityRole="button" accessibilityLabel="Open in Teams"
+        onPress={() => props.openInTeams?.({ runId: run.id, taskId: task.id, meshTaskId: task.meshTaskId! })} style={{ paddingVertical: 8 }}>
+        <Text style={{ color: colors.accent }}>Open in Teams</Text>
+      </Pressable>}
     </View>
-    <View style={{ gap: 5, paddingTop: 10, borderTopWidth: 1, borderColor: colors.border }}>
+    {!stale && <View style={{ gap: 5, paddingTop: 10, borderTopWidth: 1, borderColor: colors.border }}>
       <Text style={muted}>Requested · {member?.provider ?? "Host default"}</Text>
       <Text style={normal}>Confirmed · {task.confirmedProvider ?? "Unknown"}</Text>
+      <Text style={muted}>Capability · {task.protocol?.toUpperCase() ?? "Unconfirmed"}{member?.service ? " · " + member.service : ""}</Text>
       {task.updatedAt && <Text style={muted}>Updated · {new Date(task.updatedAt).toLocaleString()}</Text>}
       {!!task.workReceipts?.length && <Text selectable style={{ color: colors.foregroundMuted }}>Work receipts · {task.workReceipts.join(", ")}</Text>}
       {task.similarGoal && <Text style={{ color: colors.statusWarning }}>A task with the same title is active. Check for duplicate work.</Text>}
@@ -169,8 +241,17 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
         {!!task.contracts?.length && " · Shared resources · " + task.contracts.join(", ")}
       </Text>}
       {task.stale && <Text style={{ color: colors.statusWarning }}>Last confirmed state · {task.state}</Text>}
-    </View>
-    {task.progress && <View style={{ gap: 7 }}>
+    </View>}
+    {!stale && task.meshTaskId && task.protocol !== "a2a" && <View style={{ gap: 5 }}>
+      <Text style={heading}>{coverage(task)}</Text>
+      {task.checkpoint?.capturedAt && Number.isFinite(Date.parse(task.checkpoint.capturedAt)) &&
+        <Text style={muted}>Captured {age(task.checkpoint.capturedAt)} · {new Date(task.checkpoint.capturedAt).toLocaleString()}</Text>}
+      {task.checkpoint && <Text style={muted}>Excluded · {task.checkpoint.omissions?.join(", ") ||
+        (task.checkpoint.omissions ? "None reported" : "Unknown")}</Text>}
+      {task.workAtRisk && <Text style={{ ...normal, color: colors.statusWarning }}>Newer work at risk · Waiting for a safe checkpoint</Text>}
+      <Text style={muted}>Resume requires a compatible host, fresh grants and proof the previous worker cannot write.</Text>
+    </View>}
+    {!stale && task.progress && <View style={{ gap: 7 }}>
       <Text style={heading}>Reported · {task.progress.phase}</Text>
       {task.progress.milestones.map(m => <View key={m.id} style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
         <Icon name={m.done ? "CircleCheck" : "Circle"} color={m.done ? colors.statusSuccess : colors.foregroundMuted} size={15} />
@@ -186,9 +267,9 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
         <TaskStatus theme={theme} task={link} />
       </Pressable>;
     })}
-    {!stale && !run.schedule && task.state === "ready" && !task.attempts.length && <StartTask run={run} task={task} />}
-    {!stale && task.meshTaskId && props.renderTask?.(task.meshTaskId)}
-    {task.attempts.map((attempt, i) => <Text key={attempt.meshTaskId} selectable style={muted}>
+    {!stale && !task.stale && !run.schedule && task.state === "ready" && !task.attempts.length && <StartTask run={run} task={task} />}
+    {!stale && !task.stale && task.meshTaskId && props.renderTask?.(task.meshTaskId)}
+    {!stale && task.attempts.map((attempt, i) => <Text key={attempt.meshTaskId} selectable style={muted}>
       Attempt {i + 1} · {attempt.peerId}{attempt.agentId && " · " + attempt.agentId} · {attempt.state}
     </Text>)}
     {task.protocol === "a2a" ? <Text style={muted}>A2A service · {member?.service} · Status only</Text>

@@ -19,12 +19,12 @@ const colors = { surface0: "#111", surface1: "#222", surface2: "#333", foregroun
 function install(t) {
   const parts = new Map();
   const calls = [];
-  let notify, push, root, wrapped = false;
+  let notify, push, root, wrapped = false, status = "live";
   const add = item => { parts.set(item.id, item.Component); return () => parts.delete(item.id); };
   const contribute = entry("index.client.tsx", {
     "@tanstack/react-query": query,
     "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
-    "@getpaseo/plugin/client/ui": { ComposerPill: "ComposerPill", ScrollView: "ScrollView", useToast: () => ({}) },
+    "@getpaseo/plugin/client/ui": { ComposerPill: "ComposerPill", ScrollView: "ScrollView", SettingsInput: "SettingsInput", useToast: () => ({}) },
     "@getpaseo/plugin/client": {
       useWorkspace: (id, select) => select({ id, name: "Workspace" }),
       useAgent: (id, select) => select({ id, title: "Review", workspaceId: "workspace1", metadata: { "agentmesh.wrap": wrapped } }),
@@ -32,11 +32,17 @@ function install(t) {
       useSubscription(contract, input, onEvent) {
         assert.equal(contract.name, "mesh.events");
         push = (tasks, runs, version) => onEvent(contract.event.parse({ tasks, runs, ...version }));
-        return { status: "live" };
+        return { status };
       },
       useRpc: contract => async input => {
         calls.push([contract.name, input]);
         if (contract.name === "mesh.task-action") return { entries: ["Review complete"] };
+        if (contract.name === "mesh.recovery" && input.action === "inspect") return contract.output.parse({
+          status: "inspected", base: "a".repeat(40), tree: "b".repeat(40), digest: "c".repeat(64), availability: "portable",
+          brief: { goal: "Protect checkout", task: "Guard retries", decisions: [{ decision: "Unique key", rationale: "Prevent duplicates" }],
+            criteria: [], questions: [], checks: [{ input: "checkout", result: "pending" }], inputs: [], milestones: [],
+            nextAction: "Prove atomicity", effects: [], omissions: [] },
+        });
         if (contract.name === "mesh.peers") return { ready: true, localPeerId: "local", peers: [] };
         return { ok: true };
       },
@@ -56,7 +62,7 @@ function install(t) {
     assert.equal(notify, undefined);
   });
   return {
-    calls, notify, wrap() { wrapped = true; },
+    calls, notify, connection(value) { status = value; }, wrap() { wrapped = true; },
     send: (tasks, runs, version) => act(async () => push(tasks, runs, version)),
     async show(id, compact = false, extra = {}) {
       const Component = typeof id === "string" ? parts.get(id) : id;
@@ -192,4 +198,145 @@ for (const compact of [true,false]) test("coordination shows the blocker and req
   assert.deepEqual(ui.calls.at(-1), ["mesh.coordinate", { attempt: "second", version: waiting.version, action: "queue" }]);
   await ui.send([], [], { coordination: [] });
   assert.doesNotMatch(text(view), /requester|devbox|Review overlap/);
+});
+
+const decisionRun = {
+  id: "ce3fdec2-2563-42ba-9411-bea5a78068d3", lead: "agent1", owner: "lead", title: "Protect checkout",
+  revision: 1, total: 2, completed: 0, workspaceId: "workspace1",
+  members: [{ id: "dev", provider: "codex", role: "Developer", peerId: "old" }, { id: "qa", role: "QA", peerId: "test" }],
+  tasks: [
+    { id: "check", title: "Test checkout", memberId: "qa", projectId: "repo", waiting: ["api"], requires: ["api"], attempts: [], state: "blocked" },
+    { id: "api", title: "Guard retries", memberId: "dev", projectId: "repo", state: "input_required", waiting: [], requires: [],
+      currentPeer: "builder", confirmedProvider: "pi", protocol: "mcp", meshTaskId: "task1", updatedAt: "2026-12-16T01:09:00Z",
+      attempts: [{ meshTaskId: "earlier", state: "failed", peerId: "old", agentId: "old-worker" },
+        { meshTaskId: "task1", state: "input_required", peerId: "builder", agentId: "current-worker" }] },
+  ],
+};
+function button(view, label) {
+  return view.root.findAllByType("Pressable").find(p => p.props.accessibilityLabel === label);
+}
+const press = (view, label) => act(async () => button(view, label).props.onPress());
+
+for (const compact of [false, true]) test("run decision reveals the affected branch, owner and last confirmed evidence · " + compact, async t => {
+  const ui = install(t);
+  const view = await ui.show("mesh-tasks", compact);
+  await ui.send([task], [decisionRun]);
+  assert.match(text(view), /Last confirmed update/);
+  assert.match(text(view), /Next decision/);
+  assert.match(text(view), /Review input · Guard retries/);
+  assert.match(text(view), /Affected · Test checkout/);
+  assert.match(text(view), /Single-machine dependency · builder/);
+  await press(view, "Review input · Guard retries");
+  for (const mode of ["Machines", "Dependencies", "Team"]) {
+    await press(view, mode);
+    assert.match(text(view), /Developer · builder/);
+    assert.match(text(view), /Requested · codex/);
+    assert.match(text(view), /Confirmed · pi/);
+    assert.match(text(view), /Capability · MCP/);
+    assert.match(text(view), /Attempt 1 · old · old-worker · failed/);
+    assert.ok(button(view, "Allow"));
+    assert.equal(view.root.findAllByType("Pressable").filter(p =>
+      p.props.accessibilityLabel === (compact ? "Guard retries" : "Inspect Guard retries · api")).length, 1);
+  }
+});
+
+for (const compact of [true, false]) test("recovery evidence requires an independent acknowledgement and shows age and omissions · " + compact, async t => {
+  const ui = install(t);
+  const view = await ui.show("mesh-tasks", compact);
+  const checkpoint = { base: "a".repeat(40), tree: "b".repeat(40), digest: "c".repeat(64), availability: "portable",
+    capturedAt: new Date(Date.now() - 5 * 60_000).toISOString(), omissions: ["Build output"] };
+  const render = patch => ui.send([], [{ ...decisionRun, tasks: [decisionRun.tasks[0], { ...decisionRun.tasks[1], ...patch }] }]);
+  await render({ checkpoint });
+  await press(view, compact ? "Guard retries" : "Inspect Guard retries · api");
+  assert.match(text(view), /No verified checkpoint/);
+  assert.doesNotMatch(text(view), /Verified off machine|Verified portable copy/);
+  await render({ checkpoint: { ...checkpoint, availability: "local" } });
+  assert.match(text(view), /Local only/);
+  await render({ checkpoint: { ...checkpoint, acknowledgedAt: new Date().toISOString() }, workAtRisk: true });
+  assert.match(text(view), /Verified off machine/);
+  assert.match(text(view), /5 min ago/);
+  assert.match(text(view), /Excluded · Build output/);
+  assert.match(text(view), /Newer work at risk/);
+  assert.match(text(view), /Resume requires/);
+  await press(view, "Inspect saved brief");
+  assert.match(text(view), /Saved brief · Untrusted notes/);
+  assert.match(text(view), /Unique key · Prevent duplicates/);
+  assert.match(text(view), /Next action · Prove atomicity/);
+  await render({ checkpoint: { ...checkpoint, availability: "local" } });
+  assert.doesNotMatch(text(view), /Prove atomicity|Unique key/);
+  await render({ checkpoint: undefined, protocol: "a2a" });
+  assert.match(text(view), /Status only/);
+  assert.ok(!button(view, "Request checkpoint"));
+});
+
+test("notification opens the matching task and a historical tap cannot approve the new attempt", async t => {
+  const ui = install(t);
+  let location;
+  const params = { runId: decisionRun.id, taskId: "api", meshTaskId: "task1" };
+  ui.notify({ event: { data: params }, openScreen: target => location = target });
+  assert.deepEqual(location, { screenId: "mesh", params });
+  const view = await ui.show("mesh", true, location);
+  await ui.send([task], [decisionRun]);
+  assert.match(text(view), /Confirmed · pi/);
+  assert.ok(button(view, "Allow"));
+  const replacement = { ...decisionRun.tasks[1], meshTaskId: "another" };
+  await ui.send([{ ...task, meshTaskId: "another" }], [{ ...decisionRun, tasks: [replacement] }]);
+  assert.match(text(view), /attempt is no longer current/i);
+  assert.ok(!button(view, "Allow"));
+  await ui.send([], []);
+  assert.doesNotMatch(text(view), /Guard retries|Check changes|Confirmed · pi/);
+});
+
+for (const compact of [false,true]) test("a disconnected graph retains its blocked path and drops sensitive details through revocation · " + compact, async t => {
+  const ui = install(t);
+  const view = await ui.show("mesh-tasks", compact);
+  const streamId = "cafef00d-2222-4222-8222-111111111111";
+  const source = [decisionRun.tasks[0], { ...decisionRun.tasks[1], workReceipts: [streamId], progress: { phase: "Private phase", milestones: [] } }];
+  const run = { ...decisionRun, tasks: source };
+  await ui.send([task], [run], { streamId, revision: 1 });
+  await press(view, compact ? "Guard retries" : "Inspect Guard retries · api");
+  assert.match(text(view), /Private phase/);
+  assert.ok(button(view, "Allow"));
+  ui.connection("error");
+  await ui.show("mesh-tasks", compact);
+  assert.match(text(view), /Disconnected/);
+  assert.match(text(view), /Waiting for Guard retries/);
+  assert.doesNotMatch(text(view), /Check changes|Private phase|old-worker|Work receipts/);
+  for (const label of ["Allow", "Request checkpoint", "Cancel", "Run tools", "Review recovery"]) assert.ok(!button(view, label));
+  ui.connection("live");
+  await ui.show("mesh-tasks", compact);
+  assert.ok(!button(view, "Allow"));
+  const fresh = "cafef00d-2222-4222-8222-111111111112";
+  await ui.send([], [], { streamId: fresh, revision: 1 });
+  await ui.send([task], [run], { streamId, revision: 2 });
+  assert.doesNotMatch(text(view), /Guard retries|Private phase|Check changes|old-worker/);
+});
+
+test("a stale worker cannot approve a pending request but an independently saved working task can be reviewed", async t => {
+  const ui = install(t);
+  const view = await ui.show("mesh-tasks");
+  const copy = { base: "a".repeat(40), tree: "b".repeat(40), digest: "c".repeat(64), capturedAt: "2026-12-15T12:00:00Z",
+    acknowledgedAt: "2026-12-15T12:00:00Z", availability: "portable" };
+  const render = state => ui.send([task], [{ ...decisionRun, tasks: [{ ...decisionRun.tasks[1], stale: true, checkpoint: copy, state }] }]);
+  await render("input_required");
+  await press(view, "Inspect Guard retries · api");
+  for (const label of ["Allow", "Request checkpoint", "Cancel", "Review recovery"]) assert.ok(!button(view, label), label);
+  await render("working");
+  assert.match(text(view), /Waiting for stop confirmation/);
+  assert.ok(button(view, "Review recovery"));
+  assert.ok(!button(view, "Confirm recovery"));
+});
+
+test("Overview and workspace panel resolve the same run and decision", async t => {
+  const ui = install(t);
+  const dashboard = await ui.show("mesh");
+  await ui.send([task], [decisionRun]);
+  await press(dashboard, "Open assignment · Guard retries");
+  assert.match(text(dashboard), /Confirmed · pi/);
+  let route;
+  const panel = await ui.show("mesh-tasks", true, { openScreen: location => route = location });
+  await ui.send([task], [decisionRun]);
+  await press(panel, "Review input · Guard retries");
+  await press(panel, "Open in Teams");
+  assert.deepEqual(route, { screenId: "mesh", params: { runId: decisionRun.id, taskId: "api", meshTaskId: "task1" } });
 });

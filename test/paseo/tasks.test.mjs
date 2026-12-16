@@ -264,6 +264,15 @@ test("operator dispatch starts one eligible assignment and refuses a repeated st
   assert.deepEqual(await a.server.rpc("mesh.start-assignment", input), { started: true });
   await assert.rejects(a.server.rpc("mesh.start-assignment", input));
   assert.equal(created.length, count + 2);
+  const snapshots = [];
+  t.after(await a.server.subscribe("mesh.events", row => snapshots.push(row)));
+  const meshTaskId = snapshots.at(-1).runs[0].tasks[0].meshTaskId;
+  await a.server.rpc("mesh.task-action", { meshTaskId, action: "cancel" });
+  await t.waitFor(() => assert.ok(a.server.alerts.length));
+  const params = { runId: input.runId, taskId: input.taskId, meshTaskId };
+  assert.deepEqual(a.server.alerts.at(-1).data, params);
+  assert.deepEqual(a.server.alerts.at(-1).open, { type: "screen", screenId: "mesh", params });
+  assert.doesNotMatch(JSON.stringify(a.server.alerts), /Run checks|Verify/);
 });
 
 test("Paseo shows authorized competition, rejects stale decisions and removes revoked claims", async t => {
