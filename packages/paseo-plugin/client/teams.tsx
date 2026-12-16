@@ -161,6 +161,8 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
       <Text style={muted}>Requested · {member?.provider ?? "Host default"}</Text>
       <Text style={normal}>Confirmed · {task.confirmedProvider ?? "Unknown"}</Text>
       {task.updatedAt && <Text style={muted}>Updated · {new Date(task.updatedAt).toLocaleString()}</Text>}
+      {!!task.workReceipts?.length && <Text selectable style={{ color: colors.foregroundMuted }}>Work receipts · {task.workReceipts.join(", ")}</Text>}
+      {task.similarGoal && <Text style={{ color: colors.statusWarning }}>A task with the same title is active. Check for duplicate work.</Text>}
       {task.workBlocked && <Text style={{ color: colors.statusWarning }}>Ownership conflict · review with the coordinator before replanning.</Text>}
       {!run.schedule && task.baseCommit && <Text selectable style={{ color: colors.foregroundMuted }}>
         {task.baseCommit} · {task.writes?.join(", ") || "Entire repository"} {task.contracts?.join(", ")}
@@ -216,8 +218,10 @@ function ReviewPlan({ run, theme: { colors } }: Props & { run: Run }) {
         const m = run.members.find(item => item.id === t.memberId);
         return <View key={t.id} style={{ gap: 4 }}>
           <Text style={{ color: colors.foreground }}>{t.title} · {m?.provider} on {m?.peerId} via {m?.service ?? "paseo"}</Text>
+          {t.similarGoal && <Text style={detail}>Same title as active work · check for duplication before approval.</Text>}
           <Text selectable style={detail}>{t.projectId} · {t.baseCommit}</Text>
           <Text style={detail}>Writes · {t.writes?.join(", ") || "Entire project"} · Contracts · {t.contracts?.join(", ") || "None declared"}</Text>
+          {!!t.workReceipts?.length && <Text selectable style={detail}>Work receipts · {t.workReceipts.join(", ")}</Text>}
           <Text style={detail}>Checks · {t.criteria?.join(", ")} · Requires · {t.requires.join(", ") || "None"}</Text>
         </View>;
       })}

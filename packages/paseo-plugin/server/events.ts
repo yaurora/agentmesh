@@ -11,6 +11,9 @@ function view(record: MeshTaskRecord): Task {
     meshTaskId: record.meshTaskId, state: record.state, protocol: record.protocol, direction: record.direction,
     peerId: outbound ? record.calleePeerId : record.callerPeerId, projectId: record.projectId,
     agentId: outbound ? record.callerAgentId : record.localAgentId, workspaceId: record.localWorkspaceId,
+    ownership: record.waitingForCoordinator ? "waiting" : record.workDrift ? "drift" :
+      record.work && !record.stopReported && !record.retired && ["failed","completed","canceled"].includes(record.state)
+        ? "unconfirmed" : undefined,
     lastSummary: record.lastSummary, git: record.git, pendingPermission: record.pendingPermission,
   };
 }
@@ -87,8 +90,8 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
     const run = await tasks.plan(lead, {
       title,
       members: assignments.map(({ role, peerId, provider, service }, i) => ({ id: "worker-" + i, role, peerId, provider, service })),
-      tasks: assignments.map(({ title, projectId, requires, parentId, baseCommit, writes, contracts }, i) => ({
-        id: "task-" + i, title, projectId, requires, parentId, baseCommit, writes, contracts, memberId: "worker-" + i,
+      tasks: assignments.map(({ title, projectId, requires, parentId, baseCommit, writes, contracts, workReceipts }, i) => ({
+        id: "task-" + i, title, projectId, requires, parentId, baseCommit, writes, contracts, workReceipts, memberId: "worker-" + i,
       })),
     }, current.agent.workspaceId);
     return { id: run.id };

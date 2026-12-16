@@ -68,6 +68,10 @@ export function TaskCard({ task, theme, navigation, workspaceId, layout }: CardP
         <Text style={{ ...small, color }}>{task.state.replace("_", " ")}</Text>
       </View>
       <Text style={small}>{task.direction} · {task.protocol.toUpperCase()} · {meshTaskId.slice(0, 10)}</Text>
+      {task.ownership && <Text style={{ color: colors.statusWarning }}>
+        {task.ownership === "waiting" ? "Waiting for coordinator" : task.ownership === "drift"
+          ? "Review scope drift" : "Waiting for stop confirmation"}
+      </Text>}
       {git && <Text selectable style={small}>
         {[git.branch, git.headSha?.slice(0, 8), git.dirty === undefined ? null : git.dirty ? "Modified" : "Clean", git.diffStat].filter(Boolean).join(" · ")}
       </Text>}

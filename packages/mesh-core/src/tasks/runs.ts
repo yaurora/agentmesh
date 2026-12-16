@@ -29,6 +29,7 @@ const job = z.strictObject({
   id: teamId, memberId: teamId, title: label, projectId: teamId, parentId: teamId.optional(),
   baseCommit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).optional(),
   criteria: z.array(label).max(32).optional(),
+  workReceipts: workScope.shape.workReceipts.optional(),
   writes: workScope.shape.writes.optional(),
   contracts: workScope.shape.contracts.optional(),
   requires: z.array(teamId).max(64).default([]),

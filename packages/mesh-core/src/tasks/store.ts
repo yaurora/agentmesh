@@ -40,6 +40,8 @@ export interface MeshTaskRecord {
   scheduledBase?: string;
   requestedProvider?: string;
   workAuthority?: string;
+  workDrift?: boolean;
+  waitingForCoordinator?: boolean;
   workBlocked?: boolean;
   requestDigest?: string;
   work?: WorkClaim;
@@ -90,6 +92,8 @@ function valid(row: unknown): row is MeshTaskRecord {
     (row.scheduledBase === undefined || (typeof row.scheduledBase === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(row.scheduledBase))) &&
     (row.requestedProvider === undefined || teamId.safeParse(row.requestedProvider).success) &&
     (row.workAuthority === undefined || teamId.safeParse(row.workAuthority).success) &&
+    (row.workDrift === undefined || typeof row.workDrift === "boolean") &&
+    (row.waitingForCoordinator === undefined || typeof row.waitingForCoordinator === "boolean") &&
     (row.workBlocked === undefined || typeof row.workBlocked === "boolean") &&
     (row.requestDigest === undefined || (typeof row.requestDigest === "string" && /^[a-f0-9]{64}$/.test(row.requestDigest))) &&
     (row.work === undefined ? row.workVersion === undefined : workClaim.safeParse(row.work).success && teamId.safeParse(row.workVersion).success) &&

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { MeshTaskStore, type MeshTaskRecord } from "../src/index.js";
+import { MeshTaskStore, MeshError, type MeshTaskRecord } from "../src/index.js";
 import { startNode } from "./seam.js";
 
 test("both directions survive concurrent durable commits and host reload", async t => {
@@ -309,7 +309,9 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { writeFile } from "node:fs/promises";
 
-for (const coordinated of [false,true]) test((coordinated ? "Coordinated " : "") + "verified checkpoint recovery requires retirement and restores a single new isolated attempt", async t => {
+for (const mode of ["unmanaged", "coordinated", "rejected"])
+test(mode + " verified checkpoint recovery preserves a single attempt and settles known refusals", async t => {
+  const coordinated = mode !== "unmanaged";
   const {a,b} = await taskPair(t,true,coordinated);
   const cwd = join(b.node.dataDir, "repo"), restored = join(b.node.dataDir, "fresh");
   const git = (...args: string[]) => promisify(execFile)("git",args,{cwd:b.node.dataDir});
@@ -336,6 +338,14 @@ for (const coordinated of [false,true]) test((coordinated ? "Coordinated " : "")
   a.config.recovery[0]!.repositoryId = "example";
   const plan = await a.tasks.prepareRecovery(meshTaskId,destination);
   await assert.rejects(a.tasks.recover(plan.confirmation,false));
+  if (mode === "rejected") {
+    b.host.spawnAgent = async () => { throw new MeshError("SPAWN_REJECTED", "Provider refused"); };
+    await assert.rejects(a.tasks.recover(plan.confirmation,true));
+    assert.deepEqual(a.tasks.coordination().map(row => row.state), ["released", "stopped"]);
+    assert.ok(b.store.admission.reservations(run.id).every(r => r.settled));
+    assert.equal(a.tasks.teams()[0]?.tasks[0]?.state, "failed");
+    return;
+  }
   const result = await Promise.allSettled([a.tasks.recover(plan.confirmation,true),a.tasks.recover(plan.confirmation,true)]);
   assert.ok(result.some(r => r.status === "fulfilled"));
   assert.equal(b.host.spawns.length,2);

@@ -44,11 +44,14 @@ export function CoordinationCard({ work, rows, theme: { colors, fontSize }, layo
     <Text selectable style={small}>{work.worker} · {work.writes.join(", ") || "Entire repository"}</Text>
     {!!work.contracts.length && <Text style={small}>Shared resources · {work.contracts.join(", ")}</Text>}
     {!!work.related?.length && <Text style={normal}>Same task title · check for duplicate work before continuing.</Text>}
-    {blockers.map(row => <Text key={row.attempt} style={normal}>
+    {blockers.map(row => <Text selectable key={row.attempt} style={normal}>
       {row.state === "released" ? "Review accepted base" : "Owner"} · {row.session} on {row.worker}
-      {row.acceptedBase && " · " + row.acceptedBase}
+      {row.acceptedBase && " · " + row.acceptedBase + " · Receipt " + row.version}
     </Text>)}
     <Text style={small}>Base {work.base.slice(0, 10)} · Updated {new Date(work.updated).toLocaleString()}</Text>
+    {work.drifted && work.state !== "released" && <Text style={small}>Entire repository held until changes are reconciled.</Text>}
+    {work.decision && work.decision !== "consolidate" && <Text selectable style={small}>Work receipt · {work.version}</Text>}
+    {work.decidedBy && <Text style={small}>Decision by authority · {work.decidedBy}</Text>}
     {work.acceptedBase && <Text selectable style={small}>Accepted commit · {work.acceptedBase}</Text>}
     {openTask && button("Open task", openTask)}
     {work.state === "blocked" && !work.decision && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>

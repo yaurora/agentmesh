@@ -6,7 +6,7 @@ const task = z.object({
   agentId: z.string().optional(), workspaceId: z.string().optional(),
   direction: z.enum(["inbound", "outbound"]), protocol: z.enum(["mcp", "a2a"]),
   state: z.enum(["submitted", "working", "input_required", "completed", "failed", "canceled"]),
-  lastSummary: z.string().optional(),
+  ownership: z.enum(["waiting","unconfirmed","drift"]).optional(), lastSummary: z.string().optional(),
   git: z.object({
     branch: z.string().optional(), headSha: z.string().optional(), dirty: z.boolean().optional(),
     diffStat: z.string().optional(),
@@ -28,8 +28,8 @@ const run = z.object({
     id: z.string(), memberId: z.string(), projectId: z.string(), parentId: z.string().optional(),
     protocol: z.enum(["mcp","a2a"]).optional(), meshTaskId: z.string().optional(), agentId: z.string().optional(), confirmedProvider: z.string().optional(),
     updatedAt: z.string().optional(), baseCommit: z.string().optional(), criteria: z.array(z.string()).optional(),
-    writes: z.array(z.string()).optional(), contracts: z.array(z.string()).optional(),
-    workBlocked: z.boolean().optional(), stale: z.boolean().optional(), currentPeer: z.string().optional(),
+    workReceipts: z.array(z.uuid()).optional(), writes: z.array(z.string()).optional(), contracts: z.array(z.string()).optional(),
+    similarGoal: z.boolean().optional(), workBlocked: z.boolean().optional(), stale: z.boolean().optional(), currentPeer: z.string().optional(),
     relayed: z.object({ peerId: z.string(), role: z.string(), provider: z.string().optional(), phase: z.string(), state: z.string(), asOf: z.string() }).optional(),
     checkpoint: z.object({ base: z.string(), tree: z.string(), digest: z.string(), availability: z.enum(["local","portable"]) }).optional(),
     progress: z.object({ phase: z.string(), milestones: z.array(z.object({ id: z.string(), done: z.boolean() })) }).optional(),
@@ -42,7 +42,7 @@ const work = z.object({
   attempt: z.string(), version: z.uuid(), worker: z.string(), projectId: z.string(), repositoryId: z.string(),
   session: z.string(), caller: z.string(), state: z.enum(["active","blocked","stopped","released","drift","unused"]),
   writes: z.array(z.string()), contracts: z.array(z.string()), blockedBy: z.array(z.string()),
-  acceptedBase: z.string().optional(), related: z.array(z.string()).optional(),
+  decidedBy: z.string().optional(), drifted: z.boolean().optional(), acceptedBase: z.string().optional(), related: z.array(z.string()).optional(),
   decision: z.string().optional(), base: z.string(), head: z.string().optional(), updated: z.string(),
   assignment: z.object({ runId: z.string(), taskId: z.string() }).optional(),
 });
@@ -79,6 +79,7 @@ export const createRunRpc = defineRpc({
     assignments: z.array(z.strictObject({
       peerId: identifier, service: identifier, projectId: identifier, role: title, title,
       baseCommit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).optional(),
+      workReceipts: z.array(z.uuid()).max(64).optional(),
       writes: z.array(z.string().max(240)).max(64).optional(), contracts: z.array(z.string().max(140)).max(32).optional(),
       provider: identifier.optional(), parentId: identifier.optional(), requires: z.array(identifier),
     })).min(1).max(64),

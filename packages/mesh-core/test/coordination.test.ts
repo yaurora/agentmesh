@@ -14,14 +14,15 @@ const coordination = {
   ],
 };
 
-async function network(t: TestContext) {
+async function network(t: TestContext, secondRepository = "checkout", scheduledCapacity = 4) {
   async function peer(id: string) {
     const node = await startNode(t, "tcp", id);
     const { dataDir, client } = node;
     await client.refresh();
     const host = new MemoryHost();
-    const config = { client, host, store: await MeshTaskStore.open(dataDir), coordination,
-      scheduledCapacity: 4, serviceName: "paseo", allowedProjectIds: ["alpha", "beta"] };
+    const config = { client, host, store: await MeshTaskStore.open(dataDir),
+      coordination: { ...coordination, projects: coordination.projects.map(p =>
+        p.peerId === "right" ? { ...p, repositoryId: secondRepository } : p) }, scheduledCapacity, serviceName: "paseo", allowedProjectIds: ["alpha", "beta"] };
     const tasks = new TaskCoordinator(config);
     const bridge = await startInspectionBridge({ ...config, tasks, dataDir, port: 0 });
     t.after(async () => { tasks.stop(); await bridge.close(); });
@@ -110,7 +111,7 @@ import { writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 
 test("an external rename outside the approved scope holds the writer and preserves both paths", async t => {
-  const { one, left, registry } = await network(t);
+  const { one, left, registry, two, right, dispatch } = await network(t);
   const cwd = join(left.node.dataDir, "checkout");
   const git = async (...args: string[]) => (await promisify(execFile)("git", ["-C",cwd,...args])).stdout.trim();
   await promisify(execFile)("git",["init","--template=","-q",cwd]);
@@ -125,7 +126,13 @@ test("an external rename outside the approved scope holds the writer and preserv
   await git("mv", "auth", "billing");
   await left.tasks.reconcile();
   assert.equal(registry.tasks.coordination()[0]?.state, "drift");
+  await assert.rejects(dispatch(two, right, "billing", ["billing"]), { code: "WORK_CONFLICT" });
   await assert.rejects(one.tasks.send(task.meshTaskId, "continue", "queue"));
+  await left.tasks.settle("agent-1", "completed", "Done");
+  await t.waitFor(() => assert.equal(one.tasks.store.get(task.meshTaskId)?.state, "failed"));
+  left.host.dead = true;
+  await left.tasks.reconcile();
+  await assert.rejects(dispatch(two, right, "billing-again", ["billing"]), { code: "WORK_CONFLICT" });
   assert.equal(await readFile(join(cwd,"billing"),"utf8"),"existing work");
   assert.equal(await git("status","--short"),"R  auth -> billing");
 });
@@ -159,8 +166,7 @@ test("the lead verifies the destination mapping before dispatch and scheduled pl
 });
 
 test("standalone writers use the host capacity and return only confirmed unused reservations", async t => {
-  const { one, left, registry, dispatch } = await network(t);
-  left.config.scheduledCapacity = 1;
+  const { one, left, registry, dispatch } = await network(t, "checkout", 1);
   await dispatch(one, left, "first", ["src/api"]);
   await assert.rejects(dispatch(one, left, "second", ["src/mobile"]));
   assert.equal(left.host.created.length, 1);
@@ -168,11 +174,56 @@ test("standalone writers use the host capacity and return only confirmed unused 
 });
 
 test("global environment and deployment targets serialize distinct repositories", async t => {
-  const { one, two, left, right, registry, dispatch } = await network(t);
-  for (const peer of [one, two, left, right, registry]) peer.config.coordination.projects[1]!.repositoryId = "other";
+  const { one, two, left, right, registry, dispatch } = await network(t, "other");
   await dispatch(one, left, "api", [], ["deployment:staging", "environment:qa"]);
   await assert.rejects(dispatch(two, right, "web", [], ["deployment:staging"]), { code: "WORK_CONFLICT" });
   await assert.rejects(dispatch(two, right, "qa", [], ["environment:qa"]), { code: "WORK_CONFLICT" });
   await dispatch(two, right, "disjoint", [], ["environment:other"]);
   assert.equal(right.host.created.length, 1);
+});
+
+test("a queued cross-repository consumer needs the approved producer receipt and a fresh decision", async t => {
+  const { one, two, left, right, registry, dispatch } = await network(t, "ui");
+  const owner = await dispatch(one, left, "producer", ["api"], ["contract:auth"]);
+  const consume = (idempotencyKey: string, workReceipts: string[]) => two.tasks.spawn("consumer", {
+    peerId: right.id, projectId: "beta", title: "Handle auth", prompt: "Implement", idempotencyKey,
+    writes: ["client"], contracts: ["contract:auth"], createWorktree: { action: "branch-off", baseBranch: base }, workReceipts,
+  });
+  await assert.rejects(consume("pending", []));
+  const pending = registry.tasks.coordination()[1]!;
+  const proposal = await registry.tasks.decideWork({ action: "queue", attempt: pending.attempt, version: pending.version });
+  await assert.rejects(consume("early", [proposal.version]));
+  await one.tasks.cancel(owner.meshTaskId);
+  left.host.dead = true;
+  await left.tasks.reconcile();
+  const stopped = registry.tasks.coordination()[0]!;
+  const accepted = await registry.tasks.decideWork({ action: "release", attempt: stopped.attempt, version: stopped.version, base });
+  await assert.rejects(consume("stale", [pending.version, accepted.version]));
+  await assert.rejects(consume("no-input", [proposal.version]));
+  await consume("approved", [proposal.version, accepted.version]);
+  assert.equal(right.host.created.length, 1);
+  assert.equal(right.host.spawns.length, 1);
+});
+
+test("authority operators see a matching title during plan review without reserving the preview", async t => {
+  const { one, left, registry, dispatch } = await network(t);
+  await dispatch(one, left, "first", ["api"]);
+  await registry.tasks.plan("lead", { title: "New plan", members: [{ id: "dev", role: "Dev", peerId: "left" }],
+    tasks: [{ id: "work", memberId: "dev", projectId: "alpha", title: "change", writes: ["other"],
+      baseCommit: base, requires: [] }] }, null);
+  assert.equal(registry.tasks.teams()[0]?.tasks[0]?.similarGoal, true);
+  assert.equal(registry.tasks.coordination().length, 1);
+  assert.equal(left.host.spawns.length, 1);
+});
+
+test("a lost standalone launch reply preserves one reservation after a restart", async t => {
+  const { one, left, registry, dispatch } = await network(t);
+  left.host.loseSpawnReply = true;
+  await assert.rejects(dispatch(one, left, "uncertain", ["api"]));
+  left.host.loseSpawnReply = false;
+  const resumed = new TaskCoordinator({ ...one.config, store: await MeshTaskStore.open(one.node.dataDir) });
+  await assert.rejects(dispatch({ ...one, tasks: resumed }, left, "uncertain", ["api"]));
+  assert.equal(left.host.created.length, 1);
+  assert.equal(left.host.spawns.length, 1);
+  assert.deepEqual(registry.tasks.coordination().map(row => row.state), ["active"]);
 });

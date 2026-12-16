@@ -115,7 +115,7 @@ function Dashboard(props: PluginScreenProps) {
       </View>}
       {tab === "Teams" && !!work.length && <>
         <Text accessibilityRole="header" style={section}>Project coordination</Text>
-        {work.filter(w => !["released","unused"].includes(w.state)).sort((a,b) =>
+        {work.filter(w => w.state !== "unused" && (w.state !== "released" || w.decision === "release")).sort((a,b) =>
           Number(b.attempt === review) - Number(a.attempt === review)).map(w => {
           const assignment = w.assignment;
           const local = assignment && live.runs.some(run => run.id === assignment.runId);
