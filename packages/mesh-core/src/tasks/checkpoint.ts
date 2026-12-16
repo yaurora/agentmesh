@@ -59,6 +59,19 @@ async function baseOf(cwd: string) {
   return objectId.parse(await git(cwd, ["rev-parse", "--verify", "HEAD"]));
 }
 
+// Compare committed, staged, unstaged and untracked paths without refreshing the index.
+export async function changedPaths(cwd: string, base: string) {
+  const head = await baseOf(cwd);
+  objectId.parse(base);
+  await git(cwd, ["merge-base", "--is-ancestor", base, head]);
+  const results = await Promise.all([
+    git(cwd, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base, "--"]),
+    git(cwd, ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base, "--"]),
+    git(cwd, ["ls-files", "-z", "--others", "--exclude-standard"]),
+  ]);
+  return new Set(results.flatMap(output => output.split("\0").filter(Boolean)));
+}
+
 // Compute the actual Git tree without writing to the user's object store, index or checkout.
 async function treeOf(cwd: string, base: string, files: Edit[]) {
   const objects = await git(cwd, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]);

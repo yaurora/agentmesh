@@ -1,3 +1,4 @@
+import { reportWork, transfer, workClaim, type CoordinationPolicy } from "../delivery/coordination.js";
 import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -24,6 +25,8 @@ export interface RecoveryGrant {
   mode: "local" | "portable";
 }
 interface Config {
+  scheduledCapacity?: number;
+  coordination?: CoordinationPolicy | undefined;
   client: AgentMeshClient;
   store: MeshTaskStore;
   host: TaskHost;
@@ -125,6 +128,9 @@ export class Recovery {
     const { run, row, grant, task } = this.source(taskId);
     if (!row.checkpoint || row.checkpoint.repositoryId !== grant.repositoryId || row.checkpoint.digest !== digest || row.lastSeq !== review.seq ||
         review.revision !== run.revision || row.state !== "failed" || review.expires < Date.now()) block();
+    const policy = this.config.coordination;
+    if (row.workAuthority !== policy?.authority || (policy && !policy.projects.some(p =>
+        p.peerId === target.peerId && p.projectId === target.projectId && p.repositoryId === grant.repositoryId))) block();
     const destinationGrant = this.grant(target.peerId, target.projectId);
     if (destinationGrant.repositoryId !== grant.repositoryId || (row.checkpoint.availability === "portable" &&
         (grant.mode !== "portable" || destinationGrant.mode !== "portable"))) block();
@@ -135,13 +141,14 @@ export class Recovery {
       meshTaskId, projectId: target.projectId, provider: target.provider, assignment: row.assignment,
       repositoryId: grant.repositoryId, portable: !!snapshot,
     });
-    if (check.version !== 1 || check.calleePeerId !== target.peerId) block();
-    const isolated = snapshot && target.peerId !== row.calleePeerId &&
+    if (check.version !== 1 || check.calleePeerId !== target.peerId || check.authority !== this.config.coordination?.authority) block();
+    const isolated = !this.config.coordination && snapshot && target.peerId !== row.calleePeerId &&
       await this.config.host.verifyIsolation?.({ peerId: row.calleePeerId, meshTaskId: taskId,
         runId: run.id, taskId: task.id, challenge: meshTaskId });
     if (!isolated) {
       const receipt = await client.callMcp(row.calleePeerId, row.calleeServiceName, "mesh_retire", {
         meshTaskId: taskId, repositoryId: grant.repositoryId, digest,
+        transfer: { replacement: meshTaskId, destination: target.peerId, projectId: target.projectId, digest },
       });
       if (receipt.meshTaskId !== taskId || receipt.calleePeerId !== row.calleePeerId || receipt.retired !== true ||
           receipt.digest !== digest) block("Waiting for stop confirmation.");
@@ -149,7 +156,7 @@ export class Recovery {
     if (this.source(taskId).run.revision !== review.revision || review.expires < Date.now()) block();
     const now = new Date().toISOString();
     const next: MeshTaskRecord = {
-      meshTaskId, callerPeerId: row.callerPeerId, callerAgentId: run.lead, callerServiceName: this.config.serviceName,
+      ...(policy && { workAuthority: policy.authority }), meshTaskId, callerPeerId: row.callerPeerId, callerAgentId: run.lead, callerServiceName: this.config.serviceName,
       direction: "outbound", protocol: "mcp", calleePeerId: target.peerId, calleeServiceName: row.calleeServiceName,
       projectId: target.projectId, assignment: row.assignment!, lastSeq: 0, state: "submitted", createdAt: now, updatedAt: now,
       ...(run.workspaceId ? { localWorkspaceId: run.workspaceId } : {}),
@@ -157,7 +164,7 @@ export class Recovery {
     await store.replaceAttempt(row, next);
     this.local();
     const result = await client.callMcp(target.peerId, row.calleeServiceName, "mesh_restore", {
-      meshTaskId, prior: taskId, projectId: target.projectId, repositoryId: grant.repositoryId,
+      meshTaskId, authority: policy?.authority, prior: taskId, projectId: target.projectId, repositoryId: grant.repositoryId,
       provider: target.provider, assignment: next.assignment, callerServiceName: this.config.serviceName,
       digest, snapshot, title: task.title, criteria: task.criteria ?? [], progress: row.progress,
     });
@@ -173,7 +180,9 @@ export class Recovery {
     if (grant.repositoryId !== args.repositoryId || !this.config.allowedProjectIds.includes(projectId)) block();
     if (name === "mesh_check_team") {
       if (args.portable && grant.mode !== "portable") block();
-      return { version: 1, calleePeerId };
+      if (this.config.coordination && !this.config.coordination.projects.some(p =>
+          p.peerId === calleePeerId && p.projectId === projectId && p.repositoryId === grant.repositoryId)) block();
+      return { version: 1, calleePeerId, authority: this.config.coordination?.authority };
     }
     if (name === "mesh_restore") {
       const assignment = assignmentSchema.parse(args.assignment);
@@ -194,6 +203,30 @@ export class Recovery {
         calleePeerId, callerPeerId: peerId, calleeServiceName: this.config.serviceName,
         callerServiceName: teamId.parse(args.callerServiceName), createdAt: now, updatedAt: now, lastSeq: 0,
       };
+      const policy = this.config.coordination;
+      if (args.authority !== policy?.authority) block();
+      if (policy) {
+        if (!policy.projects.some(p => p.peerId === calleePeerId && p.projectId === projectId && p.repositoryId === grant.repositoryId)) block();
+        const admitted = await store.admission.reserve({ meshTaskId: id, runId: assignment.runId,
+          taskId: assignment.taskId, peerId: calleePeerId, provider, projectId, baseCommit: snapshot.base },
+          () => ({ capacity: this.config.scheduledCapacity ?? 1 }));
+        if (!admitted) block();
+        const request = { replacement: id, destination: calleePeerId, projectId, digest,
+          prior: args.prior, caller: peerId, assignment, base: snapshot.base };
+        const result = await (policy.authority === calleePeerId
+          ? store.registry.replace(policy, calleePeerId, request)
+          : this.config.client.callMcp(policy.authority, "paseo", "mesh_replace_work", { transfer: request }))
+          .catch(async error => {
+            await store.admission.settle(id, () => ({ terminal: true }));
+            throw error;
+          });
+        const claim = workClaim.parse(result.claim);
+        if (claim.worker !== calleePeerId || claim.projectId !== projectId || claim.repositoryId !== grant.repositoryId ||
+            claim.caller !== peerId || claim.attempt !== id || result.state !== "active" || claim.authority !== policy.authority ||
+            !policy.projects.some(p => p.peerId === calleePeerId && p.projectId === projectId && p.repositoryId === claim.repositoryId)) block();
+        next.work = claim;
+        next.workVersion = z.uuid().parse(result.version);
+      }
       await store.put(next);
       this.local();
       const work = await host.createWorkspace({ projectId, action: "branch-off", baseBranch: snapshot.base });
@@ -217,6 +250,15 @@ export class Recovery {
     if (name === "mesh_retire") {
       if (agent.state !== "closed" || row.state !== "failed" || row.checkpoint?.repositoryId !== grant.repositoryId || args.digest !== row.checkpoint.digest)
         block("Waiting for stop confirmation.");
+      if (row.work || this.config.coordination) {
+        const policy = this.config.coordination;
+        const target = transfer.parse(args.transfer);
+        if (!row.work || !policy || !row.workVersion || row.work.authority !== policy.authority ||
+            target.digest !== args.digest || row.work.repositoryId !== grant.repositoryId) block();
+        await reportWork(policy, store.registry, this.config.client, calleePeerId, {
+          attempt: id, version: row.workVersion, state: "stopped", transfer: target,
+        });
+      }
       await store.put({ ...row, retired: true });
       return { meshTaskId: id, calleePeerId, digest: row.checkpoint.digest, retired: true };
     }
@@ -225,6 +267,9 @@ export class Recovery {
       w.projectId === projectId && w.workspaceId === row.localWorkspaceId);
     if (!workspace?.cwd) block();
     const copy = await captureCheckpoint(workspace.cwd);
+    if (row.work && (copy.base !== row.work.base || (row.work.writes.length &&
+        copy.files.some(file => !row.work!.writes.some(path => file.path === path || file.path.startsWith(path + "/"))))))
+      block("Review changes outside the approved checkpoint scope.");
     const portable = grant.mode === "portable" && args.portable === true;
     const info = checkpointInfo.parse({ ...copy, repositoryId: grant.repositoryId, availability: portable ? "portable" : "local" });
     await persist(store, copy);

@@ -9,6 +9,13 @@ const tool = z.string().regex(/^[\w.-]+$/);
 export const meshSettings = defineSettings({
   id: "mesh", scope: "host", version: 1,
   schema: z.strictObject({
+    coordination: z.strictObject({
+      authority: z.string().regex(/^[\w-][\w.-]{0,127}$/),
+      projects: z.array(z.strictObject({
+        peerId: z.string().regex(/^[\w-][\w.-]{0,127}$/), projectId: z.string().regex(/^[\w-][\w.-]{0,127}$/),
+        repositoryId: z.string().regex(/^[\w-][\w.-]{0,127}$/),
+      })).min(1).max(256),
+    }).refine(v => new Set(v.projects.map(p => p.peerId + ":" + p.projectId)).size === v.projects.length).optional(),
     nodeTransport: z.enum(["auto", "unix", "tcp"]).default("auto"),
     nodePort: port.default(8080),
     nodeDataDir: path,

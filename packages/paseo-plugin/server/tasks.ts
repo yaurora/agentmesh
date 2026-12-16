@@ -1,6 +1,6 @@
 import { membershipTool } from "./membership";
 import { respondPermissionRpc } from "../shared/tasks";
-import { assignmentSchema, progressSchema, teamPlan, MeshError, type TaskCoordinator } from "@agentmesh/core";
+import { workScope, assignmentSchema, progressSchema, teamPlan, MeshError, type TaskCoordinator } from "@agentmesh/core";
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import type { registerBridge } from "./bridge";
@@ -8,6 +8,7 @@ import type { registerBridge } from "./bridge";
 const id = z.string().min(1).max(256);
 const spawnInput = z.strictObject({
   peerId: id, serviceName: id.optional(), projectId: id, title: id, prompt: z.string().min(1).max(48000),
+  writes: workScope.shape.writes.optional(), contracts: workScope.shape.contracts.optional(),
   assignment: assignmentSchema.optional(), workspaceId: id.optional(), idempotencyKey: id.optional(),
   createWorktree: z.strictObject({
     action: z.enum(["branch-off", "checkout"]), branchName: id.optional(), refName: id.optional(), baseBranch: id.optional(),

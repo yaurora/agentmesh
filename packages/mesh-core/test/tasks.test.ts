@@ -37,14 +37,16 @@ test("outbound MCP crosses the authenticated proxy route and never retries a pol
 
 import { TaskCoordinator } from "../src/index.js";
 
-async function taskPair(t: TestContext, portable = false) {
+async function taskPair(t: TestContext, portable = false, coordinated = false) {
   async function peer(id: string) {
     const node = await startNode(t, "tcp", id);
     const { dataDir, client } = node;
     await client.refresh();
     const host = new MemoryHost();
     const store = await MeshTaskStore.open(dataDir);
-    const config = { host, store, client, allowedProjectIds: ["alpha"], serviceName: "paseo",
+    const config = { host, store, client,
+      coordination: coordinated ? { authority: "a", projects: [
+        { peerId: "b", projectId: "alpha", repositoryId: "example" }] } : undefined, allowedProjectIds: ["alpha"], serviceName: "paseo",
       recovery: portable ? [{ peerId: id === "a" ? "b" : "a", projectId: "alpha", repositoryId: "example", mode: "portable" as const }] : [] };
     const tasks = new TaskCoordinator(config);
     const bridge = await startInspectionBridge({ ...config, tasks, dataDir, port: 0 });
@@ -307,17 +309,19 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { writeFile } from "node:fs/promises";
 
-test("verified checkpoint recovery requires retirement and restores a single new isolated attempt", async t => {
-  const {a,b} = await taskPair(t,true);
+for (const coordinated of [false,true]) test((coordinated ? "Coordinated " : "") + "verified checkpoint recovery requires retirement and restores a single new isolated attempt", async t => {
+  const {a,b} = await taskPair(t,true,coordinated);
   const cwd = join(b.node.dataDir, "repo"), restored = join(b.node.dataDir, "fresh");
   const git = (...args: string[]) => promisify(execFile)("git",args,{cwd:b.node.dataDir});
   await git("init","-q","--template=",cwd);
   await git("-C",cwd,"-c","user.name=Test","-c","user.email=test@localhost","commit","-qm","base","--allow-empty");
   await git("-C",cwd,"worktree","add","-q","--detach",restored,"HEAD");
   b.host.worktreePaths = [cwd,restored];
+  const baseBranch = (await git("-C",cwd,"rev-parse","HEAD")).stdout.trim();
   const run = await a.tasks.plan("lead", { title: "Recovery", members: [{ id:"dev",role:"Dev",peerId:"b" }],
-    tasks:[{ id: "fix", memberId:"dev", title:"Finish",projectId:"alpha", requires:[] }] },null);
-  const { meshTaskId } = await a.tasks.spawn("lead",{ ...spawn,assignment:{ runId:run.id,revision:1,taskId:"fix" } });
+    tasks:[{ id: "fix", memberId:"dev", title:"Finish",projectId:"alpha", requires:[], ...(coordinated && { baseCommit: baseBranch }) }] },null);
+  b.host.verifyBase = async (_, sha) => sha === baseBranch;
+  const { meshTaskId } = await a.tasks.spawn("lead",{ ...spawn, ...(coordinated && {createWorktree:{...spawn.createWorktree,baseBranch}}),assignment:{ runId:run.id,revision:1,taskId:"fix" } });
   await writeFile(join(cwd,"work"),"verified work");
   await assert.rejects(a.tasks.checkpoint(meshTaskId));
   b.host.dead = true;
@@ -335,6 +339,7 @@ test("verified checkpoint recovery requires retirement and restores a single new
   const result = await Promise.allSettled([a.tasks.recover(plan.confirmation,true),a.tasks.recover(plan.confirmation,true)]);
   assert.ok(result.some(r => r.status === "fulfilled"));
   assert.equal(b.host.spawns.length,2);
+  if (coordinated) assert.deepEqual(a.tasks.coordination().map(row => row.state), ["released","active"]);
   assert.equal(await readFile(join(restored,"work"),"utf8"),"verified work");
   const reloaded = new TaskCoordinator({...a.config,store:await MeshTaskStore.open(a.node.dataDir)});
   assert.equal(reloaded.teams()[0]?.tasks[0]?.attempts.length,2);

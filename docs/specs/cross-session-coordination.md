@@ -107,3 +107,11 @@ A global scheduler for unrelated runs. Universal locking of arbitrary editors, e
 This extends the live graph (#18), interrupted recovery (#19), planning and admission (#20), quality gates (#21), integration and delivery (#22) and team continuity (#24). Existing scheduled plans compare declared changes within one run. Per-daemon capacity reservations and Git integration checks do not establish cross-session ownership.
 
 Start with two independent sessions racing for the same protected resource and an unrelated assignment proceeding. Keep the initial authority explicit. Any later succession must satisfy the independent isolation and exclusive ownership requirements in #28, #29 and #35. Until then, unavailable authority blocks new decisions for its scope.
+
+## Implementation status
+
+The [participating deployment contract](../architecture/design.md#43-distributed-software-delivery) is opt-in. The local core and Paseo harnesses exercise competing standalone and team requests, clone mappings, shared resources, stale decisions, Git drift, stop evidence, checkpoint replacement, candidate revalidation and revocation in compact and wide views. The authority operator can review mapped claims. Other leads receive a generic conflict without another session's paths or identity.
+
+A proposal records an operator decision and retains the original attempt. A lead must submit revised work for review. There is no automatic cross-run scheduling or general dependency editor. Identical task titles are advisory. A host must independently enforce any required filesystem sandbox. Read-only inspection does not reserve work. An agent described as a reviewer is still a writer. Git monitoring cannot stop arbitrary editors or certify external systems. Integration and release evidence depend on the host's authorized inputs and checks.
+
+Live two-host acceptance remains outstanding. Keep the existing discovery-only machines unchanged. Use separately authorized disposable projects for AC8 and record the difference between observed changes and enforced isolation.

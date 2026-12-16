@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { MeshTaskRecord } from "@agentmesh/core";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { workerRpc } from "../shared/discovery";
-import { createRunRpc, dispatchRpc, planRpc, actionRpc, events, type Task } from "../shared/events";
+import { coordinateRpc, createRunRpc, dispatchRpc, planRpc, actionRpc, events, type Task } from "../shared/events";
 import type { registerBridge } from "./bridge";
 
 function view(record: MeshTaskRecord): Task {
@@ -46,7 +46,7 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
       row.direction === "outbound" ? row.callerPeerId === identity.localPeerId :
         row.calleePeerId === identity.localPeerId && runtime.values?.allowedProjectIds.includes(row.projectId)
     ).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(view) : [];
-    return { streamId, revision, tasks, runs: runtime.tasks?.teams() ?? [] };
+    return { streamId, revision, tasks, coordination: runtime.tasks?.coordination() ?? [], runs: runtime.tasks?.teams() ?? [] };
   }
   const subscribers = new Set<(value: ReturnType<typeof snapshot>) => void>();
   const stop = runtime.subscribeTasks(record => {
@@ -87,8 +87,8 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
     const run = await tasks.plan(lead, {
       title,
       members: assignments.map(({ role, peerId, provider, service }, i) => ({ id: "worker-" + i, role, peerId, provider, service })),
-      tasks: assignments.map(({ title, projectId, requires, parentId }, i) => ({
-        id: "task-" + i, title, projectId, requires, parentId, memberId: "worker-" + i,
+      tasks: assignments.map(({ title, projectId, requires, parentId, baseCommit, writes, contracts }, i) => ({
+        id: "task-" + i, title, projectId, requires, parentId, baseCommit, writes, contracts, memberId: "worker-" + i,
       })),
     }, current.agent.workspaceId);
     return { id: run.id };
@@ -107,8 +107,14 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
         tasks !== runtime.tasks || !runtime.client?.snapshot({ type: "mcp" }).peers.some(p =>
           p.peerId === member.peerId && p.services.some(s => s.name === serviceName))) throw new Error("Check the lead and remote machine.");
     await tasks.spawn(run.lead, { peerId: member.peerId, serviceName, projectId: task.projectId,
-      assignment: { runId, taskId, revision }, title: task.title, prompt, createWorktree: { action: "branch-off" } }, run.workspaceId);
+      assignment: { runId, taskId, revision }, title: task.title, prompt, createWorktree: { action: "branch-off", ...(task.baseCommit && { baseBranch: task.baseCommit }) } }, run.workspaceId);
     return { started: true as const };
+  });
+  server.handle(coordinateRpc, async decision => {
+    const tasks = runtime.tasks;
+    if (!tasks) throw new Error("Refresh the coordination authority.");
+    const { version } = await tasks.decideWork(decision);
+    return { version };
   });
   server.handle(planRpc, async ({ runId, revision, action }, { paseo }) => {
     runtime.host.capture(paseo);

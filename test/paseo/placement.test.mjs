@@ -41,10 +41,12 @@ test("recommendations inspect the remote host's permitted runtime without dispat
   const create = row => host.rpc("mesh.create-run", { title: "Delivery", lead: "local-agent", assignments: [row] });
   await assert.rejects(create({ ...assignment, projectId: "private" }));
   await assert.rejects(create({ ...assignment, provider: "codex" }));
-  const { id } = await create(assignment);
+  const scope = { baseCommit: "a".repeat(40), writes: ["src/auth"], contracts: ["contract:auth"] };
+  const { id } = await create({ ...assignment, ...scope });
   const status = (await host.open()).tools.find(t => t.name === "mesh_run_status");
   const run = (await host.execute(status, { runId: id })).structuredContent;
   assert.equal(run.tasks[0].state, "ready");
+  for (const [key, value] of Object.entries(scope)) assert.deepEqual(run.tasks[0][key], value);
   assert.equal(run.tasks[0].attempts.length, 0);
   await assert.rejects(host.rpc("mesh.start-assignment", { runId: id, taskId: "task-0", revision: 2, prompt: "Review" }));
   lead.faults.set("/readyz", { status: 503 });

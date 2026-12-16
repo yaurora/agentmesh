@@ -5,7 +5,7 @@ import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
 import { serverHost } from "./host.mjs";
 
 const git = { branch: "main", headSha: "abcdef123456", dirty: true, diffStat: "1 file changed, 3 insertions(+)" };
-async function pair(t, notify) {
+async function pair(t, notify, coordination) {
   const wakeups = [], created = [], events = [];
   const commands = [];
   const agent = {
@@ -29,6 +29,7 @@ async function pair(t, notify) {
     agents: { ref: () => agent },
     projects: { async list() { return { projects: [{ projectId: "repo", projectDisplayName: "Repo", projectRootPath: "/tmp" }] }; } },
     workspaces: {
+      async list() { return { entries: [{ ...workspace, workspaceDirectory: "/tmp" }], pageInfo: { hasMore: false } }; },
       async create(request) { created.push(request); return workspace; },
       ref: () => workspace,
     },
@@ -40,11 +41,12 @@ async function pair(t, notify) {
       notify,
       async execCommand(command, args) {
         commands.push([command, ...args]);
+        if (coordination) return { stdout: "# branch.oid " + "a".repeat(40) + "\n# branch.head main\n" };
         if (args[0] === "diff") return { stdout: " 1 file changed, 3 insertions(+)\n" };
         return { stdout: "# branch.oid abcdef123456\n# branch.head main\n? change\n" };
       },
       paseo, settings: { paseoPath: process.execPath, nodeTransport: "tcp", nodePort: node.server.address().port,
-        allowedProjectIds: ["repo"], defaultProvider: "codex", defaultModel: "test" },
+        ...(coordination && { coordination }), allowedProjectIds: ["repo"], defaultProvider: "codex", defaultModel: "test" },
     });
     await t.waitFor(async () => {
       assert.ok((await server.rpc("mesh.status")).ready);
@@ -64,7 +66,7 @@ async function pair(t, notify) {
     return a.server.execute(tool, args);
   }
   const result = await execute("mesh_spawn_task", {
-    peerId: "b", projectId: "repo", createWorktree: { action: "branch-off", baseBranch: "main" },
+    peerId: "b", projectId: "repo", createWorktree: { action: "branch-off", baseBranch: coordination ? "a".repeat(40) : "main" },
     title: "Task", prompt: "Review", idempotencyKey: "key",
   });
   assert.equal(result.isError, false, result.text);
@@ -262,4 +264,25 @@ test("operator dispatch starts one eligible assignment and refuses a repeated st
   assert.deepEqual(await a.server.rpc("mesh.start-assignment", input), { started: true });
   await assert.rejects(a.server.rpc("mesh.start-assignment", input));
   assert.equal(created.length, count + 2);
+});
+
+test("Paseo shows authorized competition, rejects stale decisions and removes revoked claims", async t => {
+  const coordination = { authority: "a", projects: [{ peerId: "b", projectId: "repo", repositoryId: "checkout" }] };
+  const { a, execute, created } = await pair(t, undefined, coordination);
+  const snapshots = [];
+  t.after(await a.server.subscribe("mesh.events", row => snapshots.push(row)));
+  const conflict = await execute("mesh_spawn_task", { peerId: "b", projectId: "repo", title: "Other",
+    createWorktree: { action: "branch-off", baseBranch: "a".repeat(40) }, writes: ["auth"], prompt: "Check" });
+  assert.equal(conflict.isError, true);
+  assert.equal(created.length, 2);
+  await t.waitFor(() => assert.equal(snapshots.at(-1).coordination?.length, 2));
+  const [owner, blocked] = snapshots.at(-1).coordination;
+  assert.deepEqual(blocked.blockedBy, [owner.attempt]);
+  const decision = { attempt: blocked.attempt, version: blocked.version, action: "split" };
+  await a.server.rpc("mesh.coordinate", decision);
+  await assert.rejects(a.server.rpc("mesh.coordinate", decision));
+  assert.equal(snapshots.at(-1).coordination[1].decision, "split");
+  assert.equal(created.length, 2);
+  await a.server.update({ nodeTransport: "tcp", nodePort: a.node.server.address().port, allowedProjectIds: [] });
+  await t.waitFor(() => assert.deepEqual(snapshots.at(-1).coordination, []));
 });

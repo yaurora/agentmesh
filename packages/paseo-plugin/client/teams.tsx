@@ -161,6 +161,10 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
       <Text style={muted}>Requested · {member?.provider ?? "Host default"}</Text>
       <Text style={normal}>Confirmed · {task.confirmedProvider ?? "Unknown"}</Text>
       {task.updatedAt && <Text style={muted}>Updated · {new Date(task.updatedAt).toLocaleString()}</Text>}
+      {task.workBlocked && <Text style={{ color: colors.statusWarning }}>Ownership conflict · review with the coordinator before replanning.</Text>}
+      {!run.schedule && task.baseCommit && <Text selectable style={{ color: colors.foregroundMuted }}>
+        {task.baseCommit} · {task.writes?.join(", ") || "Entire repository"} {task.contracts?.join(", ")}
+      </Text>}
       {task.stale && <Text style={{ color: colors.statusWarning }}>Last confirmed state · {task.state}</Text>}
     </View>
     {task.progress && <View style={{ gap: 7 }}>

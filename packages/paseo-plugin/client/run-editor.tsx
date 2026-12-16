@@ -67,6 +67,7 @@ function RoleEditor({ host, theme, row, previous, machines, update, remove, link
   remove?: () => void; linked: boolean;
 }) {
   const { colors } = theme;
+  const [scope, showScope] = useState(false);
   const inspect = useRpc(workerRpc);
   const services = machines.find(p => p.peerId === row.peerId)?.services.filter(s => s.type === "mcp").map(s => s.name) ?? [];
   const available = services.includes(row.service);
@@ -112,6 +113,18 @@ function RoleEditor({ host, theme, row, previous, machines, update, remove, link
         items={[{ label: "Host default", value: "" }, ...options(info.placement?.providers.map(p => p.id) ?? [])]}
         choose={provider => update({ provider: provider || undefined })} />
     </>}
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded: scope }} onPress={() => showScope(!scope)}>
+      <Text style={{ color: colors.accent }}>{scope ? "Hide work scope" : "Work scope and base commit"}</Text>
+    </Pressable>
+    {scope && <>
+      <Text style={muted}>Protected projects require a full commit ID. Leaving paths empty reserves the entire repository.</Text>
+      <Field theme={theme} label="Base commit" value={row.baseCommit ?? ""} placeholder="Full Git commit ID"
+        change={value => update({ baseCommit: value.trim() || undefined })} />
+      <Field theme={theme} label="Write paths" value={row.writes?.join(",") ?? ""} placeholder="src/auth, test/auth"
+        change={value => update({ writes: value.split(",") })} />
+      <Field theme={theme} label="Shared resources" value={row.contracts?.join(",") ?? ""} placeholder="contract:auth, environment:qa"
+        change={value => update({ contracts: value.split(",") })} />
+    </>}
     {!!previous.length && <>
       <Picker theme={theme} label="Delegated by" value={row.parentId ?? ""} placeholder="Choose role"
         items={[{ label: "Team lead", value: "" }, ...previous]} choose={parentId => update({ parentId: parentId || undefined })} />
@@ -144,7 +157,10 @@ export function RunEditor(props: PluginSurfaceProps & { peers: Peer[]; initial: 
     return "task-" + rows.findIndex(row => row.key === key);
   }
   const assignments = rows.map(({ key, parentId, requires, ...rest }) => ({
-    ...rest, parentId: parentId ? taskId(parentId) : undefined, requires: requires.map(taskId),
+    ...rest,
+    ...(rest.writes && { writes: rest.writes.map(s => s.trim()).filter(Boolean) }),
+    ...(rest.contracts && { contracts: rest.contracts.map(s => s.trim()).filter(Boolean) }),
+    parentId: parentId ? taskId(parentId) : undefined, requires: requires.map(taskId),
   }));
   const request = useMutation({ mutationFn: () => create({ title, lead, assignments }),
     retry: false, onSuccess: ({ id }) => close(id) });
@@ -219,7 +235,7 @@ export function RunEditor(props: PluginSurfaceProps & { peers: Peer[]; initial: 
         </Text>
       </Pressable>
     </View>
-    {request.isError && <Text style={{ color: colors.statusDanger }}>Check the lead, machine access and shared projects before retrying.</Text>}
+    {request.isError && <Text style={{ color: colors.statusDanger }}>Check access, project mapping and scope. Protected projects require a full base commit.</Text>}
   </View>;
 }
 

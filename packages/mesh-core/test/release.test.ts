@@ -215,3 +215,17 @@ test("deployment health needs matching evidence, and an isolated investigation c
   await assert.rejects(confirm(service, "prod"));
   assert.equal(host.effects.length, 4);
 });
+
+test("integration withholds a clean candidate if approvals changed while the trees were combined", async t => {
+  const { host, tasks, client, dir } = await repository(t);
+  tasks[1]!.head = client;
+  tasks[1]!.paths = ["ui"];
+  let current = true;
+  host.approvedChanges = async () => {
+    const snapshot = tasks.map(row => ({ ...row, current }));
+    current = false;
+    return snapshot;
+  };
+  await assert.rejects(integrateChanges(host, "run"), /changed/i);
+  assert.equal(await readFile(join(dir, "api"), "utf8"), "dirty");
+});

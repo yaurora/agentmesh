@@ -1,3 +1,5 @@
+import { changedPaths } from "./checkpoint.js";
+import { coordinationPolicy, reserveWork, reportWork, type WorkDecision, workClaim, type CoordinationPolicy } from "../delivery/coordination.js";
 import { Recovery, type RecoveryGrant, type Destination } from "./recovery.js";
 import { relayedSchema, assignmentSchema, progressSchema, teamId, type Assignment, type Progress, type TeamPlan } from "./runs.js";
 import { audit } from "./audit.js";
@@ -24,6 +26,8 @@ export interface SpawnRequest {
   createWorktree?: Worktree;
   title: string;
   prompt: string;
+  writes?: string[] | undefined;
+  contracts?: string[] | undefined;
   idempotencyKey?: string;
   assignment?: Assignment | undefined;
 }
@@ -49,6 +53,7 @@ interface Config {
   client: AgentMeshClient;
   allowedProjectIds: readonly string[];
   recovery?: readonly RecoveryGrant[];
+  coordination?: CoordinationPolicy | undefined;
   scheduledCapacity?: number;
   serviceName: string;
 }
@@ -120,7 +125,7 @@ function handle(row: MeshTaskRecord) {
   };
 }
 
-export const taskTools = ["mesh_checkpoint", "mesh_retire", "mesh_restore", "mesh_check_team", "mesh_create_workspace", "mesh_spawn_agent", "mesh_deliver_callback",
+export const taskTools = ["mesh_replace_work", "mesh_report_work", "mesh_reserve_work", "mesh_checkpoint", "mesh_retire", "mesh_restore", "mesh_check_team", "mesh_create_workspace", "mesh_spawn_agent", "mesh_deliver_callback",
   "mesh_send_prompt", "mesh_get_task_status", "mesh_get_task_activity", "mesh_cancel_agent", "mesh_respond_permission"];
 
 export class TaskCoordinator {
@@ -130,6 +135,7 @@ export class TaskCoordinator {
   #stopped = false;
 
   constructor(private readonly config: Config) {
+    if (config.coordination) config.coordination = coordinationPolicy.parse(config.coordination);
     this.store = config.store;
     this.#recovery = new Recovery(config, () => this.#local());
   }
@@ -179,7 +185,32 @@ export class TaskCoordinator {
     return handle(this.#outbound(meshTaskId));
   }
 
+  coordination() {
+    const { coordination, client } = this.config;
+    const status = client.status();
+    if (!coordination || !status.ready || status.localPeerId !== coordination.authority || this.#stopped) return [];
+    return this.store.registry.list(coordination);
+  }
+
+  async decideWork(decision: WorkDecision) {
+    const policy = this.config.coordination;
+    if (!policy || this.#local() !== policy.authority) denied();
+    return this.store.registry.decide(policy, decision);
+  }
+
+  async #report(row: MeshTaskRecord, state: "unused" | "stopped" | "drift") {
+    const { coordination, client } = this.config;
+    if (!row.work || !row.workVersion || !coordination || row.work.authority !== coordination.authority || this.#local() !== row.calleePeerId) denied();
+    await reportWork(coordination, this.store.registry, client, row.calleePeerId,
+      { attempt: row.meshTaskId, version: row.workVersion, state, head: row.git?.headSha?.match(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)?.[0] });
+  }
+
   async plan(lead: string, plan: TeamPlan, workspace: string | null) {
+    const policy = this.config.coordination;
+    if (policy) for (const task of plan.tasks) {
+      const member = plan.members.find(m => m.id === task.memberId);
+      if (!task.baseCommit || !policy.projects.some(p => p.peerId === member?.peerId && p.projectId === task.projectId)) denied();
+    }
     return this.store.runs.create(this.#local(), lead, workspace, plan);
   }
 
@@ -194,7 +225,7 @@ export class TaskCoordinator {
         const row = latest(task.id);
         const waiting = task.requires.filter(id => latest(id)?.state !== "completed");
         return {
-          ...task, waiting, state: row?.state ?? (waiting.length ? "blocked" : "ready"),
+          ...task, waiting, workBlocked: row?.workBlocked, state: row?.workBlocked ? "blocked" : row?.state ?? (waiting.length ? "blocked" : "ready"),
           protocol: row?.protocol, projectId: row?.projectId ?? task.projectId,
           meshTaskId: row?.meshTaskId, agentId: row?.remoteAgentId, confirmedProvider: row?.confirmedProvider,
           stale: row?.stale === true, relayed: row?.relayed,
@@ -272,7 +303,11 @@ export class TaskCoordinator {
     const calleePeerId = identifier(request.peerId);
     const calleeServiceName = identifier(request.serviceName ?? "paseo");
     const projectId = identifier(request.projectId);
+    const policy = this.config.coordination;
+    const mapping = policy?.projects.find(p => p.peerId === calleePeerId && p.projectId === projectId);
+    if (policy && (!mapping || request.createWorktree?.action !== "branch-off" || !request.createWorktree.baseBranch)) denied();
     const assignment = request.assignment && assignmentSchema.parse(request.assignment);
+    let writes = request.writes, contracts = request.contracts;
     let provider: string | undefined, base: string | undefined;
     if (assignment) {
       const run = this.teams().find(r => r.id === assignment.runId);
@@ -287,21 +322,30 @@ export class TaskCoordinator {
             p.peerId === calleePeerId && p.services.some(s => s.name === calleeServiceName))) denied();
         base = task.baseCommit;
       }
+      if (policy && (!task.baseCommit || request.createWorktree?.baseBranch !== task.baseCommit)) denied();
+      writes = task.writes;
+      contracts = task.contracts;
       provider = member.provider;
     }
+    const requestDigest = createHash("sha256").update(JSON.stringify([
+      callerPeerId, callerAgentId, calleePeerId, projectId, assignment, request.workspaceId, request.createWorktree,
+      provider, writes, contracts, request.title, request.prompt,
+    ])).digest("hex");
     const key = assignment ? ["team", assignment.runId, assignment.taskId] : request.idempotencyKey;
     const meshTaskId = key ? createHash("sha256").update(JSON.stringify([
       callerPeerId, callerAgentId, calleePeerId, calleeServiceName, projectId, key,
     ])).digest("hex") : randomUUID();
     return this.#exclusive(meshTaskId, async () => {
       const previous = this.store.get(meshTaskId);
+      if (previous?.requestDigest && previous.requestDigest !== requestDigest) denied();
+      if (previous?.workBlocked) throw new MeshError("WORK_CONFLICT", "Review the blocked assignment before replanning.");
       if (assignment && previous) {
         if (!previous.remoteAgentId || previous.assignment?.runId !== assignment.runId) denied();
         return handle(previous);
       }
       const now = new Date().toISOString();
       const row: MeshTaskRecord = this.store.get(meshTaskId) ?? {
-        meshTaskId, protocol: "mcp", direction: "outbound", projectId, callerPeerId, callerAgentId,
+        ...(policy && { workAuthority: policy.authority }), meshTaskId, requestDigest, protocol: "mcp", direction: "outbound", projectId, callerPeerId, callerAgentId,
         ...(assignment ? { assignment } : {}), callerServiceName: this.config.serviceName, calleePeerId, calleeServiceName, state: "submitted",
         lastSeq: 0, createdAt: now, updatedAt: now, ...(localWorkspaceId ? { localWorkspaceId } : {}),
       };
@@ -309,7 +353,8 @@ export class TaskCoordinator {
       if (row.remoteAgentId) return handle(row);
       row.state = "submitted";
       await this.store.put(row);
-      const args = { meshTaskId, projectId, callerServiceName: this.config.serviceName,
+      const goalDigest = createHash("sha256").update(request.title.trim().toLowerCase()).digest("hex");
+      const args = { meshTaskId, projectId, goalDigest, authority: policy?.authority, repository: mapping?.repositoryId, session: callerAgentId, writes, contracts, requestDigest, callerServiceName: this.config.serviceName,
         ...(assignment ? { assignment, provider, base } : {}) };
       const call = async (tool: string, input: object) => {
         let spawnDispatched = false;
@@ -321,14 +366,19 @@ export class TaskCoordinator {
           // A lost reply after dispatch may still correspond to a running agent.
           if (!spawnDispatched || (error instanceof MeshError &&
               (error.status === 401 || error.status === 403 || error.code === "SPAWN_REJECTED"))) {
+            if (error instanceof MeshError && error.code === "WORK_CONFLICT") row.workBlocked = true;
             await this.store.put({ ...row, state: "failed", updatedAt: new Date().toISOString() });
           }
           throw error;
         }
       };
-      if (assignment) {
+      if (assignment || policy) {
         const check = await call("mesh_check_team", {});
-        if (check.version !== 1 || check.calleePeerId !== calleePeerId) invalidResponse();
+        if (check.version !== 1 || check.calleePeerId !== calleePeerId ||
+            check.authority !== policy?.authority || check.repository !== mapping?.repositoryId) {
+          await this.store.put({ ...row, state: "failed", updatedAt: new Date().toISOString() });
+          denied();
+        }
       }
       const workspace = request.createWorktree
         ? await call("mesh_create_workspace", { createWorktree: request.createWorktree })
@@ -381,8 +431,20 @@ export class TaskCoordinator {
     return { task, entries };
   }
 
+  async #checkChanges(row: MeshTaskRecord) {
+    const { work } = row;
+    if (!work?.writes.length) return;
+    const workspace = (await this.config.host.listWorkspaces({ projectId: row.projectId }))
+      .find(w => w.projectId === row.projectId && w.workspaceId === row.localWorkspaceId);
+    const paths = workspace && await changedPaths(workspace.cwd, work.base).catch(() => undefined);
+    if (!paths || [...paths].some(path => !work.writes.some(scope => path === scope || path.startsWith(scope + "/")))) {
+      await this.#report(row, "drift");
+    }
+  }
+
   async #refresh(row: MeshTaskRecord) {
     if (!row.localAgentId || !["working", "input_required"].includes(row.state)) return row;
+    await this.#checkChanges(row);
     const snapshot = await this.config.host.getAgentStatus(row.localAgentId);
     const gitChanged = updateGit(row, snapshot.git);
     if (snapshot.state === "closed" || snapshot.state === "failed") {
@@ -398,7 +460,17 @@ export class TaskCoordinator {
     if (!status.ready) return;
     for (const row of this.store.list()) {
       if (this.#stopped) return;
-      if (!["working", "input_required", "submitted"].includes(row.state)) continue;
+      if (!["working", "input_required", "submitted"].includes(row.state)) {
+        if (row.work && !row.stopReported && !row.retired && row.direction === "inbound" && row.localAgentId &&
+            this.config.allowedProjectIds.includes(row.projectId)) {
+          await this.#exclusive(row.meshTaskId, async () => {
+            if ((await this.config.host.getAgentStatus(row.localAgentId!)).state !== "closed") return;
+            await this.#report(row, "stopped");
+            await this.store.put({ ...row, stopReported: true });
+          }).catch(() => { /* Keep the reservation until the authority acknowledges stop evidence. */ });
+        }
+        continue;
+      }
       try {
         if (row.direction === "outbound" && row.protocol === "mcp") {
           await this.#sync(row.meshTaskId, "mesh_get_task_status");
@@ -515,7 +587,7 @@ export class TaskCoordinator {
     if (state !== "input_required") delete row.pendingPermission;
     const next = { ...row, state, lastSeq: row.lastSeq + 1, lastSummary: lastSummary.slice(0, 16000) || state, updatedAt: new Date().toISOString() };
     await this.store.put(next);
-    if (row.scheduledBase && ["completed", "failed", "canceled"].includes(state))
+    if ((row.scheduledBase || row.work) && ["completed", "failed", "canceled"].includes(state))
       await this.store.admission.settle(row.meshTaskId, () => ({ terminal: true }));
     void this.#push(next);
     return next;
@@ -541,6 +613,13 @@ export class TaskCoordinator {
 
   async receive(peerId: string, name: string, args: unknown, protocol: "mcp" | "a2a" = "mcp"): Promise<unknown> {
     if (!object(args) || "cwd" in args || "path" in args || "projectPath" in args) denied();
+    const policy = this.config.coordination;
+    if (name === "mesh_replace_work" || name === "mesh_reserve_work" || name === "mesh_report_work") {
+      if (protocol !== "mcp" || !policy || policy.authority !== this.#local()) denied();
+      if (name === "mesh_replace_work") return this.store.registry.replace(policy, identifier(peerId), args.transfer);
+      if (name === "mesh_report_work") return this.store.registry.report(policy, identifier(peerId), args.evidence);
+      return this.store.registry.reserve(policy, identifier(peerId), args.claim);
+    }
     const meshTaskId = identifier(args.meshTaskId);
     if (name === "mesh_deliver_callback") {
       if (this.store.get(meshTaskId)?.protocol !== "mcp") denied();
@@ -559,7 +638,7 @@ export class TaskCoordinator {
         if (protocol !== "mcp") denied();
         return this.#recovery.serve(peerId, meshTaskId, projectId, name, args, row);
       }
-      if (row?.retired || (row?.scheduledBase && ["completed","failed","canceled"].includes(row.state) &&
+      if (row?.retired || ((row?.scheduledBase || row?.work) && ["completed","failed","canceled"].includes(row.state) &&
           !["mesh_get_task_status", "mesh_get_task_activity"].includes(name))) denied();
       const assignment = args.assignment === undefined ? undefined : assignmentSchema.parse(args.assignment);
       if (name === "mesh_check_team" || name === "mesh_spawn_agent" || name === "mesh_create_workspace") {
@@ -570,13 +649,20 @@ export class TaskCoordinator {
         if (args.provider !== undefined && (!assignment || !await this.config.host.acceptsProvider?.(identifier(args.provider)))) denied();
         if (name === "mesh_check_team" && args.repositoryId !== undefined)
           return this.#recovery.serve(peerId, meshTaskId, projectId, name, args, row);
-        if (name === "mesh_check_team") return { version: 1, calleePeerId };
+        const project = policy?.projects.find(p => p.peerId === calleePeerId && p.projectId === projectId);
+        if ((policy && !project) || policy?.authority !== args.authority || project?.repositoryId !== args.repository) denied();
+        if (name === "mesh_check_team") return { version: 1, calleePeerId,
+          authority: policy?.authority, repository: project?.repositoryId };
       }
       if (!["mesh_spawn_agent", "mesh_create_workspace"].includes(name)) {
         if (!row?.localAgentId) denied();
         const { host } = this.config;
         if (name === "mesh_get_task_status") return this.#refresh(row);
         if (name === "mesh_get_task_activity") return host.getAgentActivity(row.localAgentId, 20);
+        if (row.work && name !== "mesh_cancel_agent") {
+          await this.#checkChanges(row);
+          if (!policy || await reserveWork(policy, this.store.registry, this.config.client, calleePeerId, row.work) !== row.workVersion) denied();
+        }
         if (name === "mesh_respond_permission") {
           if (row.state !== "input_required" || !row.pendingPermission || row.pendingPermission.permissionId !== args.permissionId ||
               (args.decision !== "allow" && args.decision !== "deny")) denied();
@@ -604,6 +690,7 @@ export class TaskCoordinator {
         }
         denied();
       }
+      if (row?.requestDigest && row.requestDigest !== args.requestDigest) denied();
       if (row?.localAgentId) return row;
       const { host } = this.config;
       const now = new Date().toISOString();
@@ -612,16 +699,40 @@ export class TaskCoordinator {
         meshTaskId, ...(assignment ? { assignment } : {}), direction: "inbound", protocol, callerPeerId, callerServiceName: identifier(args.callerServiceName ?? "paseo"),
         calleePeerId, calleeServiceName: this.config.serviceName, projectId, lastSeq: 0, state: "submitted", createdAt: now, updatedAt: now,
       };
+      if (!task.localWorkspaceId && !(await host.listProjects()).some(project => project.projectId === projectId)) denied();
+      if (policy) {
+        if (!this.config.host.verifyBase || typeof args.requestDigest !== "string" || !/^[a-f0-9]{64}$/.test(args.requestDigest)) denied();
+        task.requestDigest = args.requestDigest;
+        const project = policy.projects.find(p => p.peerId === calleePeerId && p.projectId === projectId);
+        const tree = args.createWorktree === undefined ? undefined : worktree(args.createWorktree);
+        if (!project || (!row && (!tree || tree.action !== "branch-off" || name !== "mesh_create_workspace")) ||
+            (args.base && args.base !== (row?.work?.base ?? tree?.baseBranch))) denied();
+        const claim = workClaim.parse({
+          worker: calleePeerId, authority: policy.authority, attempt: meshTaskId, caller: callerPeerId,
+          session: args.session, projectId, repositoryId: project.repositoryId, ...(assignment && { assignment }),
+          requestDigest: args.requestDigest, goalDigest: args.goalDigest,
+          base: tree?.baseBranch ?? row?.work?.base, writes: args.writes, contracts: args.contracts,
+        });
+        const version = await reserveWork(policy, this.store.registry, this.config.client, calleePeerId, claim);
+        if (row && version !== row.workVersion) denied();
+        task.work = claim;
+        task.workVersion = version;
+      } else if (row?.work) denied();
       if (!task.localWorkspaceId) {
-        if (!(await host.listProjects()).some(project => project.projectId === projectId)) denied();
-        if (assignment && typeof args.base === "string") {
+        if (task.work || (assignment && typeof args.base === "string")) {
           if (!args.createWorktree || name !== "mesh_create_workspace") denied();
-          task.scheduledBase = args.base;
-          if (!await this.store.admission.reserve({
-            meshTaskId, runId: assignment.runId, taskId: assignment.taskId, peerId: calleePeerId,
-            provider: identifier(args.provider), projectId, baseCommit: args.base,
-          }, () => ({ capacity: this.config.scheduledCapacity ?? 1 }))) denied();
+          if (typeof args.base === "string") task.scheduledBase = args.base;
+          const admitted = await this.store.admission.reserve({
+            meshTaskId, runId: assignment?.runId ?? "session:" + callerPeerId + ":" + task.work!.session,
+            taskId: assignment?.taskId ?? meshTaskId, peerId: calleePeerId,
+            provider: task.requestedProvider ?? "default", projectId, baseCommit: task.work?.base ?? task.scheduledBase!,
+          }, () => ({ capacity: this.config.scheduledCapacity ?? 1 } )).catch(async error => {
+            if (task.work) await this.#report(task, "unused");
+            throw error;
+          });
+          if (!admitted) denied();
         }
+        this.#local();
         const workspace = args.createWorktree !== undefined
           ? await host.createWorkspace({ projectId, ...worktree(args.createWorktree) })
           : (await host.listWorkspaces({ projectId })).find(w => w.workspaceId === args.workspaceId);
@@ -629,20 +740,22 @@ export class TaskCoordinator {
         task.localWorkspaceId = identifier(workspace.workspaceId);
         await this.store.put(task);
       }
-      if (args.base !== undefined) {
-        if (!assignment || !host.verifyBase || typeof args.base !== "string" ||
-            !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(args.base)) denied();
+      const expectedBase = task.work?.base ?? args.base;
+      if (expectedBase !== undefined) {
+        if ((!assignment && !task.work) || !host.verifyBase || typeof expectedBase !== "string" ||
+            !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedBase)) denied();
         const workspace = (await host.listWorkspaces({ projectId })).find(w =>
           w.projectId === projectId && w.workspaceId === task.localWorkspaceId);
-        if (!workspace || !await host.verifyBase(workspace, args.base)) {
+        if (!workspace || !await host.verifyBase(workspace, expectedBase)) {
           await this.store.put({ ...task, state: "failed" });
-          await this.store.admission.settle(meshTaskId, () => ({ terminal: true }));
+          if (task.scheduledBase || task.work) await this.store.admission.settle(meshTaskId, () => ({ terminal: true }));
+          if (task.work) await this.#report(task, "unused");
           denied();
         }
       }
       if (name === "mesh_create_workspace") return task;
       const prompt = text(args.prompt, 48_000), title = text(args.title);
-      if (assignment) {
+      if (assignment || task.work) {
         // A host may create an agent and lose its reply. A retry must reconcile the claim.
         task.spawnClaimed = true;
         await this.store.put(task);
@@ -655,7 +768,8 @@ export class TaskCoordinator {
         audit(task, "spawn.failed");
         if (error instanceof MeshError && error.code === "SPAWN_REJECTED") {
           await this.store.put({ ...task, state: "failed", updatedAt: new Date().toISOString() });
-          if (task.scheduledBase) await this.store.admission.settle(meshTaskId, () => ({ terminal: true }));
+          if (task.scheduledBase || task.work) await this.store.admission.settle(meshTaskId, () => ({ terminal: true }));
+          if (task.work) await this.#report(task, "unused");
         }
         throw error;
       });

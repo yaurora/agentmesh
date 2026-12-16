@@ -8,20 +8,21 @@ import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { Teams } from "./teams";
-import { actionRpc, events, type Run, type Task } from "../shared/events";
+import { actionRpc, events, type Work, type Run, type Task } from "../shared/events";
 import { meshSettings } from "../shared/settings";
 import { respondPermissionRpc } from "../shared/tasks";
 
 export function useTasks(hostId: string) {
   const [snapshot, set] = useState<{
-    hostId: string; tasks: Task[]; runs: Run[]; streamId?: string; revision?: number;
+    hostId: string; coordination: Work[]; tasks: Task[]; runs: Run[]; streamId?: string; revision?: number;
   }>();
-  const { status } = useSubscription(events, {}, ({ tasks, runs, streamId, revision }) => set(previous => {
+  const { status } = useSubscription(events, {}, ({ tasks, runs, coordination, streamId, revision }) => set(previous => {
     if (previous?.hostId === hostId && previous.streamId === streamId &&
         previous.revision !== undefined && revision !== undefined && revision <= previous.revision) return previous;
-    return { hostId, tasks, runs: runs ?? [], streamId, revision };
+    return { hostId, tasks, coordination: coordination ?? [], runs: runs ?? [], streamId, revision };
   }));
-  return { status, runs: snapshot?.hostId === hostId ? snapshot.runs : [], tasks: snapshot?.hostId === hostId && status === "live" ? snapshot.tasks : [] };
+  return { status, coordination: snapshot?.hostId === hostId && status === "live" ? snapshot.coordination : [],
+    runs: snapshot?.hostId === hostId ? snapshot.runs : [], tasks: snapshot?.hostId === hostId && status === "live" ? snapshot.tasks : [] };
 }
 
 function active(task: Task) {

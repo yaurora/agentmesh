@@ -4,6 +4,7 @@ import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Pressable, Text, View } from "react-native";
 import { TaskCard, useTasks } from "./tasks";
+import { CoordinationCard, needsReview } from "./coordination";
 import { Teams } from "./teams";
 import { ConnectGuide, MachineCard } from "./machines";
 import { MeshSettingsScreen } from "./settings";
@@ -62,9 +63,12 @@ function Dashboard(props: PluginScreenProps) {
   }
   const error = data && !data.ready ? data.error : undefined;
   const failed = isError || (error && error.code !== "STARTING");
+  const work = ready ? live.coordination : [];
+  const [review, choose] = useState("");
+  const conflicts = work.filter(needsReview);
   const approvals = live.tasks.filter(t => t.pendingPermission);
   const remaining = live.tasks.filter(t => !t.pendingPermission);
-  const issues = live.runs.flatMap(run => run.tasks.filter(t => t.stale || t.waiting.length ||
+  const issues = live.runs.flatMap(run => run.tasks.filter(t => t.workBlocked || t.stale || t.waiting.length ||
     ["failed", "input_required", "interrupted"].includes(t.state)).map(task => ({ task, run })));
   return <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
     <View style={{ ...row, gap: 4, paddingHorizontal: padding, paddingVertical: 10 }}>
@@ -103,6 +107,22 @@ function Dashboard(props: PluginScreenProps) {
         </View>
       </View>}
       {guide && tab !== "Teams" && <ConnectGuide {...props} />}
+      {tab === "Machines" && work.length > 0 && <View style={card}>
+        <Text style={title}>Reserved work by machine</Text>
+        {[...new Set(work.map(w => w.worker))].map(worker => <Text key={worker} style={detail}>
+          {worker} · {work.filter(w => w.worker === worker && ["active","stopped","drift"].includes(w.state)).length} held
+        </Text>)}
+      </View>}
+      {tab === "Teams" && !!work.length && <>
+        <Text accessibilityRole="header" style={section}>Project coordination</Text>
+        {work.filter(w => !["released","unused"].includes(w.state)).sort((a,b) =>
+          Number(b.attempt === review) - Number(a.attempt === review)).map(w => {
+          const assignment = w.assignment;
+          const local = assignment && live.runs.some(run => run.id === assignment.runId);
+          return <CoordinationCard key={w.version} {...props} work={w} rows={work}
+            {...(local && assignment ? { openTask: () => openTeam(assignment.runId, assignment.taskId) } : {})} />;
+        })}
+      </>}
       {tab === "Machines" && <>
         <Text accessibilityRole="header" style={section}>Machines</Text>
         {peers.map(peer => <MachineCard {...props} key={peer.peerId} peer={peer}
@@ -111,7 +131,13 @@ function Dashboard(props: PluginScreenProps) {
       {tab === "Overview" && <>
         <Text accessibilityRole="header" style={section}>Needs attention</Text>
         {live.status !== "live" && <Text style={detail}>Reconnecting · showing last confirmed team status</Text>}
-        {!approvals.length && !issues.length && live.status === "live" && ready &&
+        {conflicts.map(w => <View key={w.attempt} style={card}>
+          <Text style={title}>{w.repositoryId} · {w.session}</Text>
+          <Text style={detail}>{w.state === "blocked" ? "Competing work" :
+            w.state === "drift" ? "Check write scope" : "Review pending output"}</Text>
+          {button(w.state === "blocked" ? "Review overlap" : "Review work", () => { choose(w.attempt); openTeam(); })}
+        </View>)}
+        {!conflicts.length && !approvals.length && !issues.length && live.status === "live" && ready &&
           <Text style={detail}>No pending requests or blocked assignments.</Text>}
         {approvals.map(task => <TaskCard key={task.meshTaskId} {...props} task={task} />)}
         {issues.filter(({ task }) => !approvals.some(t => t.meshTaskId === task.meshTaskId)).map(({ run, task }) =>
