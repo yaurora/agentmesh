@@ -25,7 +25,7 @@ async function pair(t, notify, coordination) {
   const workspace = { id: "ws", projectId: "repo", name: "New", directory: "/tmp",
     agents: { async create(request) { created.push(request); return agent; } } };
   const paseo = {
-    providers: { async listModels() { return { models: [] }; } },
+    providers: { async listModels() { return { models: [] }; }, async listModes() { return { modes: [{ id: "full-access" }] }; } },
     agents: { ref: () => agent },
     projects: { async list() { return { projects: [{ projectId: "repo", projectDisplayName: "Repo", projectRootPath: "/tmp" }] }; } },
     workspaces: {
@@ -36,7 +36,7 @@ async function pair(t, notify, coordination) {
   };
   async function host(id) {
     const node = await startNode(t, "tcp", id);
-    if (id === "a") node.catalog.mcp.push({ peer_id: "b", srv_name: "paseo" });
+    node.catalog.mcp.push({ peer_id: id === "a" ? "b" : "a", srv_name: "paseo" });
     const server = await serverHost(t, node.dataDir, {
       notify,
       async execCommand(command, args) {
@@ -294,4 +294,32 @@ test("Paseo shows authorized competition, rejects stale decisions and removes re
   assert.equal(created.length, 2);
   await a.server.update({ nodeTransport: "tcp", nodePort: a.node.server.address().port, allowedProjectIds: [] });
   await t.waitFor(() => assert.deepEqual(snapshots.at(-1).coordination, []));
+});
+
+test("only worker-approved trusted projects launch Codex Full Access without per-task approvals", async t => {
+  const { a, b, created, execute } = await pair(t);
+  assert.equal(created[1].config.toolPolicy.unmatched, "ask");
+  const lead = { local: "a", peerId: "b", service: "paseo" };
+  const worker = { local: "b", peerId: "a", service: "paseo" };
+  await a.server.rpc("mesh.trust", { ...lead, action: "check" });
+  const { requestId } = await a.server.rpc("mesh.trust", { ...lead, action: "request" });
+  const approval = { ...worker, requestId, action: "approve" };
+  await assert.rejects(b.server.rpc("mesh.trust", { ...approval, projects: ["other"] }));
+  await b.server.rpc("mesh.trust", { ...approval, projects: ["repo"] });
+  const spawn = key => execute("mesh_spawn_task", {
+    peerId: "b", projectId: "repo", workspaceId: "ws", title: "Check", prompt: "Verify", idempotencyKey: key,
+  });
+  for (const key of ["first", "second"]) {
+    const result = await spawn(key);
+    assert.equal(result.isError, false, result.text);
+    assert.deepEqual(created.at(-1).config, { provider: "codex/test", modeId: "full-access" });
+  }
+  b.node.faults.set("/mesh/a/mcp/paseo", { status: 403 });
+  const before = created.length;
+  assert.equal((await spawn("denied")).isError, true);
+  assert.equal(created.length, before);
+  b.node.faults.clear();
+  await b.server.rpc("mesh.trust", { ...worker, action: "revoke", requestId });
+  assert.equal((await spawn("normal")).isError, false);
+  assert.equal(created.at(-1).config.toolPolicy.unmatched, "ask");
 });

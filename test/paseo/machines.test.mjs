@@ -15,9 +15,20 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   let denied = false;
   const gpu = { peerId: "gpu", labels: { host: "Compute" }, services: [{ type: "inference", name: "model" }] };
   let peers = [peer, gpu];
-  let inspections = 0, pending;
+  let inspections = 0, pending, link;
+  const requestId = "ea51260d-1eb2-43c5-b158-37392d8ed998";
   const invoke = async (name, input) => {
     if (name === "mesh.peers") return { ready: true, localPeerId: "lead", peers };
+    if (name === "mesh.links") return { links: link ? [link] : [], projects: ["repo"] };
+    if (name === "mesh.trust") {
+      assert.equal(input.peerId, "builder");
+      assert.equal(input.local, "lead");
+      if (input.action === "check") return link = { peerId: "builder", name: "Studio", service: "paseo", projects: [],
+        state: "connected", phase: "none", history: [], at: Date.now() };
+      assert.equal(input.action, "request");
+      assert.deepEqual(input.projects, []);
+      return link = { ...link, phase: "outgoing", requestId };
+    }
     if (name === "mesh.status") return { ready: true, localPeerId: "lead" };
     if (name === "mesh.paired") return { peerIds: [] };
     if (name === "mesh.worker") { inspections++; await pending; }
@@ -75,6 +86,22 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   assert.doesNotMatch(visible(), /Plan a task/);
   await press("Services and access");
   assert.match(visible(), /Peer ID · builder/);
+  const lines = () => tree.root.findAllByType("Pressable").filter(n => n.props.accessibilityLabel?.startsWith("Inspect connection"));
+  assert.equal(inspections, 0);
+  assert.equal(lines().length, 0);
+  await press("List");
+  assert.match(visible(), /Discovered/);
+  await press("Map");
+  await press("Check connection");
+  assert.equal(lines().length, 1);
+  await press("Inspect connection · Studio · Connected");
+  await press("Review trust");
+  await press("Request trust");
+  assert.match(visible(), /Awaiting approval/);
+  assert.equal(inspections, 0);
+  link = { ...link, phase: "mutual", state: "trusted" };
+  await act(async () => { await client.invalidateQueries({ queryKey: ["agentmesh", "host", "mesh.links"] }); });
+  assert.equal(lines()[0].props.accessibilityLabel, "Inspect connection · Studio · Trusted");
   assert.match(visible(), /Private checkout/);
   assert.match(visible(), /Portable handoff/);
   assert.match(visible(), /codex/);
@@ -111,4 +138,6 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   await press("Refresh");
   assert.doesNotMatch(visible(), /GPU-6|inference:\/\/model/);
   assert.match(visible(), /No peers are advertising services/);
+  assert.match(visible(), /Offline/);
+  assert.equal(lines().length, 0);
 });

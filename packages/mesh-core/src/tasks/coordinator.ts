@@ -62,7 +62,7 @@ export interface TaskHost extends HostRuntimeAdapter {
   }): Promise<unknown>;
   verifyBase?(workspace: HostWorkspace, base: string): Promise<boolean>;
   acceptsProvider?(provider: string): Promise<boolean>;
-  spawnAgent(request: { workspaceId: string; title: string; prompt: string; idempotencyKey: string }): Promise<{
+  spawnAgent(request: { origin: { local: string; peerId: string; service: string; project: string }; workspaceId: string; title: string; prompt: string; idempotencyKey: string }): Promise<{
     agentId: string; workspaceId: string; provider?: string; launchRequest?: MeshTaskRecord["launchRequest"];
   }>;
 }
@@ -1135,6 +1135,7 @@ export class TaskCoordinator {
         this.#local();
       }
       const agent = await host.spawnAgent({
+        origin: { local: calleePeerId, peerId: callerPeerId, service: task.callerServiceName!, project: projectId },
         workspaceId: task.localWorkspaceId, prompt, title,
         idempotencyKey: meshTaskId,
       }).catch(async error => {

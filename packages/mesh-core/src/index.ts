@@ -1,3 +1,4 @@
+export { PeerLinks } from "./mcp/links.js";
 export { AgentMeshClient } from "./client/discovery.js";
 export type { DiscoveryFilter, DiscoverySnapshot, MeshPeer, ServiceType } from "./client/discovery.js";
 export type { MeshConnection } from "./client/transport.js";
