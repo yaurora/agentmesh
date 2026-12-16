@@ -1,0 +1,144 @@
+import { useState } from "react";
+import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { ScrollView } from "@getpaseo/plugin/client/ui";
+import { useQuery } from "@tanstack/react-query";
+import { Pressable, Text, View } from "react-native";
+import { TaskCard, useTasks } from "./tasks";
+import { Teams } from "./teams";
+import { ConnectGuide, MachineCard } from "./machines";
+import { MeshSettingsScreen } from "./settings";
+import { RunEditor, type Target } from "./run-editor";
+import { peersRpc, statusRpc } from "../shared/discovery";
+
+const tabs = ["Overview", "Machines", "Teams", "Settings"] as const;
+type Tab = typeof tabs[number];
+
+export function MeshScreen(props: PluginScreenProps) {
+  return <Dashboard key={props.host.id} {...props} />;
+}
+
+function Dashboard(props: PluginScreenProps) {
+  const { host, layout, theme } = props;
+  const [tab, switchTo] = useState<Tab>("Overview");
+  const [guide, showGuide] = useState(false);
+  const [editor, plan] = useState<Target>();
+  const [focus, select] = useState<{ run?: string; task?: string }>({});
+  const live = useTasks(host.id);
+  const readPeers = useRpc(peersRpc);
+  const { data, isError, refetch, isFetching } = useQuery({
+    queryKey: ["agentmesh", host.id, peersRpc.name],
+    queryFn: () => readPeers({}), retry: false, gcTime: 0,
+    refetchInterval: query => {
+      const result = query.state.data;
+      return result && !result.ready && result.error.code === "STARTING" ? 1000 : 10_000;
+    },
+  });
+  const ready = !isError && data?.ready;
+  const peers = ready ? data.peers : [];
+  const readStatus = useRpc(statusRpc);
+  const { data: status } = useQuery({
+    queryKey: ["agentmesh", host.id, statusRpc.name], queryFn: () => readStatus({}),
+    enabled: !!ready, retry: false, gcTime: 0, refetchInterval: 10_000,
+  });
+  const { colors, fontSize } = theme;
+  const padding = layout.compact ? 12 : 24;
+  const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
+  const title = { color: colors.foreground, fontSize: fontSize?.base ?? 14, fontWeight: "600" as const };
+  const section = { ...title, fontSize: fontSize?.xl ?? 20 };
+  const card = { backgroundColor: colors.surface1, borderRadius: 12, padding: 16, gap: 8 };
+  const row = { flexDirection: "row" as const, flexWrap: "wrap" as const, gap: 8, alignItems: "center" as const };
+  const button = (label: string, press: () => void, active = false) =>
+    <Pressable key={label} accessibilityRole="button" accessibilityLabel={label} onPress={press}
+      accessibilityState={{ selected: active }} style={{ paddingVertical: 10, paddingHorizontal: 10,
+        borderRadius: 8, backgroundColor: active ? colors.accent : colors.surface2 }}>
+      <Text style={{ ...title, fontSize: layout.compact ? 12 : 14, color: active ? colors.accentForeground ?? colors.surface0 : colors.foreground }}>
+        {label}
+      </Text>
+    </Pressable>;
+  function openTeam(run?: string, task?: string) {
+    select({ run, task });
+    plan(undefined);
+    switchTo("Teams");
+  }
+  const error = data && !data.ready ? data.error : undefined;
+  const failed = isError || (error && error.code !== "STARTING");
+  const approvals = live.tasks.filter(t => t.pendingPermission);
+  const remaining = live.tasks.filter(t => !t.pendingPermission);
+  const issues = live.runs.flatMap(run => run.tasks.filter(t => t.stale || t.waiting.length ||
+    ["failed", "input_required", "interrupted"].includes(t.state)).map(task => ({ task, run })));
+  return <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
+    <View style={{ ...row, gap: 4, paddingHorizontal: padding, paddingVertical: 10 }}>
+      {tabs.map(name => button(name, () => switchTo(name), tab === name))}
+    </View>
+    {tab === "Settings" ? <MeshSettingsScreen {...props} /> :
+    <ScrollView key={tab} style={{ flex: 1 }} contentContainerStyle={{ padding, gap: 14 }}>
+      {tab !== "Teams" && <View style={card}>
+        <Text accessibilityRole="header" style={{ ...title, color: failed ? colors.statusDanger : colors.foreground }}>
+          {ready ? host.label + " · Connected" : failed ? "Mesh unavailable" : "Discovering peers"}
+        </Text>
+        {ready ? <>
+          <Text style={detail} selectable>Local peer · {data.localPeerId}</Text>
+          <Text style={detail}>{peers.length ? peers.length + " machines advertising services" : "No peers are advertising services."}</Text>
+          {status?.ready && status.zone && <>
+            <Text style={detail}>Trust zone · {status.zone}</Text>
+            {status.orgLocked && <Text style={detail}>Organization policy enforced</Text>}
+            {status.providerCount !== undefined && <Text style={detail}>Visible providers · {status.providerCount}</Text>}
+            {status.meshModelCount !== undefined && <Text style={detail}>Mesh models · {status.meshModelCount}</Text>}
+          </>}
+          {status?.ready && status.zoneError && <Text style={detail}>Gateway · {status.zoneError.message}</Text>}
+        </> : <>
+          <Text style={detail}>{isError ? "Check the Paseo host connection." : error?.message ?? "Reading the latest mesh status…"}</Text>
+          {!isError && error && failed && <Text selectable style={detail}>
+            {error.code}{error.status === undefined ? "" : " · HTTP " + error.status}
+          </Text>}
+        </>}
+        <View style={row}>
+          {button(guide ? "Close guide" : "Connect a machine", () => showGuide(!guide))}
+          {button(isFetching ? "Refreshing…" : "Refresh", () => void refetch())}
+          {tab === "Overview" && !!peers.length && button("View machines", () => switchTo("Machines"))}
+        </View>
+      </View>}
+      {guide && tab !== "Teams" && <ConnectGuide {...props} />}
+      {tab === "Machines" && <>
+        <Text accessibilityRole="header" style={section}>Machines</Text>
+        {peers.map(peer => <MachineCard {...props} key={peer.peerId} peer={peer}
+          delegate={service => { plan({ peerId: peer.peerId, service }); switchTo("Teams"); }} />)}
+      </>}
+      {tab === "Overview" && <>
+        <Text accessibilityRole="header" style={section}>Needs attention</Text>
+        {live.status !== "live" && <Text style={detail}>Reconnecting · showing last confirmed team status</Text>}
+        {!approvals.length && !issues.length && live.status === "live" && ready &&
+          <Text style={detail}>No pending requests or blocked assignments.</Text>}
+        {approvals.map(task => <TaskCard key={task.meshTaskId} {...props} task={task} />)}
+        {issues.filter(({ task }) => !approvals.some(t => t.meshTaskId === task.meshTaskId)).map(({ run, task }) =>
+          <Pressable key={run.id + task.id} accessibilityRole="button" style={card} onPress={() => openTeam(run.id, task.id)}>
+            <Text style={title}>{task.title} · {task.state.replace("_", " ")}</Text>
+            <Text style={detail}>{run.title}{task.stale ? " · Last confirmed status" : ""}
+              {task.waiting.length ? " · Waiting for " + task.waiting.map(id => run.tasks.find(t => t.id === id)?.title ?? id).join(", ") : ""}
+            </Text>
+          </Pressable>)}
+        <View style={row}>
+          <Text accessibilityRole="header" style={{ ...section, flexGrow: 1 }}>Team runs</Text>
+          {button("Open Teams", () => openTeam())}
+        </View>
+        {!live.runs.length && <Text style={detail}>Plan a run in Teams to follow assignments and dependencies.</Text>}
+        {live.runs.map(run => <Pressable key={run.id} accessibilityRole="button" onPress={() => openTeam(run.id)} style={card}>
+          <Text style={title}>{run.title}</Text>
+          <Text style={detail}>{run.completed} of {run.total} completed · {run.members.length} roles{run.approval === "pending" ? " · Awaiting approval" : ""}</Text>
+        </Pressable>)}
+        {!!remaining.length && <Text accessibilityRole="header" style={section}>Tasks</Text>}
+        {remaining.map(task => <TaskCard key={task.meshTaskId} {...props} task={task} />)}
+      </>}
+      {tab === "Teams" && <>
+        {!ready && <Text style={detail}>Discovery unavailable. Check Machines to restore access.</Text>}
+        {editor ? <RunEditor {...props} peers={peers} initial={editor} close={openTeam} /> :
+          <View style={row}>{button("Create team run", () => plan({ peerId: "", service: "" }))}</View>}
+        <Teams key={focus.run} {...props} runs={live.runs} stale={live.status !== "live" || !ready}
+          initialRun={focus.run} initialTask={focus.task} renderTask={id => {
+            const task = live.tasks.find(t => t.meshTaskId === id);
+            return task && <TaskCard key={id} {...props} task={task} />;
+          }} />
+      </>}
+    </ScrollView>}
+  </View>;
+}

@@ -1,0 +1,204 @@
+import { useState } from "react";
+import { Text } from "react-native";
+import { usePaseo, useRpc, useSettings, useSubscription, type PluginSurfaceProps } from "@getpaseo/plugin/client";
+import {
+  ScrollView, SettingsAction, SettingsCard, SettingsInput, SettingsRow, SettingsSection,
+  SettingsSelect, SettingsSwitch, copyText, useToast,
+} from "@getpaseo/plugin/client/ui";
+import { useQuery } from "@tanstack/react-query";
+import { configRpc, doctorRpc, meshSettings, rolesRpc, type MeshSettings } from "../shared/settings";
+import { events } from "../shared/events";
+import { peersRpc } from "../shared/discovery";
+import { MultiChoice, RecoveryRules, options, withSaved } from "./choices";
+
+export function MeshSettingsScreen(props: PluginSurfaceProps) {
+  return <Editor key={props.host.id} {...props} />;
+}
+
+export function Diagnostics() {
+  const doctor = useRpc(doctorRpc);
+  const [checks, showChecks] = useState<{ check: string; ok: boolean; detail: string }[]>([]);
+  const [checking, setChecking] = useState(false);
+  const toast = useToast();
+  return <SettingsCard>
+    <SettingsAction label="Check connection" hint="Test the saved configuration on this host."
+      actionLabel={checking ? "Checking…" : "Run checks"} disabled={checking}
+      onPress={async () => {
+        setChecking(true);
+        showChecks([]);
+        try { showChecks((await doctor({})).checks); }
+        catch { toast.error("Check the Paseo host and saved settings."); }
+        finally { setChecking(false); }
+      }} />
+    {checks.map(row => <SettingsRow key={row.check} label={row.check}
+      hint={row.ok ? row.detail : undefined} error={row.ok ? null : row.detail} />)}
+  </SettingsCard>;
+}
+
+type Draft = { revision: string; values: MeshSettings };
+function Editor({ host, layout, theme }: PluginSurfaceProps) {
+  const settings = useSettings(meshSettings);
+  const generate = useRpc(configRpc);
+  const toast = useToast();
+  const [draft, edit] = useState<Draft>();
+  const [error, setError] = useState("");
+  const [advanced, expand] = useState(false);
+  const [integrations, showIntegrations] = useState(false);
+  const [recovery, showRecovery] = useState(false);
+  const [source, chooseSource] = useState("");
+  const [reset, remount] = useState(0);
+  const text = { color: theme.colors.foreground, padding: 16 };
+  const [requestedTools, suggest] = useState<string[]>([]);
+  useSubscription(events, {}, ({ tasks }) => suggest(tasks.flatMap(task =>
+    task.direction === "inbound" && task.pendingPermission?.kind === "tool" &&
+    /^[\w.-]+(:[\w.-]+)?$/.test(task.pendingPermission.toolName) ? [task.pendingPermission.toolName] : [])));
+  const api = usePaseo();
+  const discover = useRpc(peersRpc);
+  const verify = useRpc(rolesRpc);
+  const provider = draft?.values.defaultProvider ?? (settings.status === "ready" ? settings.values.defaultProvider : "");
+  const key = ["agentmesh", host.id, "settings"];
+  const projects = useQuery({ queryKey: [...key, "projects"], queryFn: async () =>
+    (await api.projects.list()).projects.map(p => ({ label: p.projectCustomName ?? p.projectDisplayName, value: p.projectId })), retry: false });
+  const providers = useQuery({ queryKey: [...key, "providers"], queryFn: async () =>
+    options((await api.providers.listAvailable()).providers.filter(row => row.available).map(row => row.provider)), retry: false });
+  const models = useQuery({ queryKey: [...key, "models", provider], enabled: !!provider, retry: false,
+    queryFn: async () => options((await api.providers.listModels(provider)).models?.filter(m => m.isSelectable !== false).map(m => m.id) ?? []) });
+  const discovery = useQuery({ queryKey: [...key, "peers"], queryFn: () => discover({}), retry: false,
+    enabled: recovery || (settings.status === "ready" && (draft?.values ?? settings.values).pairing.mode !== "off") });
+  const peers = options(discovery.data?.ready && !discovery.isError ? discovery.data.peers.map(p => p.peerId) : []);
+  const roles = useQuery({ queryKey: [...key, "roles", source], enabled: !!source && peers.some(p => p.value === source),
+    queryFn: () => verify({ peerId: source }), retry: false, gcTime: 0 });
+
+  if (settings.status === "loading") return <Text style={text}>Loading mesh settings…</Text>;
+  if (settings.status !== "ready") {
+    const invalid = settings.status === "invalid";
+    return <SettingsCard><SettingsAction label={invalid ? "Invalid host settings" : "Host unavailable"}
+      actionLabel={invalid ? "Reset" : "Retry"} disabled={settings.saving}
+      onPress={() => { if (invalid) void settings.reset(); else void settings.reload(); }} /></SettingsCard>;
+  }
+  const { values, revision } = draft ?? settings;
+  const change = (patch: Partial<MeshSettings>) => {
+    setError("");
+    edit({ revision, values: { ...values, ...patch } });
+  };
+  const pairing = values.pairing;
+  const policy = values.toolPolicy;
+  const stale = revision !== settings.revision;
+  const parsed = meshSettings.schema.safeParse(values);
+  const issues = parsed.error?.issues ?? [];
+  const invalid = (name: string) => issues.some(issue => issue.path[0] === name);
+  const save = async () => {
+    if (!parsed.success) return;
+    if (await settings.save(parsed.data, revision)) {
+      edit(undefined);
+      setError("");
+    } else setError("Save failed. Your draft is still here. Check the revision before saving again.");
+  };
+  const input = (label: string, name: keyof MeshSettings, placeholder?: string) => {
+    const port = name.endsWith("Port");
+    const message = port ? "Enter a whole number from 1 to 65535." : name.endsWith("ServiceName")
+      ? "Use a valid service name without spaces." : "Enter an absolute path on this host.";
+    return <SettingsInput label={label} placeholder={placeholder} initialValue={String(values[name] ?? "")}
+      error={invalid(name) ? message : null} disabled={settings.saving} onChangeText={value => change({
+        [name]: port ? (value ? (/^\d+$/.test(value) ? Number(value) : NaN) : null) : value.trim() || null,
+      })} />;
+  };
+  const toolNames = policy.preapproved.map(ref => ref.kind === "tool" ? ref.name : ref.server + ":" + ref.tool);
+  return <ScrollView contentContainerStyle={{ padding: layout.compact ? 12 : 24, gap: 16 }}>
+    <Diagnostics key={settings.revision} />
+    <SettingsSection title="Remote access" key={"access-" + revision + reset}>
+      <SettingsCard>
+        {projects.isError && <SettingsAction label="Projects unavailable" actionLabel="Retry" onPress={() => void projects.refetch()} />}
+        <MultiChoice label="Shared projects" hint="No projects shared. Only selected projects accept remote work."
+          items={projects.data ?? []} selected={values.allowedProjectIds} onChange={allowedProjectIds => change({ allowedProjectIds })} />
+        <SettingsSelect label="Native Paseo access" hint="Optional access to the host beyond individual tasks."
+          value={pairing.mode} options={[{ label: "Off", value: "off" }, { label: "Approved machines", value: "manual-approval" },
+            { label: "Trusted Tailscale roles", value: "tailscale-trusted-roles" }]}
+          onValueChange={mode => change({ pairing: { ...pairing, mode } })} />
+        {pairing.mode !== "off" && <>
+          <SettingsInput label="Tailscale address" hint="For example, wss://name.tailnet.ts.net:443. Takes priority over relay."
+            error={issues.some(i => i.path[1] === "tailscaleUrl") ? "Use a Tailscale WebSocket address with a port." : null}
+            initialValue={pairing.tailscaleUrl ?? ""}
+            onChangeText={value => change({ pairing: { ...pairing, tailscaleUrl: value.trim() || null } })} />
+          {!peers.length && <SettingsAction label="No machines discovered" actionLabel="Refresh" onPress={() => void discovery.refetch()} />}
+          {pairing.mode === "manual-approval" ? <>
+            <MultiChoice label="Approved machines" items={peers} selected={pairing.approvedPeerIds}
+              hint="Only selected peers can request native access." custom={/^[\w-]+$/}
+              onChange={approvedPeerIds => change({ pairing: { ...pairing, approvedPeerIds } })} />
+            <SettingsSwitch label="Allow Paseo relay" hint="An approved request can enable the daemon relay and receive a fresh link."
+              value={pairing.relay} onValueChange={relay => change({ pairing: { ...pairing, relay } })} />
+          </> : <>
+            <SettingsSelect label="Look up verified roles" value={source} onValueChange={chooseSource}
+              options={[{ label: "Choose machine", value: "" }, ...peers]} error={roles.isError ? "Could not verify roles." : null} />
+            <MultiChoice label="Trusted roles" hint="Any peer with a selected verified role can request access."
+              items={options(roles.isSuccess && peers.some(p => p.value === source) ? roles.data.roles : [])} selected={pairing.trustedRoles}
+              onChange={trustedRoles => change({ pairing: { ...pairing, trustedRoles } })} />
+          </>}
+        </>}
+      </SettingsCard>
+    </SettingsSection>
+    <SettingsSection title="Delegated tasks">
+      <SettingsCard>
+        <SettingsSelect label="Agent provider" value={provider} options={withSaved(providers.data ?? [], [provider])}
+          error={providers.isError ? "Could not load available providers." : null}
+          onValueChange={defaultProvider => { if (provider !== defaultProvider) change({ defaultProvider, defaultModel: null }); }} />
+        <SettingsSelect label="Model" value={values.defaultModel ?? ""} disabled={models.isPending}
+          options={[{ label: "Provider default", value: "" }, ...withSaved(models.data ?? [], [values.defaultModel ?? ""])]}
+          error={models.isError ? "Could not load models for this provider." : null}
+          onValueChange={model => change({ defaultModel: model || null })} />
+        <SettingsSelect label="Other tool requests" value={policy.unmatched} options={[
+          { value: "ask", label: "Ask for approval" }, { value: "deny", label: "Deny" }]}
+          onValueChange={unmatched => change({ toolPolicy: { ...policy, unmatched } })} />
+        <MultiChoice label="Preapproved tools" hint="Add a tool name or server:tool to allow it without asking."
+          items={options([...toolNames, ...requestedTools])} custom={/^[\w.-]+(:[\w.-]+)?$/} selected={toolNames}
+          onChange={names => change({ toolPolicy: { ...policy, preapproved: names.map(name => {
+            const [server, tool] = name.split(":");
+            return tool ? { kind: "mcp", server: server!, tool } : { kind: "tool", name };
+          }) } })} />
+      </SettingsCard>
+    </SettingsSection>
+    <SettingsCard>
+      <SettingsAction label="Gateway and integrations" actionLabel={integrations ? "Hide" : "Show"} onPress={() => showIntegrations(!integrations)} />
+      {integrations && <>
+        <SettingsSwitch label="Route agents through Mesh Gateway" hint="Requires a compatible provider and node executable."
+          value={values.enableGatewayWrap} onValueChange={enableGatewayWrap => change({ enableGatewayWrap })} />
+        <SettingsSwitch label="Give interactive agents direct Mesh tools" hint="Adds the node’s MCP server to agent sessions."
+          value={values.exposeRawMeshMcp} onValueChange={exposeRawMeshMcp => change({ exposeRawMeshMcp })} />
+      </>}
+      <SettingsAction label="Checkpoint recovery" hint={values.recovery.length ? values.recovery.length + " rules" : "Off"}
+        actionLabel={recovery ? "Hide" : "Manage"} onPress={() => showRecovery(!recovery)} />
+      {recovery && <RecoveryRules key={revision + reset} rules={values.recovery} projects={projects.data ?? []} peers={peers}
+        change={rules => change({ recovery: rules })} />}
+      <SettingsAction label="Advanced connection settings" actionLabel={advanced ? "Hide" : "Advanced"} onPress={() => expand(!advanced)} />
+    </SettingsCard>
+    {advanced && <SettingsCard key={"advanced-" + revision + reset}>
+      <SettingsSelect label="Node connection" value={values.nodeTransport}
+        options={[{ label: "Platform default", value: "auto" }, { label: "Unix socket", value: "unix" },
+          { label: "Local TCP with mutual TLS", value: "tcp" }]} onValueChange={nodeTransport => change({ nodeTransport })} />
+      {(values.nodeTransport === "tcp" || invalid("nodePort")) && input("Node TCP port", "nodePort")}
+      {input("Bridge port", "bridgePort")}
+      {input("Paseo port", "paseoPort", "Detect local listener")}
+      {input("Node data directory", "nodeDataDir", "Platform default")}
+      {input("Node executable", "nodePath", "Search PATH")}
+      {input("Paseo executable", "paseoPath", "Search PATH")}
+      {input("Node config path", "nodeConfigPath", "Absolute path to --config file")}
+      {input("MCP service", "mcpServiceName")}
+      {input("A2A service", "a2aServiceName")}
+      {values.mcpServiceName === values.a2aServiceName && <SettingsRow label="Service names" error="Choose different MCP and A2A names." />}
+      <SettingsRow label="Credentials" hint="Keep bridge.token private. For TCP, install mesh-ca.pem, mesh-client.pem, mesh-client-key.pem and api-token in the node data directory. Restrict secrets to the owner." />
+      <SettingsAction label="agentmesh-node.yaml" hint="Merge saved services with your config and restart the node."
+        actionLabel="Copy YAML" onPress={async () => {
+          try { await copyText((await generate({})).yaml); toast.show("Node config copied", { variant: "success" }); }
+          catch { toast.error("Could not copy the configuration."); }
+        }} />
+    </SettingsCard>}
+    <SettingsCard>
+      <SettingsAction label="Host settings" actionLabel="Save" disabled={!draft || stale || settings.saving || !parsed.success}
+        error={stale ? "Settings changed elsewhere. Your draft has been kept." : invalid("recovery") ? "Complete each recovery rule."
+          : !parsed.success ? "Review the highlighted settings before saving." : error || null} onPress={save} />
+      {draft && <SettingsAction label="Discard draft" actionLabel="Reload" onPress={() => {
+        edit(undefined); remount(reset + 1); setError(""); void settings.reload();
+      }} />}
+    </SettingsCard>
+  </ScrollView>;
+}
