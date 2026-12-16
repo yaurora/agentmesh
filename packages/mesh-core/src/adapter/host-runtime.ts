@@ -26,7 +26,7 @@ export interface HostRuntimeAdapter {
   readonly runtimeName: string;
   listProjects(): Promise<HostProject[]>;
   listWorkspaces(filter: { projectId: string }): Promise<HostWorkspace[]>;
-  getNodeCapabilities(): Promise<{
+  getNodeCapabilities(includeBases?: boolean): Promise<{
     runtime: string;
     version: string;
     providers: string[];

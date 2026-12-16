@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -11,8 +11,9 @@ const head = z.strictObject({
 });
 const proposal = head.extend({ decision: digest });
 const authorization = proposal.extend({ receiver: teamId, challenge: z.uuid() });
-const state = z.strictObject({ head, pending: authorization.optional() });
-type Head = z.infer<typeof head>;
+const changeOfOwner = z.strictObject({ from: teamId, to: teamId, epoch: z.int().positive(), revision: z.int().positive() });
+const state = z.strictObject({ head, pending: authorization.optional(), transfers: z.array(changeOfOwner).default([]) });
+export type Head = z.infer<typeof head>;
 type Authorization = z.infer<typeof authorization>;
 
 // Reference witness for the host harness (ADR-0005). One independent writer owns this directory.
@@ -33,18 +34,33 @@ export class DecisionAuthority {
     return new DecisionAuthority(file, state.parse(JSON.parse(await readFile(file, "utf8"))));
   }
 
+  async snapshot() {
+    await this.queue;
+    const saved = state.parse(JSON.parse(await readFile(this.file, "utf8")));
+    if (!isDeepStrictEqual(saved, this.current)) throw new Error("Waiting for coordinator");
+    return saved;
+  }
+
   private change(update: (current: z.infer<typeof state>) => z.infer<typeof state> | undefined) {
     const result = this.queue.then(async () => {
-      const next = update(this.current);
-      if (!next) return false;
-      const committed = state.parse(next);
-      const tmp = this.file + "." + randomUUID();
+      // A second management handle may reopen this directory after a restart.
+      // An orphaned lock requires independent recovery, never a time-based lease.
+      const lock = this.file + ".lock";
+      const acquired = await mkdir(lock, { mode: 0o700 }).then(() => true, () => false);
+      if (!acquired) return false;
       try {
-        await writeFile(tmp, JSON.stringify(committed), { flag: "wx", mode: 0o600, flush: true });
-        await rename(tmp, this.file);
-        this.current = committed;
-        return true;
-      } finally { await rm(tmp, { force: true }); }
+        if (!isDeepStrictEqual(state.parse(JSON.parse(await readFile(this.file, "utf8"))), this.current)) return false;
+        const next = update(this.current);
+        if (!next) return false;
+        const committed = state.parse(next);
+        const tmp = this.file + "." + randomUUID();
+        try {
+          await writeFile(tmp, JSON.stringify(committed), { flag: "wx", mode: 0o600, flush: true });
+          await rename(tmp, this.file);
+          this.current = committed;
+          return true;
+        } finally { await rm(tmp, { force: true }); }
+      } finally { await rmdir(lock); }
     });
     this.queue = result.then(() => {}, () => {});
     return result;
@@ -55,7 +71,20 @@ export class DecisionAuthority {
     const expected = head.parse(acknowledged);
     return this.change(current => {
       if (current.pending || !isDeepStrictEqual(current.head, expected) || successor === expected.owner) return;
-      return { head: { ...expected, owner: teamId.parse(successor), epoch: expected.epoch + 1 } };
+      const owner = teamId.parse(successor), epoch = expected.epoch + 1;
+      return { head: { ...expected, owner, epoch }, transfers: [...current.transfers,
+        { from: expected.owner, to: owner, epoch, revision: expected.revision }] };
+    });
+  }
+
+  // A complete replicated intent or reconciled record must precede a new decision.
+  advance(previous: Head, acknowledged: Head) {
+    const expected = head.parse(previous), next = head.parse(acknowledged);
+    return this.change(current => {
+      if (current.pending || !isDeepStrictEqual(current.head, expected) || next.runId !== expected.runId ||
+          next.owner !== expected.owner || next.epoch !== expected.epoch || next.revision !== expected.revision + 1 ||
+          next.digest === expected.digest) return;
+      return { head: next, transfers: current.transfers };
     });
   }
 
@@ -67,7 +96,7 @@ export class DecisionAuthority {
       if (!isDeepStrictEqual(current.pending, receipt) || next.runId !== current.head.runId ||
           next.owner !== current.head.owner || next.epoch !== current.head.epoch ||
           next.revision !== current.head.revision + 1 || next.digest === current.head.digest) return;
-      return { head: next };
+      return { head: next, transfers: current.transfers };
     });
   }
 
@@ -76,7 +105,7 @@ export class DecisionAuthority {
     const { receiver, challenge, decision, ...expected } = pending;
     const stored = await this.change(current => {
       if (current.pending || !isDeepStrictEqual(current.head, expected)) return;
-      return { head: expected, pending };
+      return { head: expected, pending, transfers: current.transfers };
     });
     return stored ? pending : undefined;
   }

@@ -1,4 +1,5 @@
 import { placementTool } from "./server/placement";
+import { registerLead } from "./server/lead";
 import { registerRecovery } from "./server/recovery";
 import { registerQuality } from "./server/quality";
 import { registerRelease } from "./server/release";
@@ -19,6 +20,7 @@ export default function contribute(server: PluginServerContext) {
   registerRelease(server, runtime, quality);
   registerKnowledge(server, runtime, quality);
   registerRecovery(server, runtime);
+  registerLead(server, runtime);
   registerSetup(server, runtime);
   const stopEvents = registerEvents(server, runtime);
   registerPairing(server, runtime);

@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { MeshError, QualityGates, type QualityCandidate } from "@agentmesh/core";
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import type { registerBridge } from "./bridge";
-import { inspectionCell, qualityRpc } from "../shared/quality";
+import { acceptOutputRpc, inspectionCell, qualityRpc, resultRpc, type QualityRequest } from "../shared/quality";
 
 const commit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 function denied(): never {
@@ -23,11 +23,20 @@ export function registerQuality(server: PluginServerContext, runtime: ReturnType
     if (run?.tasks.length && run.tasks.every(task => runtime.values?.allowedProjectIds.includes(task.projectId))) return run;
   }
 
+  server.handle(acceptOutputRpc, async ({ runId, taskId, revision, meshTaskId, head, reviewDigest }) => {
+    const run = authorized(runId);
+    const tasks = runtime.tasks;
+    if (!tasks || run?.revision !== revision || !run.tasks.some(t => t.id === taskId && t.meshTaskId === meshTaskId)) denied();
+    await tasks.acceptOutput(runId, taskId, meshTaskId, head, reviewDigest);
+    if (runtime.tasks !== tasks || !authorized(runId)) denied();
+    return { accepted: true as const };
+  });
+
   // A manual inspection can cover a combined revision only when each project
   // already has one unambiguous, independently verifiable output.
   function inputs(runId: string) {
     const run = authorized(runId);
-    if (!run || (run.schedule && run.approval !== "approved")) return;
+    if (!run || run.cancelRequested || (run.schedule && run.approval !== "approved")) return;
     const candidate: QualityCandidate = {
       runId, planRevision: run.revision, stage: "integration", orderedTaskIds: [],
       dependencies: run.schedule ? { source: run.schedule.digest } : {}, contributors: [], repositories: [], criteria: [],
@@ -38,7 +47,7 @@ export function registerQuality(server: PluginServerContext, runtime: ReturnType
       if (index < 0) return;
       const task = pending.splice(index, 1)[0]!;
       const row = task.meshTaskId && runtime.tasks?.store.get(task.meshTaskId);
-      if (!row || row.projectId !== task.projectId || row.state !== "completed" || !row.remoteAgentId || !row.git?.headSha ||
+      if (task.pendingEffect || task.stale || !row || row.projectId !== task.projectId || row.state !== "completed" || !row.remoteAgentId || !row.git?.headSha ||
           !commit.test(row.git.headSha) || row.git.dirty !== false || !task.criteria?.length) return;
       const repo = candidate.repositories.find(item => item.projectId === task.projectId);
       if (repo && (repo.head !== row.git.headSha || repo.base !== (task.baseCommit ?? ""))) return;
@@ -88,7 +97,7 @@ export function registerQuality(server: PluginServerContext, runtime: ReturnType
     return unavailable();
   });
 
-  server.handle(qualityRpc, async (input, { paseo }) => {
+  async function evaluate(input: QualityRequest, paseo: Parameters<typeof runtime.host.capture>[0]) {
     const { runId } = input;
     if (!authorized(runId)) denied();
     const candidate = inputs(runId);
@@ -143,6 +152,54 @@ export function registerQuality(server: PluginServerContext, runtime: ReturnType
     }
     if (!authorized(runId)) denied();
     return { ...state, criteria: state.criteria.map(row => ({ ...row, title: row.title ?? denied() })) };
+  }
+  server.handle(qualityRpc, (input, { paseo }) => evaluate(input, paseo));
+
+  server.handle(resultRpc, async ({ runId, revision }, { paseo }) => {
+    const tasks = runtime.tasks;
+    if (!tasks || authorized(runId)?.revision !== revision) denied();
+    const checked = await evaluate({ action: "inspect", runId }, paseo);
+    const run = authorized(runId);
+    if (!run || run.revision !== revision || tasks !== runtime.tasks) denied();
+    const snapshot = "candidateDigest" in checked ? gates?.snapshot(runId) : undefined;
+    const current = "candidateDigest" in checked && snapshot && snapshot.stage === "integration" && snapshot.candidateDigest === checked.candidateDigest &&
+      snapshot.criteria.every(r => r.status !== "stale") ? snapshot : undefined;
+    const criteria = run.tasks.flatMap(task => (task.criteria ?? []).map((title, index) => {
+      const key = createHash("sha256").update(JSON.stringify([task.id, index, title])).digest("hex");
+      const check = current?.criteria.find(row => row.id === key);
+      const cell = check?.cells.find(c => c.taskId === task.id && c.attemptId === task.meshTaskId);
+      const repo = current?.repositories.find(r => r.projectId === task.projectId);
+      return { taskId: task.id, projectId: task.projectId, title, attempt: task.meshTaskId, head: repo?.head,
+        base: repo?.base, verdict: cell && check ? check.status : "unverified",
+        receipt: cell?.result?.executionId, artifacts: cell?.result?.artifacts ?? [] };
+    }));
+    const unknown = run.tasks.find(t => t.pendingEffect)?.pendingEffect;
+    const open = run.tasks.find(t => t.state !== "completed" || t.stale || t.workBlocked);
+    const risks = run.tasks.flatMap(t => {
+      const items: string[] = [];
+      if (!t.criteria?.length) items.push(t.title + " · Missing criteria");
+      if (t.pendingEffect) items.push(t.title + " · Unknown " + t.pendingEffect.kind + " outcome · " + t.pendingEffect.operationId);
+      if (t.stale || t.state !== "completed") items.push(t.title + " · " + (t.stale ? "Last status unconfirmed" : t.state));
+      if (t.workAtRisk || (t.meshTaskId && t.state !== "completed" && !t.checkpoint?.acknowledgedAt))
+        items.push(t.title + " · Work may be missing from the saved copy");
+      if (t.checkpoint?.omissions?.length) items.push(t.title + " · Exclusions · " + t.checkpoint.omissions.join(", "));
+      return items;
+    });
+    if (checked.reason) risks.push(checked.reason);
+    if (run.cancelRequested) risks.push("Cancellation requested. Confirm the outcome of each active attempt.");
+    const verified = !!current?.ready && !unknown && !open && criteria.length > 0 &&
+      criteria.every(c => c.verdict === "passed" && !!c.head && !!c.attempt);
+    const next = unknown ? "Reconcile the original operation" : open ? "Review " + open.title :
+      verified ? "Review release separately" : "Inspect the combined revision and missing checks in Evidence";
+    const decisions = (run.leadHistory ?? []).map(entry => "Lead changed from " + entry.previous + " to " + entry.next);
+    for (const move of run.placementHistory ?? [])
+      decisions.push(move.taskId + " · Reassigned from " + move.from + " to " + move.to + " · " + move.provider);
+    if (run.approval) decisions.push("Dispatch · " + run.approval);
+    return { runId, revision, goal: run.title, lead: run.lead, candidateDigest: current?.candidateDigest,
+      verified, criteria, owner: unknown?.owner ?? open?.currentPeer ?? run.owner, next, risks, decisions,
+      attempts: run.tasks.flatMap(task => task.attempts.map(a => ({
+        taskId: task.id, id: a.meshTaskId, peer: a.peerId, state: a.state,
+      }))), cost: null, releaseAuthorized: false as const };
   });
   return { snapshot(runId: string) {
     if (!authorized(runId)) return;

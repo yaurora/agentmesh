@@ -1,12 +1,16 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { authorityRpc } from "../shared/events";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { Icon, SettingsSelect } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { planRpc, type Run } from "../shared/events";
+import { planRpc, replanRpc, type Run } from "../shared/events";
 import { coverage, matches, TaskStatus, TeamGraph, type Filter, type ViewMode } from "./graph";
 import { StartTask } from "./run-editor";
+import { LeadChange } from "./lead";
 import { Recovery } from "./recovery";
+import { RunResult } from "./result";
+import { OutputReview } from "./output-review";
 import { Quality } from "./quality";
 import { Release } from "./release";
 import { Knowledge } from "./knowledge";
@@ -73,6 +77,7 @@ type RunTask = Run["tasks"][number];
 
 function nextDecision(run: Run) {
   const choices: [string, (task: RunTask) => boolean][] = [
+    ["Reconcile operation", task => !!task.pendingEffect],
     ["Review input", task => task.state === "input_required" && !task.stale],
     ["Review ownership", task => !!task.workBlocked],
     ["Check connection", task => !!task.stale],
@@ -125,6 +130,26 @@ function RunStatus({ run, theme: { colors }, stale, focus }: RunProps & { focus:
   </View>;
 }
 
+function CoordinatorEvidence({ run, host, theme: { colors } }: RunProps) {
+  const inspect = useRpc(authorityRpc);
+  const { data, isError, isFetching } = useQuery({
+    queryKey: ["agentmesh", host.id, authorityRpc.name, run.id, run.revision],
+    queryFn: () => inspect({ runId: run.id, revision: run.revision }),
+    gcTime: 0, retry: false, refetchInterval: 10_000,
+  });
+  const detail = { color: colors.foregroundMuted, fontSize: 12 };
+  if (isError || isFetching || !data || data.state === "waiting")
+    return <Text style={detail}>Waiting for coordinator · Check authority and replica access</Text>;
+  return <View style={{ gap: 4 }}>
+    {data.state === "incomplete" ? <Text style={{ color: colors.statusWarning }}>Waiting for coordinator · Run copy unavailable</Text> : <>
+      <Text style={detail}>Coordinator · {data.owner} · This run</Text>
+      {data.transfers.map(change => <Text key={change.epoch} style={detail}>Revision {change.revision} · {change.from} → {change.to}</Text>)}
+      {data.state === "reconciling" && <Text style={detail}>Waiting for coordinator · Reconcile pending decisions</Text>}
+    </>}
+    <Text style={detail}>Last acknowledged revision · {data.acknowledged}</Text>
+  </View>;
+}
+
 function RunView(props: RunProps) {
   const { run, theme: { colors }, stale, layout } = props;
   const [mode, change] = useState<ViewMode>("Team");
@@ -145,6 +170,10 @@ function RunView(props: RunProps) {
   return <View onLayout={event => resize(event.nativeEvent.layout.width)} style={{ gap: 14 }}>
     {stale && <Text style={{ color: colors.statusWarning }}>Disconnected · last confirmed status</Text>}
     <RunStatus {...props} focus={focus} />
+    {!stale && run.workspaceId && <LeadChange {...props} key={[props.host.id, run.id, run.lead, run.revision].join(":")} />}
+    {!stale && <RunResult {...props} />}
+    {!stale && (run.authorityManaged ? <CoordinatorEvidence {...props} /> :
+      <Text style={muted}>Coordinator · {run.owner} · Single-host coordination</Text>)}
     {!stale && run.schedule && <ReviewPlan {...props} />}
     <View style={{ ...row, borderBottomWidth: 1, borderColor: colors.border }}>
       {(Object.keys(views) as ViewMode[]).map(value => <Pressable key={value} accessibilityRole="button"
@@ -242,6 +271,7 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
       </Text>}
       {task.stale && <Text style={{ color: colors.statusWarning }}>Last confirmed state · {task.state}</Text>}
     </View>}
+    {!stale && <OutputReview {...props} />}
     {!stale && task.meshTaskId && task.protocol !== "a2a" && <View style={{ gap: 5 }}>
       <Text style={heading}>{coverage(task)}</Text>
       {task.checkpoint?.capturedAt && Number.isFinite(Date.parse(task.checkpoint.capturedAt)) &&
@@ -270,10 +300,11 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
         <TaskStatus theme={theme} task={link} />
       </Pressable>;
     })}
-    {!stale && !task.stale && !run.schedule && task.state === "ready" && !task.attempts.length && <StartTask run={run} task={task} />}
-    {!stale && !task.stale && task.meshTaskId && props.renderTask?.(task.meshTaskId)}
+    {!stale && !task.stale && !run.schedule && !task.pendingEffect && task.state === "ready" && !task.attempts.length && <StartTask run={run} task={task} />}
+    {!stale && !task.stale && !task.pendingEffect && task.meshTaskId && props.renderTask?.(task.meshTaskId)}
     {!stale && task.attempts.map((attempt, i) => <Text key={attempt.meshTaskId} selectable style={muted}>
       Attempt {i + 1} · {attempt.peerId}{attempt.agentId && " · " + attempt.agentId} · {attempt.state}
+      {attempt.lateResult && " · Late result (history only) · " + attempt.lateResult}
     </Text>)}
     {task.protocol === "a2a" ? <Text style={muted}>A2A service · {member?.service} · Status only</Text>
       : <Recovery {...props} task={task} />}
@@ -283,7 +314,7 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
 function ReviewPlan({ run, theme: { colors } }: Props & { run: Run }) {
   const apply = useRpc(planRpc);
   const [open, toggle] = useState(false);
-  const request = useMutation({ mutationFn: (action: "approve" | "pause" | "release") =>
+  const request = useMutation({ mutationFn: (action: "approve" | "pause" | "release" | "cancel") =>
     apply({ runId: run.id, revision: run.revision, action }) });
   const schedule = run.schedule!;
   const detail = { color: colors.foregroundMuted, fontSize: 12 };
@@ -298,25 +329,56 @@ function ReviewPlan({ run, theme: { colors } }: Props & { run: Run }) {
     {open && <>
       <Text selectable style={detail}>{schedule.source} · Revision {run.revision} · Limit {schedule.maxParallel} concurrent</Text>
       <Text selectable style={detail}>{schedule.digest}</Text>
+      <Text style={detail}>First attempts only · No replacement, production write or release authorized.</Text>
       {schedule.requirements.map(r => <Text key={r.id} style={detail}>{r.text} · {r.criteria.join(", ")}</Text>)}
       {run.tasks.map(t => {
         const m = run.members.find(item => item.id === t.memberId);
         return <View key={t.id} style={{ gap: 4 }}>
           <Text style={{ color: colors.foreground }}>{t.title} · {m?.provider} on {m?.peerId} via {m?.service ?? "paseo"}</Text>
           {t.similarGoal && <Text style={detail}>Same title as active work · check for duplication before approval.</Text>}
-          <Text selectable style={detail}>{t.projectId} · {t.baseCommit}</Text>
+          <Text selectable style={detail}>{t.projectId} · {t.dispatchBase ?? t.baseCommit}</Text>
+          {t.requiredOS && <Text style={detail}>Required system · {t.requiredOS}</Text>}
+          {t.dispatchBlocker && <Text style={{ color: colors.statusWarning }}>{t.dispatchBlocker}</Text>}
+          {run.placementHistory?.filter(change => change.taskId === t.id).map(change =>
+            <Text key={change.revision} style={detail}>Approved move · {change.from} → {change.to} · {change.provider}</Text>)}
+          {approved && schedule.proposal && t.state === "ready" && !t.attempts.length && !t.pendingEffect &&
+            <ChangePlacement key={run.revision + ":" + t.dispatchBase} run={run} task={t} colors={colors} />}
+          {t.state === "submitted" && <Text style={{ color: colors.statusWarning }}>Reconciling existing claim · cannot move work</Text>}
           <Text style={detail}>Writes · {t.writes?.join(", ") || "Entire project"} · Contracts · {t.contracts?.join(", ") || "None declared"}</Text>
           {!!t.workReceipts?.length && <Text selectable style={detail}>Work receipts · {t.workReceipts.join(", ")}</Text>}
           <Text style={detail}>Checks · {t.criteria?.join(", ")} · Requires · {t.requires.join(", ") || "None"}</Text>
         </View>;
       })}
       <Text style={detail}>Paths describe intended changes. Worktrees isolate edits but cannot enforce file or spend limits.</Text>
-      {approved ? <>
+      {run.cancelRequested ? <Text style={detail}>New starts stopped. Check remaining attempts for confirmation.</Text> : approved ? <>
         {button("Release ready tasks", () => request.mutate("release"))}
         {button("Pause new dispatches", () => request.mutate("pause"))}
       </> : button("Approve this plan for one hour", () => request.mutate("approve"))}
+      {run.tasks.some(t => ["working", "submitted", "input_required"].includes(t.state)) &&
+        button(run.cancelRequested ? "Reconcile cancellation" : "Cancel remaining work", () => request.mutate("cancel"))}
       {request.data && <Text style={detail}>{request.data.message}</Text>}
       {request.isError && <Text style={detail}>Check the host connection and reopen the plan.</Text>}
     </>}
+  </View>;
+}
+
+function ChangePlacement({ run, task, colors }: {
+  run: Run; task: Run["tasks"][number]; colors: Props["theme"]["colors"];
+}) {
+  const review = useRpc(replanRpc);
+  const request = useMutation({ retry: false, mutationFn: (approve?: { peerId: string; provider: string; base: string }) =>
+    review({ runId: run.id, revision: run.revision, taskId: task.id, approve }) });
+  const alternative = request.data?.alternative;
+  const label = alternative ? "Approve move and start" : "Check placement";
+  return <View style={{ gap: 6 }}>
+    {request.data && <Text style={{ color: colors.foregroundMuted }}>{request.data.reason}</Text>}
+    {alternative && <Text selectable style={{ color: colors.foreground }}>
+      Move only this role to {alternative.peerId} · {alternative.provider} · {task.projectId} · {alternative.base}. Other approvals stay unchanged.
+    </Text>}
+    {request.isError && <Text style={{ color: colors.statusWarning }}>Recheck current access, approval and worker availability.</Text>}
+    <Pressable accessibilityRole="button" accessibilityLabel={label + " · " + task.title} disabled={request.isPending}
+      onPress={() => request.mutate(alternative)} style={{ paddingVertical: 10 }}>
+      <Text style={{ color: colors.accent }}>{label}</Text>
+    </Pressable>
   </View>;
 }

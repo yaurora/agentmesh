@@ -1,3 +1,4 @@
+import { registerProposal } from "./proposal";
 import { membershipTool } from "./membership";
 import { respondPermissionRpc } from "../shared/tasks";
 import { workScope, assignmentSchema, progressSchema, teamPlan, MeshError, type TaskCoordinator } from "@agentmesh/core";
@@ -42,10 +43,14 @@ export function registerTasks(server: PluginServerContext, runtime: ReturnType<t
 
   const task = z.strictObject({ meshTaskId: id });
   function owned(tasks: TaskCoordinator, id: string, agentId: string) {
-    if (tasks.store.get(id)?.callerAgentId !== agentId) throw new MeshError("FORBIDDEN", "Task belongs to a different agent.", 403);
+    const row = tasks.store.get(id);
+    if (row?.callerAgentId !== agentId || (row.assignment && !tasks.teams().some(run =>
+        run.id === row.assignment!.runId && run.lead === agentId)))
+      throw new MeshError("FORBIDDEN", "Task belongs to a different agent.", 403);
     return tasks;
   }
   const tools = [
+    registerProposal(server, runtime),
     tool("mesh_plan_run", "Plan a named team with roles, tasks, parent IDs and prerequisite task IDs. Starts no agents.", teamPlan,
       (tasks, plan, lead, workspace) => tasks.plan(lead, plan, workspace ?? null)),
     tool("mesh_run_status", "Inspect your team, assignments, dependencies and progress.", z.strictObject({ runId: z.uuid() }),

@@ -98,6 +98,17 @@ export class PaseoRuntimeAdapter implements TaskHost {
     return git?.headSha === base && git.dirty === false;
   }
 
+  async authorizeLead({ workspaceId, previous, next }: Parameters<NonNullable<TaskHost["authorizeLead"]>>[0]) {
+    const api = await this.#api();
+    if (!workspaceId) return false;
+    const [old, replacement] = await Promise.all([api.agents.ref(previous).refresh(), api.agents.ref(next).refresh()]);
+    const agent = replacement?.agent;
+    return old?.agent.id === previous && old.agent.workspaceId === workspaceId &&
+      !!(old.agent.archivedAt || old.agent.status === "closed" || old.agent.status === "error") &&
+      agent?.id === next && agent.workspaceId === workspaceId && !agent.archivedAt && agent.status === "idle" &&
+      !agent.activeTurn && !agent.nextTurnPending && !agent.pendingPermissions.length;
+  }
+
   async acceptsProvider(provider: string) {
     if (this.policy.defaultProvider !== provider) return false;
     const api = await this.#api();
@@ -192,14 +203,22 @@ export class PaseoRuntimeAdapter implements TaskHost {
     }));
   }
 
-  async getNodeCapabilities() {
+  async getNodeCapabilities(includeBases = false) {
     const api = await this.#api();
     const [projects, available, { config }] = await Promise.all([
       this.listProjects(), api.providers.listAvailable(), api.config.get(),
     ]);
+    const bases: Record<string, string> = {};
+    if (includeBases) await Promise.all(projects.filter(project => this.policy.allowedProjectIds.includes(project.projectId)).map(async project => {
+      if (!project.rootPath || !isAbsolute(project.rootPath)) return;
+      const head = await execCommand("git", ["rev-parse", "--verify", "HEAD^{commit}"],
+        { cwd: project.rootPath, timeout: 5000 }).catch(() => undefined);
+      const sha = head?.stdout.trim();
+      if (sha && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)) bases[project.projectId] = sha;
+    }));
     return {
       runtime: this.runtimeName, version: "0.0.0",
-      placement: { providers: available.providers.filter(row => row.available && row.provider === this.policy.defaultProvider)
+      placement: { ...(includeBases && { bases }), providers: available.providers.filter(row => row.available && row.provider === this.policy.defaultProvider)
         .map(row => ({ id: row.provider })) },
       providers: available.providers.filter(row => row.available).map(row => row.provider),
       profiles: (config.agentProfiles ?? []).map(({ id }) => ({ id })),

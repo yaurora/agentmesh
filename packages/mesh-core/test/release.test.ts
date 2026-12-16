@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { integrateChanges, releaseDraft, ReleaseCoordinator, type ReleaseIntent } from "../src/delivery/release.js";
-import { MemoryHost } from "./seam.js";
+import { MemoryHost, startNode } from "./seam.js";
+import { MeshTaskStore, TaskCoordinator } from "../src/index.js";
 
 async function repository(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), "mesh-release-"));
@@ -228,4 +229,43 @@ test("integration withholds a clean candidate if approvals changed while the tre
   };
   await assert.rejects(integrateChanges(host, "run"), /changed/i);
   assert.equal(await readFile(join(dir, "api"), "utf8"), "dirty");
+});
+
+test("a lost push receipt holds the affected branch across restart until the broker confirms the original operation", async t => {
+  const { host, dir, current, plan } = await scenario(t);
+  const { client } = await startNode(t, "tcp", "lead");
+  await client.refresh();
+  const open = async () => new TaskCoordinator({ client, host, store: await MeshTaskStore.open(dir, host),
+    allowedProjectIds: ["app", "qa", "docs"], serviceName: "paseo" });
+  const tasks = await open();
+  const run = await tasks.plan("owner", { title: "Ship", members: [{ id: "dev", role: "Dev", peerId: "remote" }],
+    tasks: ["app", "qa", "docs"].map(id => ({ id, title: id, memberId: "dev", projectId: id,
+      criteria: ["Review " + id], requires: id === "qa" ? ["app"] : [] })) }, null);
+  current.runId = plan.runId = run.id;
+  const release = tasks.store.releases;
+  const { digest, intent } = await release.preview("operator", run.id, "push");
+  host.lost = true;
+  assert.equal((await release.approve("operator", run.id, "push", digest)).status, "unknown");
+  assert.equal(tasks.pendingEffect(run.id, "app")?.operationId, intent.operationId);
+  const reopened = await open();
+  const resumed = reopened.store.releases;
+  assert.equal(reopened.pendingEffect(run.id, "qa")?.owner, "operator");
+  assert.equal(reopened.pendingEffect(run.id, "docs"), undefined);
+  const now = new Date().toISOString();
+  await reopened.store.put({ meshTaskId: "downstream", direction: "outbound", protocol: "mcp", projectId: "qa",
+    callerAgentId: "owner", callerPeerId: "lead", calleePeerId: "remote", calleeServiceName: "paseo",
+    assignment: { runId: run.id, taskId: "qa", revision: 1 }, lastSeq: 1, state: "input_required",
+    pendingPermission: { permissionId: "write", kind: "tool", toolName: "push" }, createdAt: now, updatedAt: now });
+  await assert.rejects(reopened.send("downstream", "Retry", "queue"), /original operation/);
+  await assert.rejects(reopened.respondPermission({ meshTaskId: "downstream", permissionId: "write", decision: "allow" }),
+    /original operation/);
+  await assert.rejects(resumed.approve("operator", run.id, "push", digest));
+  const lookup = host.lookup;
+  host.lookup = async () => ({ operationId: "0".repeat(64), id: "old", status: "accepted" });
+  assert.equal((await resumed.reconcile("operator", run.id, "push")).status, "unknown");
+  assert.ok(reopened.pendingEffect(run.id, "qa"));
+  host.lookup = lookup;
+  assert.equal((await resumed.reconcile("operator", run.id, "push")).status, "accepted");
+  assert.equal(reopened.pendingEffect(run.id, "qa"), undefined);
+  assert.equal(host.effects.length, 1);
 });

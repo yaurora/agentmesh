@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { authorityRpc } from "../shared/events";
 import type { MeshTaskRecord } from "@agentmesh/core";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerWorkerInspection } from "./placement";
-import { coordinateRpc, createRunRpc, dispatchRpc, planRpc, actionRpc, events, type Task } from "../shared/events";
+import { coordinateRpc, createRunRpc, dispatchRpc, planRpc, replanRpc, actionRpc, events, type Task } from "../shared/events";
 import type { registerBridge } from "./bridge";
 
 function view(record: MeshTaskRecord): Task {
@@ -63,6 +64,12 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
     if (record) void notify(server, record).catch(() => console.warn("Mesh notification delivery failed."));
   });
   const worker = registerWorkerInspection(server, runtime);
+  server.handle(authorityRpc, async ({ runId, revision }) => {
+    const { tasks } = runtime;
+    if (!tasks) return { state: "waiting" as const };
+    const status = await tasks.authorityStatus(runId, revision).catch(() => ({ state: "waiting" as const }));
+    return tasks === runtime.tasks ? authorityRpc.output.parse(status) : { state: "waiting" as const };
+  });
   server.handle(createRunRpc, async ({ title, lead, assignments }, { paseo }) => {
     runtime.host.capture(paseo);
     const { tasks } = runtime;
@@ -112,16 +119,33 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
     const { version } = await tasks.decideWork(decision);
     return { version };
   });
+  // The SDK authenticates this API context. Never take the approving operator from RPC input.
+  const operators = new WeakMap<object, string>();
+  server.handle(replanRpc, async ({ runId, revision, taskId, approve }, { paseo }) => {
+    const operator = operators.get(paseo);
+    const tasks = runtime.tasks;
+    if (!tasks || !operator) throw new Error("Review and approve the current run in this session.");
+    const result = await tasks.replan(runId, revision, taskId, operator, approve);
+    if (runtime.tasks !== tasks) throw new Error("Refresh the active mesh host.");
+    return result;
+  });
   server.handle(planRpc, async ({ runId, revision, action }, { paseo }) => {
     runtime.host.capture(paseo);
+    const operator = operators.get(paseo) ?? randomUUID();
+    operators.set(paseo, operator);
     try {
       const tasks = runtime.tasks;
       if (!tasks) throw new Error();
+      if (action === "cancel") {
+        const ok = await tasks.cancelPlan(runId, revision);
+        return { ok, message: ok ? "New starts stopped. No active workers remain."
+          : "New starts stopped. Reconcile unconfirmed workers before retrying cancellation." };
+      }
       if (action !== "release") {
-        await tasks.reviewPlan(runId, revision, action);
+        await tasks.reviewPlan(runId, revision, action, operator);
         return { ok: true, message: action === "approve" ? "Approved for one hour." : "New dispatches paused." };
       }
-      const results = await tasks.release(runId, revision);
+      const results = await tasks.release(runId, revision, operator);
       const failed = results.filter(result => result.status === "rejected");
       return { ok: !failed.length, message: failed.length
         ? "Some tasks could not start. Check provider, base revision and mesh access before reconciling."

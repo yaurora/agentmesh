@@ -111,3 +111,60 @@ test("wide and compact delivery views show revision evidence and never offer a p
     await act(async () => view.unmount());
   }
 });
+
+import { MeshTaskStore } from "../../packages/mesh-core/dist/src/index.js";
+
+test("the Paseo inspector follows lost and reconciled push receipts without issuing a second write", async t => {
+  const node = await startNode(t, "tcp", "lead");
+  const home = mkdtempSync(join(tmpdir(), "mesh-effects-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dir = join(home, "plugins", "agentmesh");
+  const base = "a".repeat(40), head = "b".repeat(40), candidateDigest = "c".repeat(64);
+  let writes = 0;
+  const broker = {
+    async releasePlan(operatorId, runId) {
+      assert.equal(operatorId, "owner");
+      return { runId, candidateDigest, expiresAt: expires, policyRevision: 1,
+        actions: [{ id: "push", kind: "push", projectId: "shop", base, head, target: "main", after: [],
+          peerId: "broker", service: "forge.local", method: "POST", path: "/refs" }] };
+    },
+    verifiedGate(runId) { return { runId, candidateDigest, ready: true, revision: 1, stage: "integration",
+      repositories: [{ projectId: "shop", base, head }], orderedTaskIds: ["fix"],
+      criteria: [{ id: "retry", status: "passed", cells: [{ id: "unit", status: "passed" }] }] }; },
+    async preflight() { return { allowed: true, protected: true, enforcesRevision: true, base, head }; },
+    async execute() { writes++; throw new Error("Lost receipt"); },
+    async lookup(operationId) { return { operationId, id: "confirmed", status: "accepted" }; },
+  };
+  const expires = Date.now() + 60_000;
+  const store = await MeshTaskStore.open(dir, broker);
+  const run = await store.runs.create("lead", "agent", null, { title: "Checkout",
+    members: [{ id: "dev", role: "Dev", peerId: "studio" }],
+    tasks: [{ id: "fix", title: "Fix", memberId: "dev", projectId: "shop", criteria: ["Prevent duplicates"], requires: [] }] });
+  const { digest, intent } = await store.releases.preview("owner", run.id, "push");
+  await store.releases.approve("owner", run.id, "push", digest);
+  async function inspect() {
+    const server = await serverHost(t, node.dataDir, { home, settings: {
+      nodeTransport: "tcp", nodePort: node.server.address().port, allowedProjectIds: ["shop"],
+    } });
+    await t.waitFor(async () => assert.equal((await server.rpc("mesh.status")).ready, true));
+    let current;
+    const stop = await server.subscribe("mesh.events", snapshot => { current = snapshot.runs[0]?.tasks[0]; });
+    await t.waitFor(() => assert.ok(current));
+    const report = await server.rpc("mesh.run-result", { runId: run.id, revision: run.revision });
+    await stop();
+    await server.dispose();
+    return { current, report };
+  }
+  const before = await inspect();
+  assert.equal(before.current.pendingEffect.operationId, intent.operationId);
+  assert.equal(before.report.owner, "owner");
+  assert.equal(before.report.verified, false);
+  assert.match(before.report.next, /Reconcile/);
+  const resumed = await MeshTaskStore.open(dir, broker);
+  await resumed.releases.reconcile("owner", run.id, "push");
+  const after = await inspect();
+  assert.equal(after.current.pendingEffect, undefined);
+  assert.doesNotMatch(after.report.next, /Reconcile/);
+  assert.equal(after.report.verified, false);
+  assert.equal(writes, 1);
+});

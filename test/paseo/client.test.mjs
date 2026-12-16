@@ -240,3 +240,43 @@ test("editing the roster and deleting an earlier role preserves the review depen
   assert.deepEqual(saved.assignments.map(a => [a.role, a.projectId, a.requires]),
     [["Developer", "repo", []], ["Reviewer", "repo", ["task-0"]]]);
 });
+
+for (const compact of [true,false]) test("goal preview, edits and cancel never dispatch · " + compact, async t => {
+  const calls = [], runId = crypto.randomUUID();
+  const host = clientHost(t, async (name, input) => {
+    if (name === "mesh.status") return { ready: true, localPeerId: "local" };
+    if (name === "mesh.peers") return { ready: true, localPeerId: "local",
+      peers: [{ peerId: "builder", labels: { os: "linux" }, services: [{ type: "mcp", name: "paseo" }] }] };
+    if (name === "mesh.worker") return { peerId: "builder", runtime: "paseo", supportsNativePairing: false,
+      allowlistedProjects: [{ projectId: "repo", name: "Checkout" }],
+      placement: { providers: [{ id: "codex", freeSlots: 1 }], bases: { repo: "a".repeat(40) } } };
+    assert.equal(name, "mesh.propose-run");
+    calls.push(input);
+    return { runId, blockers: [], roles: (input.roles ?? [{ id: "task-0", role: "Developer", peerId: "builder",
+      provider: "codex", title: "Guard retries", check: "No duplicates", writes: ["server"], requires: [] }])
+      .map(role => ({ ...role, reason: "linux · codex · No verified checkpoint" })) };
+  });
+  const view = await host.render(host.screens.get("mesh").Component, props(compact));
+  const edit = (label, text) => act(async () => {
+    view.root.findAllByType("TextInput").find(item => item.props.accessibilityLabel === label).props.onChangeText(text);
+  });
+  await expectText(t, view, /Connected/);
+  await press(view, "Plan from a goal");
+  await edit("Team goal", "Guard retries");
+  await press(view, "Lead agent · Choose an agent in a local workspace");
+  await press(view, "Captain · codex");
+  await press(view, "Project and base · Choose a shared revision");
+  await expectText(t, view, /Checkout/);
+  await press(view, "Checkout · aaaaaaaaaaaa");
+  await press(view, "Preview team");
+  await expectText(t, view, /No verified checkpoint/);
+  await edit("Role", "Engineer");
+  assert.match(visible(view), /Developer → Engineer/);
+  await press(view, "Review changes");
+  await expectText(t, view, /Save for approval/);
+  await press(view, "Cancel");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].runId, runId);
+  assert.equal(calls[1].roles[0].role, "Engineer");
+  assert.ok(calls.every(call => !call.save));
+});

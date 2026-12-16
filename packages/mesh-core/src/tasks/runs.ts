@@ -1,6 +1,6 @@
 import { briefNotes } from "./brief.js";
 import { workScope } from "../delivery/scope.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
@@ -31,6 +31,7 @@ const job = z.strictObject({
   id: teamId, memberId: teamId, title: label, projectId: teamId, parentId: teamId.optional(),
   baseCommit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).optional(),
   criteria: z.array(label).max(32).optional(),
+  requiredOS: teamId.optional(),
   workReceipts: workScope.shape.workReceipts.optional(),
   writes: workScope.shape.writes.optional(),
   contracts: workScope.shape.contracts.optional(),
@@ -39,22 +40,39 @@ const job = z.strictObject({
 
 export const teamPlan = z.strictObject({
   schedule: z.strictObject({
+    proposal: z.literal(true).optional(),
     source: label, digest: z.string().regex(/^[a-f0-9]{64}$/), maxParallel: z.int().min(1).max(16),
     requirements: z.array(z.strictObject({ id: teamId, text: label, criteria: z.array(label).min(1).max(32) })).min(1).max(64),
   }).optional(),
   title: label, members: z.array(member).min(1).max(64), tasks: z.array(job).max(128),
 });
 export type TeamPlan = z.output<typeof teamPlan>;
-const runSchema = teamPlan.extend({
+export const runSchema = teamPlan.extend({
+  leadHistory: z.array(z.strictObject({
+    previous: teamId, next: teamId, changedAt: z.iso.datetime(),
+  })).optional(),
+  placementHistory: z.array(z.strictObject({
+    taskId: teamId, from: teamId, to: teamId, provider: teamId, revision: z.int().positive(),
+  })).optional(),
+  cancelRequested: z.boolean().optional(),
+  approvalDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   approval: z.enum(["pending", "approved", "paused"]).optional(), expiresAt: z.int().optional(),
   id: z.uuid(), lead: teamId, owner: teamId, workspaceId: teamId.nullable(), revision: z.int().positive(),
 });
 export type TeamRun = z.output<typeof runSchema>;
 
-function validate(run: TeamRun) {
+// Retain the assigning session for audit without treating a former lead as active.
+export function assignedByLead(run: TeamRun, caller: string | undefined) {
+  return run.lead === caller || !!run.leadHistory?.some(change => change.previous === caller);
+}
+
+export function validate(run: TeamRun) {
   const members = new Set(run.members.map(item => item.id));
   const tasks = new Map(run.tasks.map(item => [item.id, item]));
   const bad = () => { throw new MeshError("INVALID_RESPONSE", "Check team members, unique IDs and task dependencies."); };
+  const history = run.leadHistory ?? [];
+  if (history.some((change, index) => change.next !== (history[index + 1]?.previous ?? run.lead)) ||
+      new Set([run.lead, ...history.map(change => change.previous)]).size !== history.length + 1) bad();
   if (members.size !== run.members.length || tasks.size !== run.tasks.length) bad();
   for (const edges of [(t: TeamPlan["tasks"][number]) => t.requires,
                        (t: TeamPlan["tasks"][number]) => t.parentId ? [t.parentId] : []]) {
@@ -95,6 +113,13 @@ function validate(run: TeamRun) {
   }
 }
 
+function firstAttemptDigest(run: TeamRun, operator: string) {
+  return createHash("sha256").update(JSON.stringify([
+    "first-attempt", operator, run.owner, run.id, run.lead, run.workspaceId, run.revision,
+    run.expiresAt, run.title, run.schedule, run.tasks, run.members,
+  ])).digest("hex");
+}
+
 // Serialize plans independently of task callbacks. An uncommitted plan cannot dispatch work.
 export class RunBook {
   private runs: TeamRun[] = [];
@@ -120,19 +145,67 @@ export class RunBook {
 
   list(owner: string) { return structuredClone(this.runs.filter(run => run.owner === owner)); }
 
-  create(owner: string, lead: string, workspaceId: string | null, plan: TeamPlan) {
-    const run = runSchema.parse({ ...teamPlan.parse(plan), ...(plan.schedule ? { approval: "pending" } : {}), id: randomUUID(), revision: 1, lead, owner, workspaceId });
-    return this.commit(() => run);
+  create(owner: string, lead: string, workspaceId: string | null, plan: TeamPlan, id: string = randomUUID()) {
+    const run = runSchema.parse({ ...teamPlan.parse(plan), ...(plan.schedule ? { approval: "pending" } : {}), id, revision: 1, lead, owner, workspaceId });
+    return this.commit(() => {
+      if (this.runs.some(item => item.id === id)) throw new MeshError("FORBIDDEN", "This plan has already been saved.");
+      return run;
+    });
   }
 
-  review(owner: string, id: string, revision: number, decision: "approve" | "pause") {
+  approved(owner: string, id: string, revision: number, operator: string) {
+    const run = this.runs.find(r => r.owner === owner && r.id === id);
+    return !!run?.schedule && run.revision === revision && run.approval === "approved" &&
+      (run.expiresAt ?? 0) > Date.now() && run.approvalDigest === firstAttemptDigest(run, operator);
+  }
+
+  move(owner: string, id: string, revision: number, operator: string, taskId: string, peerId: string, provider: string) {
+    return this.commit(() => {
+      const current = this.runs.find(r => r.owner === owner && r.id === id);
+      const task = current?.tasks.find(t => t.id === taskId);
+      const member = current?.members.find(m => m.id === task?.memberId);
+      if (!current?.schedule?.proposal || !member || !this.approved(owner, id, revision, operator) ||
+          current.tasks.filter(t => t.memberId === member.id).length !== 1)
+        throw new MeshError("FORBIDDEN", "Review current assignment and limits.");
+      const next = runSchema.parse({ ...current, revision: revision + 1,
+        members: current.members.map(m => m === member ? { ...member, peerId, provider } : m),
+        placementHistory: [...(current.placementHistory ?? []), {
+          taskId, from: member.peerId, to: peerId, provider, revision: revision + 1,
+        }],
+      });
+      next.approvalDigest = firstAttemptDigest(next, operator);
+      return next;
+    });
+  }
+
+  review(owner: string, id: string, revision: number, decision: "approve" | "pause" | "cancel", operator: string) {
     return this.commit(() => {
       const run = this.runs.find(r => r.owner === owner && r.id === id);
-      if (!run?.schedule || run.revision !== revision)
+      if (!run?.schedule || run.revision !== revision || (run.cancelRequested && decision !== "cancel"))
         throw new MeshError("FORBIDDEN", "Plan changed. Review the latest assignment and limits.");
-      return runSchema.parse({ ...run, revision: revision + 1,
+      const next = runSchema.parse({ ...run, revision: revision + 1,
         approval: decision === "approve" ? "approved" : "paused",
         expiresAt: decision === "approve" ? Date.now() + 3600_000 : 0 });
+      if (decision === "cancel") next.cancelRequested = true;
+      if (decision === "approve") next.approvalDigest = firstAttemptDigest(next, operator);
+      else delete next.approvalDigest;
+      return next;
+    });
+  }
+
+  replaceLead(owner: string, id: string, revision: number, previous: string, next: string) {
+    return this.commit(() => {
+      const run = this.runs.find(r => r.owner === owner && r.id === id);
+      if (!run || run.cancelRequested || run.revision !== revision || run.lead !== previous || assignedByLead(run, next))
+        throw new MeshError("FORBIDDEN", "Lead changed. Review the current team.");
+      const transition = { previous, next, changedAt: new Date().toISOString() };
+      const updated = runSchema.parse({ ...run, lead: next, leadHistory: [...(run.leadHistory ?? []), transition] });
+      if (updated.approval === "approved") {
+        updated.approval = "paused";
+        delete updated.approvalDigest;
+        delete updated.expiresAt;
+      }
+      return updated;
     });
   }
 

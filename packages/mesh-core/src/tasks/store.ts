@@ -1,3 +1,4 @@
+import { ReleaseCoordinator, type ReleaseHost } from "../delivery/release.js";
 import { briefNotes } from "./brief.js";
 import { MeshError } from "../client/errors.js";
 import { WorkRegistry, workClaim, type WorkClaim } from "../delivery/coordination.js";
@@ -36,10 +37,12 @@ export interface MeshTaskRecord {
   remoteTaskId?: string;
   state: typeof states[number];
   checkpoint?: CheckpointInfo;
+  acceptedOutputDigest?: string;
   checkpointPending?: boolean;
   checkpointIssue?: "denied" | "unavailable";
   brief?: NonNullable<Progress["brief"]>;
   retired?: boolean;
+  lateResult?: { seq: number; summary: string };
   stopReported?: boolean;
   scheduledBase?: string;
   requestedProvider?: string;
@@ -104,7 +107,12 @@ function valid(row: unknown): row is MeshTaskRecord {
     (row.spawnClaimed === undefined || typeof row.spawnClaimed === "boolean") &&
     (row.stopReported === undefined || typeof row.stopReported === "boolean") &&
     (row.retired === undefined || typeof row.retired === "boolean") &&
+    (row.lateResult === undefined || (row.retired === true && object(row.lateResult) &&
+      typeof row.lateResult.seq === "number" && Number.isSafeInteger(row.lateResult.seq) &&
+      row.lateResult.seq > 0 && text(row.lateResult.summary))) &&
     (row.brief === undefined || (row.direction === "inbound" && briefNotes.safeParse(row.brief).success)) &&
+    (row.acceptedOutputDigest === undefined || (row.direction === "outbound" && typeof row.acceptedOutputDigest === "string" &&
+      /^[a-f0-9]{64}$/.test(row.acceptedOutputDigest))) &&
     (row.checkpointIssue === undefined || row.checkpointIssue === "denied" || row.checkpointIssue === "unavailable") &&
     (row.checkpointPending === undefined || typeof row.checkpointPending === "boolean") &&
     (row.checkpoint === undefined || checkpointInfo.safeParse(row.checkpoint).success) &&
@@ -126,12 +134,12 @@ export class MeshTaskStore {
   readonly #listeners = new Set<(record: MeshTaskRecord, previousSeq?: number) => void>();
   #writes = Promise.resolve();
 
-  private constructor(readonly directory: string, readonly runs: RunBook, readonly admission: AdmissionBook, readonly registry: WorkRegistry) {}
+  private constructor(readonly directory: string, readonly runs: RunBook, readonly admission: AdmissionBook, readonly registry: WorkRegistry, readonly releases: ReleaseCoordinator) {}
   private get path() { return join(this.directory, "tasks.json"); }
 
-  static async open(dir: string) {
+  static async open(dir: string, broker?: ReleaseHost) {
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    const store = new MeshTaskStore(dir, await RunBook.open(dir), await AdmissionBook.open(dir), await WorkRegistry.open(dir));
+    const store = new MeshTaskStore(dir, await RunBook.open(dir), await AdmissionBook.open(dir), await WorkRegistry.open(dir), await ReleaseCoordinator.open(dir, broker));
     const json = await readFile(store.path, "utf8").catch(error => {
       if (error.code === "ENOENT") return "[]";
       throw error;

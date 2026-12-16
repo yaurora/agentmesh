@@ -52,7 +52,7 @@ export async function recommendWorkers(client: AgentMeshClient, request: Placeme
   await Promise.all(peers.map(async ({ peerId }) => {
     const reject = (reason: string) => { excluded.push({ peerId, reason }); };
     try {
-      const data = info.safeParse(await client.callMcp(peerId, service, "mesh_node_info", {}));
+      const data = info.safeParse(await client.callMcp(peerId, service, "mesh_node_info", input.baseCommit ? { includeBases: true } : {}));
       if (!data.success || data.data.peerId !== peerId) return reject("Invalid worker identity or capabilities");
       const host = data.data;
       if (input.runtime && host.runtime !== input.runtime) return reject("Runtime unavailable");

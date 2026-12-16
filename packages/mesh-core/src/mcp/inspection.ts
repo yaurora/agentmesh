@@ -8,7 +8,8 @@ export const tools = [
 ].map(([name, description]) => ({
   name, description, inputSchema: {
     type: "object", additionalProperties: false,
-    properties: name === "mesh_list_workspaces" ? { projectId: { type: "string" } } : {},
+    properties: name === "mesh_list_workspaces" ? { projectId: { type: "string" } } :
+      name === "mesh_node_info" ? { includeBases: { type: "boolean" } } : {},
     required: name === "mesh_list_workspaces" ? ["projectId"] : [],
   },
 }));
@@ -24,7 +25,9 @@ export async function inspect(config: InspectionConfig, params: Record<string, u
   const args = params.arguments === undefined ? {} : params.arguments;
   const workspace = params.name === "mesh_list_workspaces";
   const denied = () => ({ status: 403, error: { code: -32003, message: "Use an allowed project ID. Paths are forbidden." } });
-  if (!object(args) || Object.keys(args).some(key => !workspace || key !== "projectId")) return denied();
+  if (!object(args) || Object.keys(args).some(key =>
+      !(workspace && key === "projectId") &&
+      !(caller && params.name === "mesh_node_info" && key === "includeBases" && typeof args.includeBases === "boolean"))) return denied();
   const projectId = args.projectId;
   function result(data: object) {
     return { status: 200, result: { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data } };
@@ -35,7 +38,7 @@ export async function inspect(config: InspectionConfig, params: Record<string, u
     return result({ workspaces: rows.filter(row => row.projectId === projectId)
       .map(({ workspaceId, name, branch }) => ({ workspaceId, projectId, name, branch })) });
   }
-  const info = params.name === "mesh_node_info" ? await host.getNodeCapabilities() : null;
+  const info = params.name === "mesh_node_info" ? await host.getNodeCapabilities(args.includeBases === true) : null;
   const projects = (info ? info.allowlistedProjects : await host.listProjects())
     .filter(project => allowedProjectIds.includes(project.projectId))
     .map(({ projectId, name }) => ({ projectId, name }));

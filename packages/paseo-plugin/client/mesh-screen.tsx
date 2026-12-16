@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Pressable, Text, View } from "react-native";
 import { TaskCard, useTasks } from "./tasks";
 import { CoordinationCard, needsReview } from "./coordination";
+import { RunResult } from "./result";
 import { Teams } from "./teams";
 import { ConnectGuide, MachineCard } from "./machines";
 import { MeshSettingsScreen } from "./settings";
@@ -73,7 +74,7 @@ function Dashboard(props: PluginScreenProps) {
   const conflicts = work.filter(needsReview);
   const approvals = ready ? live.tasks.filter(t => t.pendingPermission) : [];
   const remaining = ready ? live.tasks.filter(t => !t.pendingPermission) : [];
-  const issues = live.runs.flatMap(run => run.tasks.filter(t => t.workBlocked || t.stale || t.waiting.length ||
+  const issues = live.runs.flatMap(run => run.tasks.filter(t => t.pendingEffect || t.workBlocked || t.stale || t.waiting.length ||
     ["failed", "input_required", "interrupted"].includes(t.state)).map(task => ({ task, run })));
   return <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
     <View style={{ ...row, gap: 4, paddingHorizontal: padding, paddingVertical: 10 }}>
@@ -154,20 +155,27 @@ function Dashboard(props: PluginScreenProps) {
         })}
         {issues.filter(({ task }) => !approvals.some(t => t.meshTaskId === task.meshTaskId)).map(({ run, task }) =>
           <Pressable key={run.id + task.id} accessibilityRole="button" accessibilityLabel={"Open assignment · " + task.title} style={card} onPress={() => openTeam(run.id, task.id)}>
-            <Text style={title}>{task.title} · {task.state.replace("_", " ")}</Text>
+            <Text style={title}>{task.title} · {task.pendingEffect ? "Reconcile operation" : task.state.replace("_", " ")}</Text>
             <Text style={detail}>{run.title}{task.stale ? " · Last confirmed status" : ""}
               {task.waiting.length ? " · Waiting for " + task.waiting.map(id => run.tasks.find(t => t.id === id)?.title ?? id).join(", ") : ""}
             </Text>
           </Pressable>)}
         <View style={row}>
           <Text accessibilityRole="header" style={{ ...section, flexGrow: 1 }}>Team runs</Text>
+          {ready && button("Plan from a goal", () => {
+            plan({ peerId: "", service: "paseo", proposal: true });
+            switchTo("Teams");
+          }, true)}
           {button("Open Teams", () => openTeam())}
         </View>
         {!live.runs.length && <Text style={detail}>Plan a run in Teams to follow assignments and dependencies.</Text>}
-        {live.runs.map(run => <Pressable key={run.id} accessibilityRole="button" onPress={() => openTeam(run.id)} style={card}>
+        {live.runs.map(run => <View key={run.id} style={card}>
+          <Pressable accessibilityRole="button" onPress={() => openTeam(run.id)}>
           <Text style={title}>{run.title}</Text>
           <Text style={detail}>{run.completed} of {run.total} completed · {run.members.length} roles{run.approval === "pending" ? " · Awaiting approval" : ""}</Text>
-        </Pressable>)}
+          </Pressable>
+          {ready && live.status === "live" && <RunResult {...props} run={run} />}
+        </View>)}
         {!!remaining.length && <Text accessibilityRole="header" style={section}>Tasks</Text>}
         {remaining.map(task => <TaskCard key={task.meshTaskId} {...props} task={task} />)}
       </>}

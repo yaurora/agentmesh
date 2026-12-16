@@ -60,6 +60,7 @@ export function registerBridge(server: PluginServerContext) {
       host.policy = state.values;
       if (!store) {
         store = await MeshTaskStore.open(dataDir);
+        store.releases.subscribe(() => { for (const listener of listeners) listener(); });
         store.registry.subscribe(() => { for (const listener of listeners) listener(); });
         store.runs.subscribe(() => { for (const listener of listeners) listener(); });
         store.subscribe((row, previousSeq) => {
