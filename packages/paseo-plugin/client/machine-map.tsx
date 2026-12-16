@@ -19,9 +19,23 @@ export function MachineMap(props: Props) {
   const { host, theme, layout } = props;
   const read = useRpc(linksRpc);
   const query = useQuery({ queryKey: ["agentmesh", host.id, linksRpc.name, props.caller],
-    queryFn: () => read({ local: props.caller }), gcTime: 0, retry: false, refetchInterval: 4000 });
-  const links = (query.isSuccess ? query.data.links : []).map(link =>
-    props.peers.some(peer => peer.peerId === link.peerId && peer.services.some(s => s.type === "mcp" && s.name === link.service))
+    queryFn: async () => {
+      const started = Date.now();
+      const result = await read({ local: props.caller });
+      return { ...result, started };
+    }, gcTime: 0, retry: false, refetchInterval: 4000 });
+  const [, tick] = useState(0);
+  const now = Date.now();
+  const evidence = query.isSuccess ? query.data : undefined;
+  const expiry = (link: Link) => (evidence?.started ?? 0) + link.validFor;
+  const deadline = Math.min(...(evidence?.links ?? []).map(expiry).filter(at => at > now));
+  useEffect(() => {
+    if (!Number.isFinite(deadline)) return;
+    const timer = setTimeout(() => tick(n => n + 1), Math.max(0, deadline - Date.now()));
+    return () => clearTimeout(timer);
+  }, [deadline]);
+  const links = (evidence?.links ?? []).map(link =>
+    expiry(link) > now && props.peers.some(peer => peer.peerId === link.peerId && peer.services.some(s => s.type === "mcp" && s.name === link.service))
       ? link : { ...link, state: "offline" as const });
   const peers = [...props.peers];
   for (const link of links) {
@@ -67,7 +81,9 @@ export function MachineMap(props: Props) {
     select({ id: "", open: false });
     move(next);
   }
-  function inspect(id: string) {
+  const [requestedService, selectService] = useState<string>();
+  function inspect(id: string, service?: string) {
+    selectService(service);
     move(current);
     select({ id: id || props.caller, open: !!id });
     if (!id) props.local();
@@ -88,7 +104,7 @@ export function MachineMap(props: Props) {
     {!props.peers.length && peers.length > 0 && <Text style={detail}>No peers are advertising services. Showing saved relationships.</Text>}
     {query.isError && <Text style={detail}>Connection evidence unavailable. Refresh the mesh to verify trust.</Text>}
     {links.filter(l => l.phase === "incoming").map(l => <Pressable key={l.peerId + ":" + l.service} accessibilityRole="button"
-      onPress={() => { choose(""); filterState("All states"); inspect(l.peerId); }} style={{ minHeight: 44, justifyContent: "center" }}>
+      onPress={() => { choose(""); filterState("All states"); inspect(l.peerId, l.service); }} style={{ minHeight: 44, justifyContent: "center" }}>
       <Text style={{ ...detail, color: colors.statusWarning }}>Review trust request · {l.name} · {l.service}</Text>
     </Pressable>)}
     {(states.length > 1 || state !== "All states") && chips(["All states", ...states], state, s => { filterState(s); step(0); })}
@@ -133,7 +149,7 @@ export function MachineMap(props: Props) {
         {peers.some(p => p.peerId !== peer.peerId && machineName(p) === machineName(peer)) &&
           <Text style={{ ...detail, color: colors.statusWarning }}>Another ID uses this name. Verify the full peer ID. Trust does not transfer.</Text>}
         <MachineCard {...props} links={links} projects={query.isSuccess ? query.data.projects : []} refreshLinks={query.refetch}
-          key={JSON.stringify([peer.peerId, details])} peer={peer} details={details}
+          initialService={requestedService} key={JSON.stringify([peer.peerId, details, requestedService])} peer={peer} details={details}
           expand={open => { move(current); select({ id: peer.peerId, open }); }} />
         {details && workload(peer.peerId).map(({ run, task }) => <Pressable key={run + ":" + task.id} accessibilityRole="button"
           onPress={() => props.openTeam(run, task.id)} style={{ padding: 12, minHeight: 44, gap: 4 }}>

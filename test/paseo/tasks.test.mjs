@@ -314,6 +314,13 @@ test("only worker-approved trusted projects launch Codex Full Access without per
     assert.equal(result.isError, false, result.text);
     assert.deepEqual(created.at(-1).config, { provider: "codex/test", modeId: "full-access" });
   }
+  const access = { ...worker, action: "access", requestId };
+  await b.server.rpc("mesh.trust", { ...access, projects: [] });
+  assert.equal((await spawn("ordinary")).isError, false);
+  assert.equal(created.at(-1).config.toolPolicy.unmatched, "ask");
+  await b.server.rpc("mesh.trust", { ...access, projects: ["repo"] });
+  assert.equal((await spawn("resumed")).isError, false);
+  assert.equal(created.at(-1).config.modeId, "full-access");
   b.node.faults.set("/mesh/a/mcp/paseo", { status: 403 });
   const before = created.length;
   assert.equal((await spawn("denied")).isError, true);

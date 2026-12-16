@@ -38,13 +38,14 @@ interface Worker {
   suitability: number | null;
 }
 
-export async function recommendWorkers(client: AgentMeshClient, request: PlacementRequest) {
+export async function recommendWorkers(client: AgentMeshClient, request: PlacementRequest, eligible?: (local: string, peer: string, service: string) => boolean) {
   const input = placementRequest.parse(request);
   await client.refresh();
   const snapshot = client.snapshot({ type: "mcp", ...(input.labels && { labels: input.labels }) });
   if (!snapshot.ready) throw new MeshError("UNREADY", "Refresh mesh discovery before choosing a worker.");
   const service = input.serviceName ?? "paseo";
-  const peers = snapshot.peers.filter(p => p.peerId !== snapshot.localPeerId && p.services.some(item => item.name === service));
+  const peers = snapshot.peers.filter(p => p.peerId !== snapshot.localPeerId && p.services.some(item => item.name === service) &&
+    (!eligible || eligible(snapshot.localPeerId, p.peerId, service)));
   if (peers.length > 32) throw new MeshError("UNREADY", "Narrow the worker search with verified labels.");
   const preferences = input.preferences ?? ["suitability", "availability", "cost"];
   const workers: Worker[] = [];

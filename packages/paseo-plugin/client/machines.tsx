@@ -30,14 +30,15 @@ export type MachineProps = PluginSurfaceProps & {
   delegate: (target: { peerId: string; service: string; projectId: string; provider: string }) => void;
 };
 
-export function MachineCard(props: MachineProps & Relationships & { details: boolean; expand: (open: boolean) => void }) {
+export function MachineCard(props: MachineProps & Relationships & { initialService?: string; details: boolean; expand: (open: boolean) => void }) {
   const { host, theme: { colors, fontSize }, peer, details, expand } = props;
-  const [choice, choose] = useState("");
-  const services = peer.services.filter(item => item.type === "mcp").map(item => item.name);
+  const [choice, choose] = useState(props.initialService ?? "");
+  const advertised = peer.services.filter(item => item.type === "mcp").map(item => item.name);
+  const services = [...new Set([...advertised, ...props.links.filter(l => l.peerId === peer.peerId).map(l => l.service)])];
   const primary = relationship(peer, props.links);
   const service = services.includes(choice) ? choice : primary?.service ?? (services.length === 1 ? services[0] : undefined);
   const link = props.links.find(r => r.peerId === peer.peerId && r.service === service);
-  const trusted = link?.state === "trusted" && services.includes(link.service);
+  const trusted = link?.state === "trusted" && advertised.includes(link.service);
   const inspect = useRpc(workerRpc);
   const info = useQuery({
     queryKey: ["agentmesh", host.id, "machine", props.caller, peer.peerId, service, link?.requestId], enabled: details && trusted,
@@ -88,7 +89,7 @@ export function MachineCard(props: MachineProps & Relationships & { details: boo
       {services.length > 1 && <SettingsSelect label="Paseo service" value={service ?? ""} onValueChange={choose}
         options={[{ label: "Choose a service", value: "" }, ...options(services)]} />}
       {service && <TrustControls key={JSON.stringify([service, link?.requestId, link?.state, link?.phase])} {...props}
-        local={props.caller} peerId={peer.peerId} service={service} link={link} advertised={services.includes(service)} />}
+        local={props.caller} peerId={peer.peerId} service={service} link={link} advertised={advertised.includes(service)} />}
       {service && trusted && <>
         {info.isPending && <Text style={detail}>Checking shared projects…</Text>}
         {info.isError && <Text style={detail}>Inspection unavailable. Check the service and try again.</Text>}
@@ -97,9 +98,9 @@ export function MachineCard(props: MachineProps & Relationships & { details: boo
         <Pressable accessibilityRole="button" disabled={info.isFetching} onPress={() => void info.refetch()} style={{ minHeight: 44, justifyContent: "center" }}>
           <Text style={action}>{info.isFetching ? "Checking access…" : "Refresh access"}</Text>
         </Pressable>
-        <PairHostButton key={service} host={host} theme={props.theme} peerId={peer.peerId} service={service}
-          canRequest={worker?.supportsNativePairing === true} />
       </>}
+      <PairHostButton key={JSON.stringify([service, trusted])} host={host} theme={props.theme} peerId={peer.peerId}
+        service={service ?? ""} trusted={trusted} canRequest={worker?.supportsNativePairing === true} />
     </>}
   </View>;
 }

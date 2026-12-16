@@ -16,11 +16,11 @@ const challenge = z.strictObject({ ...envelope, operation: z.enum(["check", "off
 const response = z.strictObject({ ...envelope, ...consent });
 const record = z.strictObject({
   ...identity, ...consent, projects: z.array(peer), name: z.string().max(128),
-  history: z.array(z.strictObject({ at: z.number(), event: z.enum(["Requested", "Received", "Approved", "Confirmed", "Declined", "Revoked", "Withdrawn"]) })).max(8),
+  history: z.array(z.strictObject({ at: z.number(), event: z.enum(["Requested", "Received", "Approved", "Confirmed", "Declined", "Revoked", "Withdrawn", "Access updated"]) })).max(8),
 }).refine(r => (r.phase === "none") === !r.requestId);
 type Row = z.infer<typeof record>;
 type Target = Pick<Row, "local" | "peerId" | "service">;
-type Action = Target & { action: "check" | "request" | "approve" | "decline" | "revoke"; requestId?: string | undefined; projects?: string[] | undefined };
+type Action = Target & { action: "check" | "request" | "approve" | "decline" | "revoke" | "access"; requestId?: string | undefined; projects?: string[] | undefined };
 type Check = { state: "trusted" | "connected" | "offline" | "denied"; at: number };
 const key = (r: Target) => [r.local, r.peerId, r.service].join(":");
 function deny(): never {
@@ -30,7 +30,7 @@ function deny(): never {
 export class PeerLinks {
   private readonly checks = new Map<string, Check>();
   private readonly rows = new Map<string, Row>();
-  private readonly pending = new Set<string>();
+  private readonly pending = new Map<string, Promise<void>>();
   private writes = Promise.resolve();
   private stopped = false;
 
@@ -116,7 +116,8 @@ export class PeerLinks {
     const proof = this.checks.get(id);
     if (proof && (!this.find(row) || Date.now() - proof.at >= 30_000)) this.checks.delete(id);
     const state: Check["state"] = this.checks.get(id)?.state ?? "offline";
-    return { ...row, state, at: proof?.at ?? row.history.at(-1)?.at ?? 0 };
+    const validFor = proof ? Math.max(0, 30_000 - (Date.now() - proof.at)) : 0;
+    return { ...row, state, validFor, at: proof?.at ?? row.history.at(-1)?.at ?? 0 };
   }
 
   list(local: string) {
@@ -129,9 +130,13 @@ export class PeerLinks {
     });
   }
 
-  isCurrent(target: Target, requestId: string) {
+  isCurrent(target: Target, requestId?: string) {
     const row = this.rows.get(key(target));
-    return !this.stopped && row?.requestId === requestId && this.view(row).state === "trusted";
+    return !this.stopped && !!row && (!requestId || row.requestId === requestId) && this.view(row).state === "trusted";
+  }
+
+  canLaunch(target: Target, project: string, requestId: string) {
+    return this.isCurrent(target, requestId) && this.rows.get(key(target))!.projects.includes(project);
   }
 
   async allowsUnattended(target: Target, project: string) {
@@ -145,17 +150,29 @@ export class PeerLinks {
   }
 
   async act(target: Action) {
+    // Never queue local withdrawal behind a network check. Other requests each need a fresh challenge.
+    if (target.action === "decline" || target.action === "revoke") return this.exchange(target);
+    const id = key(target);
+    const previous = this.pending.get(id);
+    const next = (previous ?? Promise.resolve()).then(() => this.exchange(target));
+    const done = next.then(() => {}, () => {});
+    this.pending.set(id, done);
+    try { return await next; }
+    finally { if (this.pending.get(id) === done) this.pending.delete(id); }
+  }
+
+  private async exchange(target: Action) {
     const id = key(target);
     const { local, peerId, service, action } = target;
     let row = this.row(target);
     const removing = action === "decline" || action === "revoke";
+    if (action === "access" && (!row.requestId || row.requestId !== target.requestId || !target.projects ||
+        !this.isCurrent(target, row.requestId))) deny();
     if (action === "request" && (row.phase !== "none" || this.view(row).state !== "connected")) deny();
     if (action === "approve" || removing) {
       if (!row.requestId || target.requestId !== row.requestId || (action !== "revoke" && row.phase !== "incoming")) deny();
     }
-    if (!removing && this.pending.has(id)) deny();
     if (removing) row = await this.save(row, "none", action === "decline" ? "Declined" : "Revoked");
-    else this.pending.add(id);
     const requestId = action === "request" ? randomUUID() : target.requestId;
     try {
       await this.client.refresh();
@@ -178,6 +195,10 @@ export class PeerLinks {
       }
       const trusted = row.requestId === reply.requestId && (row.phase === "mutual" && reply.phase === "accepted" ||
         row.phase === "accepted" && ["outgoing", "mutual"].includes(reply.phase));
+      if (action === "access") {
+        if (!trusted) deny();
+        row = await this.save(row, row.phase, "Access updated", row.requestId, target.projects);
+      }
       this.rows.set(id, row);
       this.checks.set(id, { state: trusted ? "trusted" : "connected", at: Date.now() });
     } catch (error) {
@@ -185,7 +206,7 @@ export class PeerLinks {
       if (!this.rows.has(id)) this.rows.set(id, row);
       this.checks.set(id, { state: denied ? "denied" : "offline", at: Date.now() });
       if (!removing && action !== "check") throw error;
-    } finally { if (!removing) this.pending.delete(id); }
+    }
     return this.view(this.rows.get(id)!);
   }
 }

@@ -24,7 +24,7 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
       assert.equal(input.peerId, "builder");
       assert.equal(input.local, "lead");
       if (input.action === "check") return link = { peerId: "builder", name: "Studio", service: "paseo", projects: [],
-        state: "connected", phase: "none", history: [], at: Date.now() };
+        state: "connected", phase: "none", history: [], at: Date.now(), validFor: 30000 };
       assert.equal(input.action, "request");
       assert.deepEqual(input.projects, []);
       return link = { ...link, phase: "outgoing", requestId };
@@ -128,6 +128,12 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   assert.doesNotMatch(visible(), /Machine inspector|mcp:\/\/paseo/);
   assert.match(visible(), /Local peer · lead/);
   assert.doesNotMatch(visible(), /Peer ID · builder/);
+  peers = [{ ...peer, services: gpu.services }];
+  await press("Refresh");
+  await press("Inspect machine · Studio");
+  assert.match(visible(), /Revoke trust/);
+  assert.equal(lines().length, 0);
+  assert.doesNotMatch(visible(), /Private checkout/);
   peers = Array.from({ length: 7 }, (_, i) => ({ ...gpu, peerId: "gpu-" + i, labels: { host: "GPU-" + i } }));
   await press("Refresh");
   await press("Next machines");

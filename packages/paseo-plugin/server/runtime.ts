@@ -73,6 +73,11 @@ export class PaseoRuntimeAdapter implements TaskHost {
   links: import("@agentmesh/core").PeerLinks | undefined;
   policy = meshSettings.schema.parse({});
 
+  get unattendedProjects() {
+    const { defaultProvider, toolPolicy, allowedProjectIds } = this.policy;
+    return defaultProvider === "codex" && toolPolicy.unmatched !== "deny" ? allowedProjectIds : [];
+  }
+
   async createNativePairingOffer() {
     const { pairing, paseoPath } = this.policy;
     const command = paseoPath ?? "paseo";
@@ -135,12 +140,11 @@ export class PaseoRuntimeAdapter implements TaskHost {
     const { defaultProvider, defaultModel, toolPolicy, enableGatewayWrap } = this.policy;
     const model = defaultModel ?? (await api.providers.listModels(defaultProvider)).models?.find(row => row.isDefault && row.isSelectable !== false)?.id;
     if (!model) throw new MeshError("SPAWN_REJECTED", "Configure an inbound model.");
-    const full = defaultProvider === "codex" && toolPolicy.unmatched !== "deny" &&
-      this.policy.allowedProjectIds.includes(origin.project) && await links?.allowsUnattended(origin, origin.project)
+    const full = this.unattendedProjects.includes(origin.project) && await links?.allowsUnattended(origin, origin.project)
         .catch(() => { throw new MeshError("SPAWN_REJECTED", "Verify the trusted peer and unattended project grant."); });
     if (full && !(await api.providers.listModes(defaultProvider).catch(() => undefined))?.modes?.some(mode => mode.id === "full-access"))
       throw new MeshError("SPAWN_REJECTED", "Codex Full Access is unavailable on this worker.");
-    if (!links || links !== this.links || (full && !links.isCurrent(origin, full))) throw new MeshError("SPAWN_REJECTED", "Worker settings changed.");
+    if (!links || links !== this.links || (full && !links.canLaunch(origin, origin.project, full))) throw new MeshError("SPAWN_REJECTED", "Worker settings changed.");
     const agent = await api.workspaces.ref(workspaceId).agents.create({
       ...options, config: { provider: defaultProvider + "/" + model, ...(full ? { modeId: "full-access" } : { toolPolicy }) },
     });

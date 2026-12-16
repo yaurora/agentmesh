@@ -86,7 +86,8 @@ export function registerWorkerInspection(server: PluginServerContext, runtime: R
   server.handle(matchWorkersRpc, async input => {
     const { client } = runtime;
     if (!client) throw new Error("Wait for discovery.");
-    const result = await recommendWorkers(client, { ...input, runtime: "paseo", minFreeSlots: 1 });
+    const result = await recommendWorkers(client, { ...input, runtime: "paseo", minFreeSlots: 1 },
+      (local, peerId, service) => runtime.links?.isCurrent({ local, peerId, service }) === true);
     if (client !== runtime.client) throw new Error("Refresh after host change.");
     return matchWorkersRpc.output.parse(result);
   });
