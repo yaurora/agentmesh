@@ -23,3 +23,5 @@ Gateway wrapping, raw MCP access and native host pairing are optional. If sessio
 Prompts, tool results, task summaries, permission requests and Git information may travel to the selected peer and the configured agent providers. The daemon keeps task records locally. Never put credentials in prompts, service descriptions or project labels.
 
 Remote actions require a ready mesh and a trusted caller identity at the receiving bridge. A node that does not forward verified caller identity cannot authorize those actions. Discovery alone grants no project access.
+
+In Machines, select a peer, check the connection, then verify both IDs before requesting trust. A dotted line indicates a connection. A solid line requires both owners’ approval and current proof. On the worker, **Manage Full Access** lets you authorize Codex once per trusted peer and shared project. Full Access removes per-tool prompts and can reach files outside that project and the network. Remove the project grant or revoke trust to prevent new privileged launches. Stop existing workers separately.

@@ -5,9 +5,9 @@ import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { pairedRpc, pairRpc, unpairRpc } from "../shared/pairing";
 
-type Props = Pick<PluginScreenProps, "theme" | "host"> & { peerId: string; service: string; canRequest?: boolean };
+type Props = Pick<PluginScreenProps, "theme" | "host"> & { peerId: string; service: string; trusted: boolean; canRequest?: boolean };
 
-export function PairHostButton({ peerId, service, host, theme, canRequest = true }: Props) {
+export function PairHostButton({ peerId, service, host, theme, trusted, canRequest = true }: Props) {
   const list = useRpc(pairedRpc);
   const pair = useRpc(pairRpc);
   const unpair = useRpc(unpairRpc);
@@ -63,7 +63,7 @@ export function PairHostButton({ peerId, service, host, theme, canRequest = true
     {registrations.isError && <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>Could not read registered hosts.</Text>}
     {!!failure && <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>{failure}</Text>}
     {paired && <Text style={{ color: theme.colors.statusSuccess, fontSize: 13 }}>Paired with Paseo</Text>}
-    {button(paired ? "Refresh Native Host" : "Pair Native Host", "pair")}
+    {trusted && button(paired ? "Refresh Native Host" : "Pair Native Host", "pair")}
     {paired && button("Unpair", "unpair")}
     <Modal title="Server identity changed" open={!!mismatch} onOpenChange={open => { if (!open) setMismatch(undefined); }}>
       <Modal.Content>

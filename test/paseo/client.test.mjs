@@ -165,11 +165,26 @@ test("the screen distinguishes startup, failure and zero matches across host swi
   assert.doesNotMatch(visible(view), /Check mesh policy/);
 });
 
+test("a saved native registration can be removed without trust or contacting the peer", async t => {
+  const host = clientHost(t, async name => {
+    if (name === "mesh.paired") return { peerIds: ["builder"] };
+    if (name === "mesh.links") return { projects: [], links: [] };
+    return { ready: true, localPeerId: "local-id", peers: [
+      { peerId: "builder", labels: {}, services: [{ type: "mcp", name: "paseo" }] },
+    ] };
+  });
+  const view = await host.render(host.screens.get("mesh").Component, props(true));
+  await press(view, "Machines");
+  await press(view, "Services and access");
+  assert.match(visible(view), /Unpair/);
+  assert.doesNotMatch(visible(view), /Refresh Native Host|Pair Native Host/);
+});
+
 test("Mesh identity mismatch requires tapping the confirmation modal before replacing the pin", async t => {
   const requests = [];
   const host = clientHost(t, async (name, input) => {
     if (name === "mesh.links") return { projects: [], links: [{ peerId: "builder", name: "builder", service: "paseo",
-      state: "trusted", phase: "mutual", projects: [], history: [], at: Date.now() }] };
+      state: "trusted", phase: "mutual", projects: [], history: [], at: Date.now(), validFor: 30000 }] };
     if (name === "mesh.paired") return { peerIds: ["builder"] };
     if (name === "mesh.pair") {
       requests.push(input);

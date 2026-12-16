@@ -8,6 +8,7 @@ test("recommendations inspect the remote host's permitted runtime without dispat
   const lead = await startNode(t, "tcp", "lead");
   lead.catalog.mcp = [{ peer_id: "builder", srv_name: "paseo" }];
   const worker = await startNode(t, "tcp", "builder");
+  worker.catalog.mcp = [{ peer_id: "lead", srv_name: "paseo" }];
   const options = node => ({ nodeTransport: "tcp", nodePort: node.server.address().port, allowedProjectIds: ["repo"] });
   const grant = peerId => ({ peerId, projectId: "repo", repositoryId: "shared", mode: "portable" });
   const provider = await serverHost(t, worker.dataDir, {
@@ -55,6 +56,15 @@ test("recommendations inspect the remote host's permitted runtime without dispat
   assert.equal(run.tasks[0].attempts.length, 0);
   await assert.rejects(host.rpc("mesh.start-assignment", { runId: id, taskId: "task-0", revision: 2, prompt: "Review" }));
   const request = { serviceName: "paseo", projectId: "repo", provider: "pi" };
+  const calls = lead.requests.length;
+  assert.deepEqual((await host.rpc("mesh.match-workers", request)).workers, []);
+  assert.ok(!lead.requests.slice(calls).includes("/mesh/builder/mcp/paseo"));
+  worker.targets.set("/mesh/lead/mcp/paseo", { token: await readFile(host.tokenFile, "utf8"), port: host.bridgePort });
+  const check = { local: "lead", ...target, action: "check" };
+  await host.rpc("mesh.trust", check);
+  const { requestId } = await host.rpc("mesh.trust", { ...check, action: "request" });
+  await provider.rpc("mesh.trust", { local: "builder", peerId: "lead", service: "paseo", action: "approve", requestId });
+  await host.rpc("mesh.trust", check);
   const matches = await host.rpc("mesh.match-workers", request);
   assert.deepEqual(matches.workers, [{ peerId: "builder", provider: "pi", freeSlots: 1 }]);
   assert.deepEqual((await host.rpc("mesh.match-workers", { ...request, tools: ["swift"] })).workers, []);

@@ -45,7 +45,8 @@ test("trust requires both operators, survives restart without live proof and can
   assert.equal((await b.link()).phase, "incoming");
   await assert.rejects(b.act("approve", "1f560a41-2f6e-4390-a64c-f9a24cf0740c"));
   assert.equal((await b.act("approve", requestId)).state, "trusted");
-  assert.equal((await a.act("check")).state, "trusted");
+  const both = await Promise.all([a.act("check"), a.act("check")]);
+  assert.deepEqual(both.map(r => r.state), ["trusted", "trusted"]);
   await a.host.update(a.settings);
   await t.waitFor(async () => assert.ok((await a.host.rpc("mesh.status")).ready));
   assert.equal((await a.link()).state, "offline");

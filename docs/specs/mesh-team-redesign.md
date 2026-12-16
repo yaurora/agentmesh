@@ -66,7 +66,7 @@ Use the same state labels on desktop and mobile. Keep a static candidate indicat
 
 Selecting a node or a confirmed link opens its inspector. Show full IDs, services, incoming and outgoing decisions, recent transitions, offline state and revoke controls. Keep discovered peers separate from saved relationships when a familiar name changes IDs. The map and list share filters, team workload and checkpoint coverage with direct links to assignments.
 
-A machine owner can authorize unattended Codex Full Access once per trusted peer and selected shared project when requesting or approving trust. Present the unrestricted file and network implications before consent. Verify the peer again for every launch. Never accept a mode or grant supplied by the task sender. The worker must start eligible assignments without a second human confirmation. Revocation or lost evidence must prevent further Full Access launches. Do not auto-answer questions or approve recovery, native pairing or external effects.
+A machine owner can authorize unattended Codex Full Access once per trusted peer and selected shared project when requesting or approving trust or managing an existing trusted relationship. Present the unrestricted file and network implications before consent. Verify the peer again for every launch. Never accept a mode or grant supplied by the task sender. The worker must start eligible assignments without a second human confirmation. Revocation or lost evidence must prevent further Full Access launches. Do not auto-answer questions or approve recovery, native pairing or external effects.
 
 ## User Stories
 

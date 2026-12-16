@@ -7,8 +7,7 @@ import type { Peer } from "../shared/discovery";
 export type Relationships = { links: Link[]; projects: string[]; refreshLinks: () => Promise<unknown> };
 
 export function relationship(peer: Peer, links: Link[]) {
-  const rows = links.filter(r => r.peerId === peer.peerId &&
-    (!peer.services.length || peer.services.some(s => s.type === "mcp" && s.name === r.service)));
+  const rows = links.filter(r => r.peerId === peer.peerId);
   return rows.find(r => r.state === "trusted") ?? rows.find(r => r.state === "connected") ?? rows[0];
 }
 
@@ -31,6 +30,7 @@ export function TrustControls({ theme: { colors }, local, peerId, service, link,
   const [selected, allow] = useState<string[]>([]);
   const [pending, busy] = useState(false);
   const [error, fail] = useState(false);
+  const managing = link?.state === "trusted";
   const incoming = link?.phase === "incoming";
   const grant = selected.filter(id => projects.includes(id));
   const detail = { color: colors.foregroundMuted, fontSize: 13 };
@@ -40,7 +40,7 @@ export function TrustControls({ theme: { colors }, local, peerId, service, link,
     fail(false);
     try {
       await change({ local, peerId, service, action, requestId: link?.requestId,
-        ...((action === "approve" || action === "request") && { projects: grant }) });
+        ...((action === "approve" || action === "request" || action === "access") && { projects: grant }) });
       show(false);
     } catch { fail(true); }
     finally { await refreshLinks(); busy(false); }
@@ -70,12 +70,15 @@ export function TrustControls({ theme: { colors }, local, peerId, service, link,
           <Text style={{ color: colors.foreground, fontSize: 14 }}>{grant.includes(id) ? "☑" : "☐"} Full Access · {id}</Text>
         </Pressable>)}
       </>}
-      {button(incoming ? "Approve trust" : "Request trust", incoming ? "approve" : "request", true)}
+      {managing ? button("Save project access", "access", true) :
+        button(incoming ? "Approve trust" : "Request trust", incoming ? "approve" : "request", true)}
       {button("Cancel", () => { show(false); allow([]); })}
     </> : <>
       {advertised && button("Check connection", "check", !link || link.state === "offline")}
       {advertised && (incoming || (link?.state === "connected" && link.phase === "none")) &&
         button("Review trust", () => show(true), true)}
+      {managing && (projects.length > 0 || !!link.projects.length) &&
+        button("Manage Full Access", () => { allow(link.projects); show(true); })}
       {link?.requestId && button(incoming ? "Decline" : link.phase === "outgoing" ? "Withdraw request" : "Revoke trust", incoming ? "decline" : "revoke")}
     </>}
     {pending && <Text style={detail}>Checking relationship…</Text>}
