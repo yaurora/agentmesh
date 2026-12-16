@@ -42,6 +42,7 @@ export class MemoryHost implements HostRuntimeAdapter {
 
   loseSpawnReply = false;
   spawns: string[] = [];
+  launchPrompts: string[] = [];
   created: string[] = [];
   worktreePaths: string[] = [];
 
@@ -52,7 +53,8 @@ export class MemoryHost implements HostRuntimeAdapter {
 
   async verifyBase(_workspace: unknown, base: string) { return base === "a".repeat(40); }
   async acceptsProvider(provider: string) { return this.providers[0] === provider; }
-  async spawnAgent({ workspaceId }: { workspaceId: string }) {
+  async spawnAgent({ workspaceId, prompt }: { workspaceId: string; prompt?: string }) {
+    this.launchPrompts.push(prompt ?? "");
     this.spawns.push(workspaceId);
     if (this.loseSpawnReply) throw new Error("Lost agent creation receipt");
     return { workspaceId, provider: this.providers[0]!, agentId: "agent-" + this.spawns.length };

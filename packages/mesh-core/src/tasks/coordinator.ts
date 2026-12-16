@@ -137,7 +137,7 @@ function handle(row: MeshTaskRecord) {
   };
 }
 
-export const taskTools = ["mesh_replace_work", "mesh_report_work", "mesh_reserve_work", "mesh_checkpoint", "mesh_retire", "mesh_restore", "mesh_check_team", "mesh_create_workspace", "mesh_spawn_agent", "mesh_deliver_callback",
+export const taskTools = ["mesh_replace_work", "mesh_report_work", "mesh_reserve_work", "mesh_checkpoint", "mesh_retire", "mesh_restore", "mesh_consume_restore", "mesh_check_team", "mesh_create_workspace", "mesh_spawn_agent", "mesh_deliver_callback",
   "mesh_send_prompt", "mesh_get_task_status", "mesh_get_task_activity", "mesh_cancel_agent", "mesh_respond_permission"];
 
 export class TaskCoordinator {
@@ -279,7 +279,7 @@ export class TaskCoordinator {
           meshTaskId: row?.meshTaskId, agentId: row?.remoteAgentId, confirmedProvider: row?.confirmedProvider,
           stale: row?.stale === true, relayed: row?.relayed,
           currentPeer: row?.calleePeerId, checkpoint: row && this.#recovery.coverage(row),
-          workAtRisk: row?.checkpointPending, updatedAt: row?.updatedAt, progress: row?.progress,
+          workAtRisk: row?.checkpointPending, checkpointIssue: row?.checkpointIssue, updatedAt: row?.updatedAt, progress: row?.progress,
           attempts: attempts.filter(r => r.assignment!.taskId === task.id).map(r => ({
             meshTaskId: r.meshTaskId, state: r.state, peerId: r.calleePeerId, agentId: r.remoteAgentId,
           })),
@@ -520,8 +520,21 @@ export class TaskCoordinator {
       if (this.#stopped) return;
       if (row.checkpointPending && row.direction === "outbound" && !row.retired &&
           row.callerPeerId === status.localPeerId && !["completed", "canceled"].includes(row.state)) {
-        try { await this.checkpoint(row.meshTaskId); }
-        catch { /* A pending capture keeps the prior checkpoint and shows newer work at risk. */ }
+        await this.#exclusive(row.meshTaskId, async () => {
+          const current = this.store.get(row.meshTaskId);
+          if (!current?.checkpointPending || current.retired || ["completed", "canceled"].includes(current.state)) return;
+          try {
+            await this.#recovery.checkpoint(row.meshTaskId);
+          } catch (error) {
+            const code = error instanceof MeshError ? error.code : undefined;
+            const issue = code === "FORBIDDEN" || code === "UNAUTHORIZED" ? "denied"
+              : code === "UNREADY" ? undefined : "unavailable";
+            if (current.checkpointIssue === issue) return;
+            if (issue) current.checkpointIssue = issue;
+            else delete current.checkpointIssue;
+            await this.store.put(current);
+          }
+        });
       }
       if (!["working", "input_required", "submitted"].includes(row.state)) {
         if (row.work && !row.stopReported && !row.retired && row.direction === "inbound" && row.localAgentId &&
@@ -717,6 +730,10 @@ export class TaskCoordinator {
       return this.store.registry.reserve(policy, identifier(peerId), args.claim);
     }
     const meshTaskId = identifier(args.meshTaskId);
+    if (name === "mesh_consume_restore") {
+      if (protocol !== "mcp") denied();
+      return this.#recovery.consume(identifier(peerId), meshTaskId, args);
+    }
     if (name === "mesh_deliver_callback") {
       if (this.store.get(meshTaskId)?.protocol !== "mcp") denied();
       await this.callback(peerId, args);

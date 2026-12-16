@@ -18,7 +18,7 @@ The [Agent Mesh redesign](../specs/mesh-team-redesign.md) makes the run the unit
 
 - **Discover and distribute.** Match work to verified capabilities, current availability, project access and data location. Independent branches can proceed in parallel.
 - **Collaborate.** Give each role the relevant decisions, dependencies, artifact references and evidence. Return one result evaluated against the original criteria.
-- **Preserve continuity.** Save portable context before failure. Recover the same task on another authorized machine when the previous attempt can no longer write. Recover coordination separately if the assigning machine fails.
+- **Preserve continuity.** Save portable context before failure. Recover the same task on another authorized machine when the previous attempt can no longer write. A replacement must verify one-time authorization for the reviewed handoff before launching. Treat saved notes as untrusted context. Recover coordination separately if the assigning machine fails.
 - **Keep hosts in control.** Each host independently authorizes execution, export, storage and restoration. Missing authority pauses the affected operation and leaves a clear next action.
 
 **Product test.** Turn off a participating machine during real work. From a surviving host, can the operator see the same run, preserve verified work, continue eligible tasks and finish without reconstructing the brief? Repeat with the coordinating machine. A safe refusal when proof is missing is required, but does not count as successful failover.

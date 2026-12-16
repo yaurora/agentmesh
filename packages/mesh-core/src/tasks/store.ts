@@ -37,6 +37,7 @@ export interface MeshTaskRecord {
   state: typeof states[number];
   checkpoint?: CheckpointInfo;
   checkpointPending?: boolean;
+  checkpointIssue?: "denied" | "unavailable";
   brief?: NonNullable<Progress["brief"]>;
   retired?: boolean;
   stopReported?: boolean;
@@ -104,6 +105,7 @@ function valid(row: unknown): row is MeshTaskRecord {
     (row.stopReported === undefined || typeof row.stopReported === "boolean") &&
     (row.retired === undefined || typeof row.retired === "boolean") &&
     (row.brief === undefined || (row.direction === "inbound" && briefNotes.safeParse(row.brief).success)) &&
+    (row.checkpointIssue === undefined || row.checkpointIssue === "denied" || row.checkpointIssue === "unavailable") &&
     (row.checkpointPending === undefined || typeof row.checkpointPending === "boolean") &&
     (row.checkpoint === undefined || checkpointInfo.safeParse(row.checkpoint).success) &&
     (row.assignment === undefined || assignmentSchema.safeParse(row.assignment).success) &&

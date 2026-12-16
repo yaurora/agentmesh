@@ -31,7 +31,7 @@ const run = z.object({
     workReceipts: z.array(z.uuid()).optional(), writes: z.array(z.string()).optional(), contracts: z.array(z.string()).optional(),
     similarGoal: z.boolean().optional(), workBlocked: z.boolean().optional(), stale: z.boolean().optional(), currentPeer: z.string().optional(),
     relayed: z.object({ peerId: z.string(), role: z.string(), provider: z.string().optional(), phase: z.string(), state: z.string(), asOf: z.string() }).optional(),
-    workAtRisk: z.boolean().optional(),
+    workAtRisk: z.boolean().optional(), checkpointIssue: z.enum(["denied", "unavailable"]).optional(),
     checkpoint: z.object({ base: z.string(), tree: z.string(), digest: z.string(), availability: z.enum(["local","portable"]),
       capturedAt: z.iso.datetime().optional(), acknowledgedAt: z.iso.datetime().optional(),
       omissions: z.array(z.string()).optional() }).optional(),
