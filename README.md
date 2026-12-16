@@ -10,6 +10,17 @@ Zero-trust, multi-machine agent orchestration for **Paseo** (with a reusable mes
 
 Use the [two-machine validation runbook](docs/runbooks/m0.md) for #3. The isolated probe records MCP and A2A transport checks without exposing the plugin. Paseo 0.21.3 uses `/mcp/agents` for the built-in smoke test. The plugin serves its own `/mcp`.
 
+## Install Agent Mesh Bridge from Git
+
+On a Paseo 0.21.3 or later host with plugins enabled, enter `https://github.com/yaurora/agentmesh.git` in the Git installer or run the following commands.
+
+```sh
+paseo plugin install https://github.com/yaurora/agentmesh.git --ref paseo-plugin
+paseo plugin ls agentmesh
+```
+
+The `paseo-plugin` branch contains the standalone package. A running plugin requires a separately enrolled node for discovery. Use **Mesh → Settings → Run checks** to verify the connection.
+
 ## Team runs in local builds
 
 Ask a lead agent to use `mesh_recommend_workers` and `mesh_plan_run`. For a manual assignment, pass the returned run ID, task ID and revision to `mesh_spawn_task`. For a scheduled plan, review the exact requirements, providers, projects and base commits under **Team runs**. Approve it and choose **Release ready tasks** for each batch. The Team, Machines and Dependencies views separate roles, confirmed providers and prerequisites. Workers report milestones with `mesh_report_progress`.
