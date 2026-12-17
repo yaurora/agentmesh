@@ -366,13 +366,37 @@ test("loopback MCP authenticates bearer, caller and signed tool binding before d
   const valid = { ...auth, "x-peer-id": "op" };
   const post = (headers: Record<string, string>, data: unknown = rpc) => fetch("http://127.0.0.1:" + server.address.port + "/mcp",
     { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(data) });
-  const duplicate = (header: string, value: string) => new Promise<number | undefined>((resolve, reject) => {
+  const duplicate = (header: string, value: string, data: unknown = rpc) => new Promise<number | undefined>((resolve, reject) => {
     const req = httpRequest({
       host: "127.0.0.1", port: server.address.port, path: "/mcp", method: "POST",
       headers: ["Host", "127.0.0.1", "Content-Type", "application/json", "Authorization", auth.authorization,
         "X-Peer-Id", "op", header, value],
     }, response => { response.resume(); resolve(response.statusCode); });
-    req.on("error", reject).end(JSON.stringify(rpc));
+    req.on("error", reject).end(JSON.stringify(data));
+  });
+  await t.test("stock v0.4.0 bearer-only probes are limited to authenticated MCP readiness", async () => {
+    for (const method of ["initialize", "notifications/initialized", "ping", "tools/list"]) {
+      const notification = method === "notifications/initialized";
+      const probe = { jsonrpc: "2.0", method, ...(notification ? {} : { id: 1 }) };
+      const response = await post(auth, probe);
+      assert.equal(response.status, notification ? 202 : 200, method);
+      if (!notification) {
+        const body = await response.json() as { id: number; result: object };
+        assert.equal(body.id, 1);
+        assert.ok(body.result);
+      }
+      assert.equal((await post({}, probe)).status, 401, method);
+      assert.equal((await post({ authorization: "Bearer wrong" }, probe)).status, 401, method);
+      assert.equal((await post({ ...auth, origin: "https://invalid.example" }, probe)).status, 403, method);
+      assert.equal((await post({ ...auth, "x-peer-id": "op/evil" }, probe)).status, 403, method);
+      assert.equal(await duplicate("X-Peer-Id", "op", probe), 403, method);
+      assert.equal(await duplicate("Authorization", auth.authorization, probe), 401, method);
+    }
+    assert.equal((await post(auth, { ...rpc, method: "unknown" })).status, 403);
+    assert.equal((await post(auth, { ...rpc, method: "notifications/initialized" })).status, 403);
+    const missingId = { jsonrpc: "2.0", method: "ping" };
+    assert.equal((await post(auth, missingId)).status, 403);
+    assert.equal((await post(valid, missingId)).status, 400);
   });
   assert.equal(await duplicate("Authorization", auth.authorization), 401);
   assert.equal(await duplicate("X-Peer-Id", "op"), 403);

@@ -21,8 +21,13 @@ async function handle(req: IncomingMessage, res: ServerResponse, anchor: Deliver
   if (req.headersDistinct.authorization?.length !== 1 || auth.length !== bearer.length || !timingSafeEqual(auth, bearer)) {
     return reject(401);
   }
-  const peer = anchorPeerIdSchema.safeParse(req.headers["x-peer-id"]);
-  if (req.headersDistinct["x-peer-id"]?.length !== 1 || !peer.success) return reject(403);
+  const peerHeaders = req.headersDistinct["x-peer-id"];
+  let peerId: string | null = null;
+  if (peerHeaders !== undefined) {
+    const peer = anchorPeerIdSchema.safeParse(peerHeaders[0]);
+    if (peerHeaders.length !== 1 || !peer.success) return reject(403);
+    peerId = peer.data;
+  }
   if (req.url !== "/mcp") return reject(404);
   if (req.method !== "POST") return reject(405);
   if (req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") return reject(415);
@@ -35,7 +40,11 @@ async function handle(req: IncomingMessage, res: ServerResponse, anchor: Deliver
     chunks.push(chunk);
   }
   const { id, method, params } = rpc.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-  if (id === undefined) return reject(method === "notifications/initialized" ? 202 : 400);
+  // Stock v0.4.0 probes local MCP readiness with the bridge bearer alone.
+  if (id === undefined) {
+    if (method === "notifications/initialized") return reject(202);
+    return reject(peerId ? 400 : 403);
+  }
   const reply = (result: object) => res.writeHead(200, { "content-type": "application/json" })
     .end(JSON.stringify({ jsonrpc: "2.0", id, result }));
   if (method === "initialize") {
@@ -45,8 +54,9 @@ async function handle(req: IncomingMessage, res: ServerResponse, anchor: Deliver
   }
   if (method === "ping") return reply({});
   if (method === "tools/list") return reply({ tools: anchorTools.map(name => ({ name, inputSchema: { type: "object" } })) });
+  if (!peerId) return reject(403);
   if (method !== "tools/call" || typeof params?.name !== "string") return reject(400);
-  const signed = await anchor.handleRequest(peer.data, params.arguments, params.name);
+  const signed = await anchor.handleRequest(peerId, params.arguments, params.name);
   // Avoid duplicating base64 chunks in the 1 MiB MCP response.
   return reply({ structuredContent: signed, content: [] });
 }
