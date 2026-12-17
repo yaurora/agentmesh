@@ -2,6 +2,8 @@
 
 **Accepted · 2026-12-16 · Design target, not implemented.**
 
+**Boundary with [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md) (2026-12-17, Phases 1–3 target; not yet implemented on `9237b84`):** Persistent Agent Teams live in Plane 3 as the first pluggable autonomous organization strategy over Plane 2's delivery network, not as a hard-coupled requirement of the delivery kernel.
+
 ## Context
 
 A team exists today only inside one run: each member is a single machine and an optional provider, created for one goal on one project. Memory, skills and reporting relationships cannot outlive that goal, and the same team cannot work on several projects. The [`paseo-agent-team`](https://github.com/gyuha/paseo-agent-team) plugin keeps a team as a JSON file in one repository and runs every role in one shared checkout on one host. That makes the definition portable through Git but ties the team to a single project and machine.

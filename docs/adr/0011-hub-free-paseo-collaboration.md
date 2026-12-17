@@ -1,8 +1,14 @@
 # ADR-0011 — Collaborate through an open Paseo app without a dedicated mesh hub
 
-**Proposed · 2026-12-17 · Product goal agreed; transport not verified or shipped.**
+**Rejected / Superseded by [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md) · 2026-12-17.**
 
 Two Macs can both be online in Paseo while the [LAN hub](../architecture/design.md#persistent-two-mac-discovery) is unreachable. Today the plugin waits for node discovery before it even tries to introduce them. For one owner's machines, use the app's existing authenticated connections to carry work between plugin installations. Do not require a third machine, an always-on role on either Mac, node enrollment or another pairing step.
+
+## Disposition and historical empirical observation
+
+- **Why rejected for product architecture:** Closing the Paseo desktop/mobile app or laptop stops coordination and delivery, and app-only transport shuts out non-Paseo headless, Linux, and GPU machines. This fails the fault-tolerant, autonomous SDLC delivery network North Star established in [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md).
+- **2026-12-17 live HF-01 empirical lab observation:** Diagnostic fixture `test/paseo/hf01/` (`b35fade65f06eca6`) ran on two arm64 Macs with Paseo Desktop `0.21.3` (remote Mac A over Paseo E2EE relay with the trial screen open; local Mac B with the trial screen never opened). Cycle 1 (first connection) passed in `1,271 ms` and Cycle 2 (Mac B plugin reload) passed in `1,522 ms`; reconnect, route replacement, `0.21.5`, and mobile remained untested.
+- **Archived spike implementation:** The exploratory hub-free spike (`packages/mesh-core/src/transport/envelope.ts`, durable `(sender, requestId)` deduplication in `packages/mesh-core/src/transport/receiver.ts`, and removal tombstones in `packages/mesh-core/src/transport/machines.ts`) is preserved on local branch `archive/hub-free-spike` for selective reuse in Plane 2 of [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md).
 
 ## What the owner sees
 

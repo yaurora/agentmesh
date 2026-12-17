@@ -1,9 +1,9 @@
 # Architecture & Technical Design — Agent Mesh Bridge (`agentmesh`)
 
-- **Status:** Target architecture for M1–M4. The local discovery contract is accepted in [ADR-0004](../adr/0004-cross-platform-discovery.md).
+- **Status:** Target architecture for M1–M4; local discovery contract accepted in [ADR-0004](../adr/0004-cross-platform-discovery.md). Phases 1–3 delivery network target (not yet implemented on `9237b84`) is defined in [§4.6](#46-three-plane-architecture--always-on-delivery-anchor-adr-0012-target) and [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md).
 - **Canonical PRD:** [docs/product/prd.md](../product/prd.md)
 - **Verification:** [Product acceptance and BDD](../specs/acceptance.md) separates harness, live, visual and future transport requirements.
-- **Key Decisions:** [ADR-0001](../adr/0001-reusable-mesh-core-and-adapter-boundary.md), [ADR-0002](../adr/0002-dual-protocol-a2a-and-mcp-over-agentmesh.md), [ADR-0003](../adr/0003-hybrid-paseo-host-pairing-over-tailscale-and-relay.md), [ADR-0004](../adr/0004-cross-platform-discovery.md)
+- **Key Decisions:** [ADR-0001](../adr/0001-reusable-mesh-core-and-adapter-boundary.md), [ADR-0002](../adr/0002-dual-protocol-a2a-and-mcp-over-agentmesh.md), [ADR-0003](../adr/0003-hybrid-paseo-host-pairing-over-tailscale-and-relay.md), [ADR-0004](../adr/0004-cross-platform-discovery.md), [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md)
 - **Last Updated:** 2026-12-17
 
 ---
@@ -12,11 +12,9 @@
 
 The [product redesign](../specs/mesh-team-redesign.md) introduces a [continuity target](#44-continuity-across-machines) above this transport. A working route between hosts does not establish that a task, its context or its coordinator can move.
 
-**Hub-free Paseo target.** [ADR-0011](../adr/0011-hub-free-paseo-collaboration.md) proposes forwarding signed operations between two host-bound plugin installations through an open app. A real two-host RPC check is required before adopting it. The Google transport below remains the implemented path; app connectivity alone does not authenticate a Google peer.
+**Hub-free Paseo target (Rejected / Superseded by [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md), 2026-12-17).** [ADR-0011](../adr/0011-hub-free-paseo-collaboration.md) proposed forwarding signed operations between two host-bound plugin installations through an open app, and was rejected for the product architecture because closing the Paseo app/laptop stops delivery and app-only transport excludes non-Paseo headless/Linux/GPU machines. The Google transport below remains the implemented path on `9237b84`, and [§4.6](#46-three-plane-architecture--always-on-delivery-anchor-adr-0012-target) defines the Always-On Delivery Anchor target for Phases 1–3.
 
-**#59 trial, not shipped.** The [HF-01 fixture](../../test/paseo/hf01/) is a separate diagnostic plugin, not a fallback or membership mechanism. Only its screen on A starts a cycle. Both client entries register revocable issue/answer callbacks; each daemon issues a random nonce and answers the other through its own RPC. Check both self IDs against distinct online app entries and recheck borrowed APIs for route replacement. This tests transport only, not signed identity, permissions or execution. The [SDK harness](../../test/paseo/hf01.test.mjs) can disprove a broken implementation but cannot prove shared runtime availability.
-
-For the live trial use two authorized disposable Macs, two clean Paseo homes and a dedicated desktop app with exactly those two hosts online. No node, hub, daemon-to-daemon registration or native pairing. Record both Paseo versions, source revision and the fixture digest (`artifactDigest("test/paseo/hf01")` from the build script). Typecheck and install that same fixture by directory on both. Open **Mesh trial** on A only. Record the first cycle number, elapsed time and 5 s limit. Repeat after B reconnects, its plugin reloads and its route changes. Require a new cycle for each event; an unchanged display is not evidence. Record unavailable, timeout or identity failure without retrying via another route. If the app isolates callbacks or cannot expose the required lifecycle, stop this design. Remove only the trial installations. No live verdict yet.
+**#59 trial, archived.** The [HF-01 fixture](../../test/paseo/hf01/) (`b35fade65f06eca6`) is a diagnostic plugin, not a shipping transport or membership mechanism. In the 2026-12-17 live lab observation across two arm64 Macs running Paseo Desktop `0.21.3` (remote Mac A over Paseo E2EE relay with the trial screen open; local Mac B with the trial screen never opened), Cycle 1 (first connection) passed in `1,271 ms` and Cycle 2 (Mac B plugin reload) passed in `1,522 ms`; reconnect, route replacement, `0.21.5`, and mobile remained untested. The spike implementation (`envelope.ts`, `receiver.ts` durable deduplication, `machines.ts` removal tombstones) is archived on local branch `archive/hub-free-spike` for selective reuse in Plane 2 of [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md).
 
 **Current transport.** Each machine runs its local coding-agent IDE daemon (v1: **Paseo**) alongside a local `agentmesh-node` connected to a `google/agentmesh` control plane and router (`agentmesh-one`, or dedicated `agentmesh-control-plane` + `agentmesh-router`).
 
@@ -65,6 +63,8 @@ flowchart LR
 1. **Identity, Discovery & Policy Plane (`google/agentmesh`):** Handles OIDC/bootstrap enrollment, short-lived signed Biscuits, Datalog policies (`allowed_publish`, `allowed_labels`, `attenuation`, `require_task_scope`), NAT traversal (direct Noise-encrypted libp2p or router relay), and service discovery (`GET /mesh/service/discover`).
 2. **Bidirectional Orchestration Plane (`@agentmesh/core` over `mcp://` and `a2a://`):** Runs as a loopback HTTP service behind `agentmesh-node` on each machine. Translates authenticated mesh calls into host runtime actions via `HostRuntimeAdapter`, correlates async tasks durably, and pushes completion/permission callbacks across the mesh.
 3. **Optional Native IDE Data Plane (Hybrid Paseo Pairing):** When explicitly promoted by an operator (or trusted-role policy), a policy-gated mesh RPC exchanges a Tailscale address or ephemeral Paseo E2EE relay offer and registers the peer via `paseo.hosts.add(...)` — unlocking native diffs, `<AgentChat>`, and terminals without weakening zero-trust discovery.
+
+For the v2 Three-Plane Architecture & Always-On Delivery Anchor target (Phases 1–3 under [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md)), see [§4.6](#46-three-plane-architecture--always-on-delivery-anchor-adr-0012-target).
 
 ---
 
@@ -587,6 +587,44 @@ flowchart LR
 
 **Providers.** `agent.open.before` returns no wrap. The gateway module, its settings and status display, and the Codex routing patch are removed. Launch modes follow the member's policy, preferring reviewed automatic modes. Usage comes from the worker's existing reports.
 
+### 4.6 Three-Plane Architecture & Always-On Delivery Anchor (ADR-0012, target)
+
+**Target architecture for Phases 1–3; not yet implemented in code on `9237b84`.** [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) separates network transport, durable delivery continuity, and pluggable organization governance into three planes over upstream `google/agentmesh` `v0.4.0+` (pinned at [`2cd63a2`](https://github.com/google/agentmesh/tree/2cd63a2940231ab78ecb3b906af96bb149bce935)).
+
+```mermaid
+flowchart TB
+  subgraph P3["Plane 3 - Pluggable Organization Strategies & Human Cockpit"]
+    Teams["Persistent Agent Teams (ADR-0008, first strategy)"]
+    Cockpit["Paseo Cockpit UI (Goals, Trajectory, Exceptions, Review)"]
+  end
+
+  subgraph P2["Plane 2 - Always-On Delivery Network Kernel"]
+    Core["@agentmesh/core (Host- and Governance-Agnostic Kernel)"]
+    Anchor["Always-On Delivery Anchor (Co-located with agentmesh-one)"]
+    GitMirror["Off-Device Git Staging Mirror (refs/agentmesh/<run>/<task>/<attempt>)"]
+    ArtifactStore["SHA-256 Artifact Store (<512 KiB chunks)"]
+    Anchor --- GitMirror
+    Anchor --- ArtifactStore
+  end
+
+  subgraph P1["Plane 1 - Network & Zero-Trust Substrate (google/agentmesh v0.4.0+)"]
+    Relay["agentmesh-one (NAT-Piercing Relay + Control Plane)"]
+    Services["mcp:// · a2a:// · acp:// · egress:// (libp2p QUIC/TLS, Biscuit + Datalog)"]
+  end
+
+  P3 -->|"Goal, criteria & strategy events"| Core
+  Core <-->|"Heartbeat leases, epochs & milestones"| Anchor
+  P2 -->|"Class A/B execution & verification"| P1
+```
+
+- **Always-On Delivery Anchor & `<512 KiB` chunked transfer:** Co-located with `agentmesh-one` (small VPS, Cloud Run, or always-on host), the Anchor concretely realizes [ADR-0005](../adr/0005-exclusive-coordinator-succession.md) as the single linearizable authority. It holds authoritative Goal, Run, Task, and Attempt state, monotonic fencing epochs, heartbeat leases, an off-device Git staging ref mirror (`refs/agentmesh/<run>/<task>/<attempt>`), and a SHA-256 content-addressed artifact store transferring payloads in `<512 KiB` chunks (safely below upstream `google/agentmesh` `#1091`'s 1 MiB stdio MCP reply ceiling).
+- **Effect-class isolation & autonomous lease-fenced failover:**
+  - **Class A (safe/isolated work):** Coding, refactoring, builds, unit/integration tests, and code review run in isolated worktrees or sandboxes with read-only `egress://`, write strictly to attempt-scoped Git refs (`refs/agentmesh/<run>/<task>/<attempt>`), and push milestone commits continuously off-device. On heartbeat/lease expiry, the Anchor atomically increments the fencing epoch and auto-dispatches a replacement attempt on an eligible online worker from the latest pushed milestone ref with **zero human stop confirmation** (`Waiting for stop confirmation` is retired for Class A work in Phases 1–3). Late writes from returning stale workers are rejected or archived harmlessly.
+  - **Class B (irreversible/external mutations):** Pull request creation/updates, branch merges, deployments, and external writes are strictly fenced by the current Anchor epoch, short-lived attenuated Biscuits, and `egress://` policy enforcement. Partitioned or stale workers are cryptographically unable to mutate Class B targets.
+- **Autonomous verification loop & exception-only escalation:** Workers execute inside sandboxed guardrails without per-tool permission popups. Completed Class A execution feeds an independent verifier against executable acceptance criteria with bounded automated repair loops, escalating to the human only on business ambiguity, retry/budget exhaustion, policy conflict, or final Class B approval and result review.
+- **Stock `google/agentmesh` `v0.4.0` compatibility:** Removes the mandatory custom Go node barrier (`patches/agentmesh-node-peer-binding.patch`) by upstreaming `target_peer_id` AND supporting a verified stock-`v0.4.0` compatibility mode that pairs node-verified `X-Peer-Id` with Anchor-signed lease/epoch tokens — selectively reusing the Ed25519 envelope, durable `(sender, requestId)` deduplication, and removal tombstone patterns preserved on local branch `archive/hub-free-spike`.
+- **Onboarding & Plane 3 separation:** [ADR-0009](../adr/0009-app-introduced-machines.md) remains the fast-path onboarding UX for Paseo app hosts while Plane 2 also admits non-Paseo `acp://` headless workers and `a2a://` experts on the owner's `google/agentmesh`. [ADR-0008](../adr/0008-persistent-agent-teams.md) Persistent Agent Teams live in Plane 3 as the first pluggable organization strategy, and [ADR-0007](../adr/0007-distributed-team-state.md) multi-writer state is scoped optionally to Plane 3 team config and memory rather than Plane 2 Goal/Run/Task/Lease authority.
+
 ---
 
 ## 5. Dual-Protocol Design (A2A 1.0 + MCP)
@@ -779,7 +817,7 @@ Every failure boundary is **fail-closed**; silent fallback to local execution or
 
 ### Peer-bound task credentials
 
-The [pinned node schema](https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/api/agentmesh.proto#L1133-L1174) has no per-task peer restriction. The [companion patch](../../patches/agentmesh-node-peer-binding.patch) extends the Go node with `TaskAuthorizationRule.target_peer_id` (field 5). This is a local extension. Stock nodes reject unknown token options or unknown fields in received task blocks.
+On `9237b84`, the [pinned node schema](https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/api/agentmesh.proto#L1133-L1174) has no per-task peer restriction. The [companion patch](../../patches/agentmesh-node-peer-binding.patch) extends the Go node with `TaskAuthorizationRule.target_peer_id` (field 5). This is a local extension. Stock nodes reject unknown token options or unknown fields in received task blocks. (In Phases 1–3 under [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) and [§4.6](#46-three-plane-architecture--always-on-delivery-anchor-adr-0012-target), this custom Go binary barrier is removed by upstreaming `target_peer_id` and adding a stock-`v0.4.0` compatibility mode pairing node-verified `X-Peer-Id` with Anchor-signed lease/epoch tokens.)
 
 The issuer validates the canonical libp2p ID and seals it into the task block. The client requires the same ID in the local exchange response before using the token. A missing or different ID triggers revocation and aborts the call. Each patched provider checks every bound block against its own libp2p identity, including MCP stream authorization. A missing identity or mismatched peer denies the request even when the service and operation match. Use compatible issuing and serving nodes for all delegated calls, including callbacks. Discovery requires no patch. The [two-Mac test](#two-mac-relay-validation) verified node-level caller forwarding separately from task attenuation.
 

@@ -75,3 +75,20 @@ _Avoid_: Approval, assignment
 **Protected-run replica**:
 A copy of one protected run held outside its coordinator so an authorized successor can take over. It carries no authority by itself. See [ADR-0005](docs/adr/0005-exclusive-coordinator-succession.md).
 _Avoid_: Replica (unqualified), backup
+
+### Delivery network (ADR-0012 target)
+
+**Three-Plane Architecture**:
+The separation of responsibilities across **Plane 1** (`google/agentmesh` zero-trust multi-device network and `agentmesh-one` NAT-piercing relay/control plane), **Plane 2** (`@agentmesh/core` and the Always-On Delivery Anchor managing goals, leases, fencing epochs, milestone Git refs, and artifacts), and **Plane 3** (pluggable autonomous organization strategies such as Persistent Agent Teams and the Paseo Cockpit UI). See [ADR-0012](docs/adr/0012-delivery-anchor-and-autonomous-failover.md).
+
+**Delivery Anchor**:
+A lightweight, always-on authoritative service (co-located with `agentmesh-one`) that realizes [ADR-0005](docs/adr/0005-exclusive-coordinator-succession.md) outside volatile laptops, holding Goals, Runs, Tasks, Attempts, heartbeat leases, monotonic fencing epochs, off-device Git staging refs (`refs/agentmesh/<run>/<task>/<attempt>`), and `<512 KiB` SHA-256 artifact chunks. See [ADR-0012](docs/adr/0012-delivery-anchor-and-autonomous-failover.md).
+_Avoid_: Paseo app hub, single-laptop coordinator
+
+**Fencing Epoch**:
+A monotonically increasing generation number maintained by the Delivery Anchor per run/task lease. Only the attempt bound to the current epoch may execute Class B mutations or commit authoritative milestones; stale attempts returning after partition are rejected automatically.
+_Avoid_: Lease timeout alone
+
+**Class A / Class B Effects**:
+Explicit partitioning of SDLC operations by reversibility: **Class A effects** cover safe, worktree/sandbox-isolated coding, builds, tests, and reviews that push continuously to attempt-scoped Git refs and fail over automatically on lease expiry; **Class B effects** cover irreversible or external mutations (PRs, merges, deployments, external writes) strictly gated by the current Anchor epoch, short-lived Biscuit credentials, and `egress://` policy.
+_Avoid_: Unscoped side effects

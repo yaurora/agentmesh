@@ -1,8 +1,8 @@
 # Product Requirements Document — Agent Mesh Bridge (`agentmesh`)
 
-- **Status:** M1–M3 features under local verification. Live acceptance pending. Cross-platform discovery is governed by [ADR-0004](../adr/0004-cross-platform-discovery.md).
+- **Status:** M1–M3 features under local verification. Live acceptance pending. Cross-platform discovery is governed by [ADR-0004](../adr/0004-cross-platform-discovery.md). Target v2 delivery architecture (Phases 1–3, not yet implemented on `9237b84`) is governed by [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md).
 - **Target v1 Platform:** Paseo (`>=0.21.3`, desktop/standalone/Docker daemon + Desktop/Web/Mobile clients)
-- **Underlying Mesh Transport:** [google/agentmesh](https://github.com/google/agentmesh) (`agentmesh-node`, `agentmesh-one` / control plane + router)
+- **Underlying Mesh Transport:** [google/agentmesh](https://github.com/google/agentmesh) (`v0.4.0+`, pinned at `2cd63a2` — `agentmesh-node`, `agentmesh-one` / control plane + router)
 - **Future Platforms (v2+):** Orca (`trusted-worker` plugin), standalone headless CLI adapter
 - **Last Updated:** 2026-12-17
 
@@ -12,7 +12,7 @@
 
 **Product-wide acceptance.** The [acceptance criteria and traceability index](../specs/acceptance.md) and [Given/When/Then specifications](../specs/bdd/) cover all functional requirements, non-functional requirements, user journeys, linked stories, non-goals and milestone gates. Assess current Google integrations, planned team capabilities, proposed app transport and deferred v2 interoperability separately. Scenario definitions are not execution evidence.
 
-**Product promise.** Give the team one goal. Let it use the tools, compute and project access that each trusted machine offers. Keep the goal, decisions and verified work available as agents and machines change.
+**Product promise.** Build a fault-tolerant, autonomous SDLC delivery network on `google/agentmesh` (`v0.4.0+`) with Three-Plane separation and an Always-On Delivery Anchor ([ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md)). A human can drive any capable device (Paseo hosts, headless Linux/GPU `acp://` workers, and `a2a://` experts) from anywhere; any individual node or agent can go offline or lose power at any moment without losing or stopping goals or tasks; and human attention is reserved for business expectations, executable acceptance criteria, exceptions, and final Class B / result review.
 
 An operator may have the source on a laptop, a Linux test environment, a Mac build host and an internal service reachable only from one network. Manually pairing every host, copying prompts and moving files leaves the operator responsible for placement, handoffs and recovery. A disconnected laptop should not strand the team or start a second writer.
 
@@ -20,12 +20,12 @@ The [Agent Mesh redesign](../specs/mesh-team-redesign.md) makes the run the unit
 
 - **Discover and distribute.** Match work to verified capabilities, current availability, project access and data location. Independent branches can proceed in parallel.
 - **Collaborate.** Give each role the relevant decisions, dependencies, artifact references and evidence. Return one result evaluated against the original criteria.
-- **Preserve continuity.** Save portable context before failure. Recover the same task on another authorized machine when the previous attempt can no longer write. A replacement must verify one-time authorization for the reviewed handoff before launching. Treat saved notes as untrusted context. Recover coordination separately if the assigning machine fails.
+- **Preserve continuity.** Save portable context before failure. On `9237b84`, replacement waits for operator confirmation and source retirement; under [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) (Phases 1–3 target), the Always-On Delivery Anchor manages heartbeat leases, monotonic fencing epochs, and off-device Git milestone refs so Class A work fails over automatically to an eligible worker without stop confirmation while Class B external mutations stay cryptographically fenced.
 - **Keep hosts in control.** Each host independently authorizes execution, export, storage and restoration. Missing authority pauses the affected operation and leaves a clear next action.
 
-**Product test.** Turn off a participating machine during real work. From a surviving host, can the operator see the same run, preserve verified work, continue eligible tasks and finish without reconstructing the brief? Repeat with the coordinating machine. A safe refusal when proof is missing is required, but does not count as successful failover.
+**Product test.** Turn off a participating machine during real work. From a surviving host, can the operator see the same run, preserve verified work, continue eligible tasks and finish without reconstructing the brief? Repeat with the coordinating machine. On `9237b84`, stock coordination remains single-host and recovery requires operator confirmation; Phases 1–3 under [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) move authoritative state and lease-fenced failover to the Always-On Delivery Anchor. A safe refusal when proof is missing is required, but does not count as successful failover.
 
-**Platform foundation.** The host-agnostic core (`@agentmesh/core`) and Paseo plugin (`@agentmesh/paseo`) use `google/agentmesh` discovery and bidirectional A2A 1.0 and MCP. Optional Tailscale or Paseo relay pairing adds native IDE access. The redesign builds on this foundation and preserves the current deployment gate.
+**Platform foundation.** The host-agnostic core (`@agentmesh/core`) and Paseo plugin (`@agentmesh/paseo`) use `google/agentmesh` discovery and bidirectional A2A 1.0 and MCP. Optional Tailscale or Paseo relay pairing adds native IDE access. [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) builds Three-Plane separation and stock `google/agentmesh` `v0.4.0` compatibility on top of this foundation while preserving the current deployment gate.
 
 ---
 
@@ -43,6 +43,7 @@ The [Agent Mesh redesign](../specs/mesh-team-redesign.md) makes the run the unit
 | Streaming, artifacts and security (#14–#15) | SSE and polling, bounded tracked-file patches, per-operation task credentials and structured audit events. Credential expiry limits access. Credential expiry does not stop an already running agent. | M3 |
 | Distribution (#16) and acceptance (#17) | Standalone npm packaging, live delegation, permission denial, queued wakeups and external A2A passed. [Release checks](../architecture/design.md#two-mac-release-checks-for-17) remain incomplete. | Release |
 | `@agentmesh/orca` (`trusted-worker` adapter) | Deferred to v2 | M4 |
+| Delivery Anchor & autonomous failover ([ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md)) | Architecture accepted in `docs/adr/0012`; not yet implemented on `9237b84`. | Phases 1–3 |
 
 ### Post-release priorities
 
@@ -75,7 +76,7 @@ After the team graph and recovery, a lead should be able to take an objective fr
 ### Personas
 
 1. **Multi-Machine Solo Engineer:** Works on a MacBook, a Linux GPU/build workstation, and a cloud dev VM. Wants an agent on the laptop to discover which machine has the right repo/GPU/OS, delegate heavy builds or isolated feature work there, get woken up on completion, and optionally open the remote workspace natively in Paseo to inspect diffs.
-**Target scope.** [Persistent agent teams](../specs/agent-teams.md) serve one owner's machines, meaning every host in that owner's Paseo app ([ADR-0009](../adr/0009-app-introduced-machines.md)). Discovering or connecting other people's machines is out of scope, so the Platform / DevOps persona's cross-owner needs are not part of that target.
+**Target scope.** [Persistent agent teams](../specs/agent-teams.md) serve as the Plane 3 organization strategy across one owner's delivery network ([ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md)). Paseo app introduction ([ADR-0009](../adr/0009-app-introduced-machines.md)) is retained as fast-path onboarding UX for Paseo hosts, while Plane 2 also admits the owner's non-Paseo headless, Linux, and GPU `acp://` workers and `a2a://` experts on `google/agentmesh`. Discovering or connecting other people's machines remains out of scope for that single-owner target.
 
 2. **Platform / DevOps Team:** Splits developer laptops (no production credentials) from ops/staging boxes (read-only telemetry, staging deploy access, or isolated repos). Needs deny-by-default Datalog policies, OIDC identity, and bidirectional A2A 1.0 interop with external `a2a-serve` expert agents.
 3. **Cross-IDE Builder (v2+):** Runs Paseo on some machines and Orca (or headless CLIs) on others, expecting them to participate in the same A2A 1.0 + MCP mesh.
@@ -175,7 +176,7 @@ The following platform journeys support those outcomes.
 
 ### FR-9 — Teams and continuity across machines (post-release)
 
-The [redesign acceptance criteria](../specs/mesh-team-redesign.md#acceptance-criteria) govern these requirements. The earlier specifications continue to govern their individual releases.
+The [redesign acceptance criteria](../specs/mesh-team-redesign.md#acceptance-criteria) govern these requirements. The earlier specifications continue to govern their individual releases. Under [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) (Phases 1–3 target; not yet implemented on `9237b84`), Plane 2's Always-On Delivery Anchor holds authoritative Goal/Run/Task/Attempt/Lease state and automates Class A failover without human stop confirmation (leaving `FR-9.2` operator-confirmed retirement as current `9237b84` behavior), while `FR-9.7` multi-writer team state scopes to optional Plane 3 team configuration and memory.
 
 - **FR-9.1 — Plan and placement (AC1–AC3).** Offer a goal as the primary starting point and retain manual assignment. Explain eligible placements and missing capabilities. Re-evaluate unstarted work when membership changes. Verify current host admission and require review of changes outside approved scope.
 - **FR-9.2 — Portable work (AC4–AC5).** Capture approved context and edits at safe milestones. Show the last independently verified copy, uncovered progress and transfer constraints. Never start another writer solely because contact was lost. Require explicit operator confirmation for each replacement.
@@ -186,12 +187,12 @@ The [redesign acceptance criteria](../specs/mesh-team-redesign.md#acceptance-cri
 - **FR-9.7 — Distributed team state ([#42](https://github.com/yaurora/agentmesh/issues/42), AC10, target).** Let mesh machines record [team state](../specs/distributed-team-state.md) independently while the originating machine is offline. Sign each change by its author and verify it at every replica. Synchronize only between mesh machines within the scopes they hold. Preserve independent evidence and show competing assignment proposals as conflicts. Execution grants, reservations and run decisions stay with their authority ([ADR-0007](../adr/0007-distributed-team-state.md)). Removing a machine stops future exchange and quarantines its concurrent changes.
   - **Acceptance criteria:** The in-process harness passes the specification's partition, restart, duplicate, reordering, clock-skew, forged-author, partial-scope and removal scenarios with zero dispatches or ownership changes. Live three-host evidence remains part of #40.
 
-### FR-10 — Persistent agent teams across one owner's machines (target)
+### FR-10 — Persistent agent teams across one owner's machines (target; Plane 3 strategy)
 
-The [agent teams specification](../specs/agent-teams.md) governs these requirements under [ADR-0008](../adr/0008-persistent-agent-teams.md), [ADR-0009](../adr/0009-app-introduced-machines.md) and [ADR-0010](../adr/0010-machine-native-providers.md). Until delivered, the FR-5.3 machine trust flow describes current behavior.
+The [agent teams specification](../specs/agent-teams.md) governs these requirements as the first **Plane 3 pluggable autonomous organization strategy** over Plane 2's delivery network ([ADR-0008](../adr/0008-persistent-agent-teams.md), [ADR-0009](../adr/0009-app-introduced-machines.md), [ADR-0010](../adr/0010-machine-native-providers.md), and [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md)). Until delivered, the FR-5.3 machine trust flow describes current behavior on `9237b84`.
 
-- **FR-10.1 — Mesh machines.** Hosts in one Paseo app that run Agent Mesh introduce each other automatically, exchanging identities but never daemon credentials. Adding a host to the app is the only trust decision. Only mesh machines are listed, admitted or connectable. Removal is explicit.
-  - **Hub-free collaboration (target).** With two compatible installations online in one Paseo app, introduce both hosts and complete an approved cross-machine task without a separately managed AgentMesh hub, node enrollment or native host pairing. A running worker retains its result across app disconnect and reconciles once on reconnect. [ADR-0011](../adr/0011-hub-free-paseo-collaboration.md) proposes a transport; it is not release evidence.
+- **FR-10.1 — Mesh machines.** Hosts in one Paseo app that run Agent Mesh introduce each other automatically as a fast-path onboarding UX, exchanging identities but never daemon credentials. Under [ADR-0009](../adr/0009-app-introduced-machines.md) as amended by [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) (Phases 1–3 target), app introduction is not an exclusive discovery wall: Plane 2 also admits non-Paseo `acp://` headless workers and `a2a://` experts on the owner's `google/agentmesh`. Removal is explicit.
+  - **Hub-free collaboration (Superseded by [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md)).** [ADR-0011](../adr/0011-hub-free-paseo-collaboration.md) was rejected because closing the Paseo app halts delivery and app-only transport excludes non-Paseo headless/Linux/GPU machines. Plane 2 instead routes through the Always-On Delivery Anchor co-located with `agentmesh-one`.
 - **FR-10.2 — Capabilities.** Each mesh machine declares providers, models, modes, tools, skills, hardware and bound repositories to the others, without local paths or credentials. Every dispatch re-checks the receiving machine.
 - **FR-10.3 — Persistent teams.** A team outlives runs, can be assigned to several projects and holds members, the lead, report lines, process, tools, skills and memory as team state. A run pins the team revision it was approved with. Unset member settings come from the executing machine and are recorded per attempt.
 - **FR-10.4 — Members and placement.** A team member is one identity with many concurrent sessions across machines and providers. Each task runs in one session in its own worktree. Members pin machines or are placed by capability, never falling back to an ineligible machine.
@@ -213,9 +214,9 @@ The [agent teams specification](../specs/agent-teams.md) governs these requireme
 ## 6. Explicit Non-Goals (v1)
 
 - **Not replacing `google/agentmesh`:** We do not implement a custom WireGuard/libp2p transport, router, or control plane.
-- **Not real-time filesystem synchronization:** Uncommitted local working trees are not live-synced across machines; cross-machine code exchange uses Git branches/PRs or diff/patch artifacts.
+- **Not real-time filesystem synchronization:** Uncommitted local working trees are not live-synced across machines; cross-machine code exchange uses Git branches/PRs, off-device milestone refs (`refs/agentmesh/<run>/<task>/<attempt>`), or diff/patch/chunked artifacts.
 - **Not patching Paseo or Orca core:** v1 ships strictly as an installable plugin using documented public SDKs and hooks. The only planned exception is the shared app registry for [introducing machines](../adr/0009-app-introduced-machines.md), which depends on undocumented app behavior and has a fallback that uses supported APIs. We change our design rather than request upstream Paseo features; native UI streaming over `agentmesh` (without Tailscale/relay) is out of scope unless Paseo/Orca expose pluggable host transports upstream.
-- **Not connecting other people's machines:** Agent teams span the machines in one owner's Paseo app. Discovering or connecting machines outside it is not supported.
+- **Not connecting other people's machines:** Single-owner agent delivery networks span the owner's machines on `google/agentmesh` (both Paseo app-introduced hosts and the owner's non-Paseo `acp://` workers and `a2a://` experts per [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md)). Discovering or connecting cross-owner/public machines is out of scope for v1.
 - **Not shipping Orca plugin in v1:** `@agentmesh/core` designs for Orca's `HostRuntimeAdapter` seam upfront, but `@agentmesh/orca` implementation is deferred to M4.
 
 ---
@@ -231,6 +232,17 @@ The [redesign delivery order](../specs/mesh-team-redesign.md#delivery-order-and-
 | **M2 — Paseo Mesh UI & Hybrid Pairing** | Build React Native Mesh screen, sidebar row, workspace panel, settings/doctor screen; implement policy-gated `mesh_request_host_pairing` + `paseo.hosts.add`. | Full Desktop + compact/mobile UI passes audit; 1-click native host promotion works over Tailscale and Paseo E2EE relay. |
 | **M3 — Security Hardening & Streaming** | Task-attenuated Biscuit minting/revocation (`POST /oauth/token`, `POST /oauth/revoke`), A2A 1.0 SSE streaming + Git diff artifacts, permission-prompt round-trip forwarding, crash/reconnect chaos tests. | Penetration/failure checklist passes; remote permission approvals round-trip cleanly; reconnect reconciles orphaned tasks. |
 | **M4 — Orca Adapter (v2)** | Implement `packages/orca-plugin` (`trusted-worker` + TSX panel) on top of `@agentmesh/core`, documenting any CLI fallback for Orca orchestration features absent from Host API v1.10. | Paseo node and Orca node delegate A2A 1.0 / MCP tasks bidirectionally over the same `google/agentmesh`. |
+
+### Target Delivery Phases (Phase 0–3 under [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md))
+
+*Not yet implemented on `9237b84`. Historical `M0`–`M4` and `#17` release criteria remain intact above.*
+
+| Phase | Scope | Target Exit Criteria |
+| :--- | :--- | :--- |
+| **Phase 0 — Architecture Calibration** | Canonical docs, ADRs (`0005`, `0007`–`0009`, `0011`, `0012`), PRD, design, and acceptance gates aligned to Three-Plane Delivery Anchor architecture on clean `9237b84`. | Docs synced cleanly; `PL-02` acceptance harness passes; zero unverified Phase 1–3 code claims. |
+| **Phase 1 — Delivery Anchor Kernel & Stock `v0.4.0` Compat** | Always-On Delivery Anchor co-located with `agentmesh-one`, authoritative Goal/Run/Task/Attempt state, monotonic fencing epochs, heartbeat leases, off-device `refs/agentmesh/<run>/<task>/<attempt>`, `<512 KiB` SHA-256 chunks, durable `(sender, requestId)` dedup, and stock `v0.4.0` (`X-Peer-Id` + Anchor-signed tokens) compatibility alongside upstreamed `target_peer_id`. | Stock `google/agentmesh` `v0.4.0` nodes execute anchored tasks without custom Go patches; chunked transfers and off-device milestone refs survive worker disconnect. |
+| **Phase 2 — Autonomous Failover, Verification & Multi-Node Admission** | Lease-fenced automatic Class A failover (zero stop confirmation; stale late writes rejected/archived), cryptographic Class B fencing (epoch + Biscuit + `egress://`), non-Paseo `acp://`/`a2a://` worker admission, and autonomous verification + bounded repair loop with exception-only human escalation. | Sudden worker loss auto-dispatches replacement from latest milestone ref; partitioned workers cannot execute Class B writes; verifier repairs or escalates cleanly. |
+| **Phase 3 — Pluggable Plane 3 Teams & Cockpit UI** | Pluggable Persistent Agent Teams ([ADR-0008](../adr/0008-persistent-agent-teams.md)) over Plane 2 kernel, Paseo Cockpit UI (goal input, autonomous trajectory, exception inbox, evidence review), and live multi-machine power-loss/partition acceptance. | Multi-machine live failover passes with Paseo, headless Linux/GPU `acp://`, and `a2a://` peers; human review focuses on goals, exceptions, and Class B outcomes. |
 
 ---
 

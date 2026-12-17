@@ -2,6 +2,8 @@
 
 **Accepted · 2026-12-16 · Design target, not deployed.**
 
+**Boundary with [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md) (2026-12-17, Phases 1–3 target; not yet implemented on `9237b84`):** Plane 2 Goal, Run, Task, Attempt, Lease, and Checkpoint state is Anchor-authoritative; Plane 3 team configuration and memory may use multi-writer team state as an optional governance module.
+
 ## Context
 
 Team records such as evidence and task proposals live on the assigning host today. When it goes offline, other members cannot record progress, and a partition can leave members with no shared view at all. [ADR-0005](0005-exclusive-coordinator-succession.md) already requires one independent authority for exclusive run decisions; that authority may itself be unavailable. Upstream Google AgentMesh can carry peer requests but offers no [multi-writer store or offline delivery](../architecture/agentmesh-capabilities.md#distributed-team-state-what-can-we-reuse).
