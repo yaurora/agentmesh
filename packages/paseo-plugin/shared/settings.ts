@@ -7,6 +7,28 @@ const port = z.int().min(1).max(65535);
 const path = z.string().trim().regex(/^(?:[A-Za-z]:[\\/]|\/)[^\x00-\x1f]+$/).nullable().default(null);
 const service = z.string().regex(/^[A-Za-z0-9_][\w-]{0,62}(?:\.[A-Za-z0-9_][\w-]{0,62})*$/);
 const tool = z.string().regex(/^[\w.-]+$/);
+export const DISALLOWED_VERIFICATION_BINARIES: ReadonlySet<string> = new Set([
+  "sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "tcsh",
+  "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh",
+  "sudo", "su", "doas", "curl", "wget", "ssh", "scp", "sftp", "nc", "ncat", "netcat",
+]);
+export const DEFAULT_ALLOWED_VERIFICATION_BINARIES = [
+  "npm", "node", "pnpm", "yarn", "pytest", "go", "cargo", "swift", "dotnet",
+] as const;
+const VERIFICATION_BINARY_BASENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const DISALLOWED_VERIFICATION_SUFFIX_RE = /\.(?:cmd|bat|com|ps1|vbs|wsf|scr|pif|msi)$/i;
+
+export function isAllowedVerificationBinaryName(name: string): boolean {
+  if (!VERIFICATION_BINARY_BASENAME_RE.test(name)) return false;
+  if (name.includes("..") || name.endsWith(".")) return false;
+  if (DISALLOWED_VERIFICATION_SUFFIX_RE.test(name)) return false;
+  const lower = name.toLowerCase();
+  const stem = lower.replace(/\.exe$/i, "");
+  return !DISALLOWED_VERIFICATION_BINARIES.has(lower) && !DISALLOWED_VERIFICATION_BINARIES.has(stem);
+}
+
+const verificationBinary = z.string()
+  .refine(isAllowedVerificationBinaryName, "Verification binary must be an allowed bare executable name.");
 const anchorRepoId = z.string().min(1).max(256)
   .regex(/^[a-z0-9_-][a-z0-9_.-]*(?:\/[a-z0-9_-][a-z0-9_.-]*)*$/)
   .refine(value => !value.includes("..") && !value.endsWith(".git"));
@@ -36,6 +58,8 @@ export const meshSettings = defineSettings({
       heartbeatMs: z.int().min(5_000).max(60_000).default(30_000),
       milestoneIntervalMs: z.int().min(30_000).max(900_000).default(180_000),
       maxConcurrentAttempts: z.int().min(1).max(8).default(2),
+      maxConcurrentVerifications: z.int().min(0).max(8).default(2),
+      allowedVerificationBinaries: z.array(verificationBinary).max(32).default([...DEFAULT_ALLOWED_VERIFICATION_BINARIES]),
       repoMap: z.record(anchorRepoId, z.string().regex(/^[A-Za-z0-9_-]+$/))
         .refine(map => Object.keys(map).length <= 256).default({}),
     }).optional(),

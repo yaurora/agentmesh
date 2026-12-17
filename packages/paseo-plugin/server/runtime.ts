@@ -12,7 +12,7 @@ import {
 import { createPaseoClient, type PaseoApi, type PaseoClient } from "@getpaseo/client";
 import { execCommand } from "@getpaseo/plugin/server";
 
-const CLASS_A_SCRUBBED_ENV: Readonly<Record<string, string>> = Object.freeze({
+export const CLASS_A_SCRUBBED_ENV: Readonly<Record<string, string>> = Object.freeze({
   GIT_ALLOW_PROTOCOL: "",
   GIT_ASKPASS: "",
   SSH_AUTH_SOCK: "",
@@ -30,18 +30,49 @@ const CLASS_A_SCRUBBED_ENV: Readonly<Record<string, string>> = Object.freeze({
   GIT_CONFIG_PARAMETERS: "",
 });
 
-function isolatedGitEnv(): NodeJS.ProcessEnv {
-  const disabled = process.platform === "win32" ? "NUL" : "/dev/null";
+function disabledGitPath(): string {
+  return process.platform === "win32" ? "NUL" : "/dev/null";
+}
+
+export function isolatedGitConfigVars(): Record<string, string> {
+  const disabled = disabledGitPath();
   return {
-    ...(process.env.PATH !== undefined ? { PATH: process.env.PATH } : {}),
-    ...(process.env.SystemRoot !== undefined ? { SystemRoot: process.env.SystemRoot } : {}),
     GIT_ALLOW_PROTOCOL: "",
     GIT_NO_REPLACE_OBJECTS: "1",
     GIT_NO_LAZY_FETCH: "1",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: disabled,
     GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_COUNT: "4",
+    GIT_CONFIG_KEY_0: "core.hooksPath",
+    GIT_CONFIG_VALUE_0: disabled,
+    GIT_CONFIG_KEY_1: "core.fsmonitor",
+    GIT_CONFIG_VALUE_1: "false",
+    GIT_CONFIG_KEY_2: "core.sshCommand",
+    GIT_CONFIG_VALUE_2: "false",
+    GIT_CONFIG_KEY_3: "credential.helper",
+    GIT_CONFIG_VALUE_3: "",
   };
+}
+
+export function isolatedGitEnv(): NodeJS.ProcessEnv {
+  return {
+    ...(process.env.PATH !== undefined ? { PATH: process.env.PATH } : {}),
+    ...(process.env.SystemRoot !== undefined ? { SystemRoot: process.env.SystemRoot } : {}),
+    ...isolatedGitConfigVars(),
+  };
+}
+
+export function isolatedGitArgs(args: readonly string[]): string[] {
+  const disabled = disabledGitPath();
+  return [
+    "-c", "core.hooksPath=" + disabled,
+    "-c", "core.fsmonitor=false",
+    "-c", "core.sshCommand=false",
+    "-c", "credential.helper=",
+    "-c", "commit.gpgSign=false",
+    ...args,
+  ];
 }
 
 function isPathWithinOrEqual(base: string, target: string) {
@@ -181,11 +212,9 @@ export class PaseoRuntimeAdapter implements TaskHost {
       if (!gitPointer.isFile()) {
         throw new MeshError("FORBIDDEN", "Anchor worktree must be a linked git worktree.", 403);
       }
-      const disabled = process.platform === "win32" ? "NUL" : "/dev/null";
-      const gitArgs = (args: string[]) => ["-c", "core.hooksPath=" + disabled, "-c", "commit.gpgSign=false", ...args];
       const [commonOut, gitDirOut] = await Promise.all([
-        execCommand("git", gitArgs(["rev-parse", "--git-common-dir"]), { cwd: realCwd, timeout: 5000, env: isolatedGitEnv() }),
-        execCommand("git", gitArgs(["rev-parse", "--git-dir"]), { cwd: realCwd, timeout: 5000, env: isolatedGitEnv() }),
+        execCommand("git", isolatedGitArgs(["rev-parse", "--git-common-dir"]), { cwd: realCwd, timeout: 5000, env: isolatedGitEnv() }),
+        execCommand("git", isolatedGitArgs(["rev-parse", "--git-dir"]), { cwd: realCwd, timeout: 5000, env: isolatedGitEnv() }),
       ]);
       const commonRel = commonOut.stdout.trim();
       const gitDirRel = gitDirOut.stdout.trim();
@@ -284,6 +313,20 @@ export class PaseoRuntimeAdapter implements TaskHost {
       ...(launch.success && { launchRequest: launch.data }) };
   }
 
+  async #resolveAnchorProviderModel(api: PaseoApi) {
+    const { defaultProvider, defaultModel, toolPolicy } = this.policy;
+    // ADR-0010: verify provider readiness directly on the executing machine; never substitute locally.
+    const avail = typeof api.providers?.listAvailable === "function"
+      ? await api.providers.listAvailable().catch(() => undefined)
+      : undefined;
+    if (!avail || !avail.providers.some(p => p.provider === defaultProvider && p.available)) {
+      throw new MeshError("SPAWN_REJECTED", `Provider ${defaultProvider} is signed out or unavailable on this machine.`);
+    }
+    const model = defaultModel ?? (await api.providers.listModels(defaultProvider)).models?.find(row => row.isDefault && row.isSelectable !== false)?.id;
+    if (!model) throw new MeshError("SPAWN_REJECTED", "Configure a worker model.");
+    return { provider: defaultProvider + "/" + model, toolPolicy };
+  }
+
   async spawnAnchorAgent(input: {
     workspaceId: string; cwd: string; title: string; prompt: string; effectClass: "A" | "B";
     leaseToken: LeaseToken; anchorPeerId: string; anchorPublicKey: string; workerPeerId: string;
@@ -312,6 +355,7 @@ export class PaseoRuntimeAdapter implements TaskHost {
         expectedAnchorPublicKey: input.anchorPublicKey,
         expectedAnchorPeerId: input.anchorPeerId,
         expectedWorkerPeerId: input.workerPeerId,
+        expectedRole: "execution",
       });
       if (lease.effectClass !== "B" || JSON.stringify(lease.writeScope) !== JSON.stringify(input.writeScope)) {
         throw new MeshError("FORBIDDEN", "Class B lease verification failed.", 403);
@@ -320,23 +364,95 @@ export class PaseoRuntimeAdapter implements TaskHost {
       throw new MeshError("FORBIDDEN", "Unsupported task effect class.", 403);
     }
     const api = await this.#api();
-    const { defaultProvider, defaultModel, toolPolicy } = this.policy;
-    // ADR-0010: verify provider readiness directly on the executing machine; never substitute locally.
-    const avail = typeof api.providers?.listAvailable === "function"
-      ? await api.providers.listAvailable().catch(() => undefined)
-      : undefined;
-    if (!avail || !avail.providers.some(p => p.provider === defaultProvider && p.available)) {
-      throw new MeshError("SPAWN_REJECTED", `Provider ${defaultProvider} is signed out or unavailable on this machine.`);
-    }
-    const model = defaultModel ?? (await api.providers.listModels(defaultProvider)).models?.find(row => row.isDefault && row.isSelectable !== false)?.id;
-    if (!model) throw new MeshError("SPAWN_REJECTED", "Configure a worker model.");
+    const { provider, toolPolicy } = await this.#resolveAnchorProviderModel(api);
     const agent = await api.workspaces.ref(input.workspaceId).agents.create({
       title: input.title,
       prompt: input.prompt,
       ...(env ? { env } : {}),
-      config: { provider: defaultProvider + "/" + model, toolPolicy },
+      config: { provider, toolPolicy },
     });
     return { agentId: agent.id };
+  }
+
+  async spawnAnchorVerifierAgent(input: {
+    workspaceId: string; cwd: string; title: string; prompt: string;
+    leaseToken: LeaseToken; anchorPeerId: string; anchorPublicKey: string;
+    workerPeerId: string; worktreeRoot: string;
+  }) {
+    const lease = verifyLeaseToken(input.leaseToken, {
+      expectedAnchorPublicKey: input.anchorPublicKey,
+      expectedAnchorPeerId: input.anchorPeerId,
+      expectedWorkerPeerId: input.workerPeerId,
+      expectedRole: "verification",
+    });
+    if (lease.effectClass !== "A") {
+      throw new MeshError("FORBIDDEN", "Verification lease must be Class A.", 403);
+    }
+    try {
+      const [realRoot, realCwd] = await Promise.all([realpath(input.worktreeRoot), realpath(input.cwd)]);
+      if (!isStrictDescendant(realRoot, realCwd) || !(await lstat(join(realCwd, ".git"))).isFile()) {
+        throw new MeshError("FORBIDDEN", "Verifier worktree isolation check failed.", 403);
+      }
+    } catch (error) {
+      if (error instanceof MeshError) throw error;
+      throw new MeshError("FORBIDDEN", "Verifier worktree isolation check failed.", 403);
+    }
+    const env: Record<string, string> = { ...CLASS_A_SCRUBBED_ENV };
+    const writeCredentialsPresent = Object.keys(CLASS_A_SCRUBBED_ENV).some(key => env[key] !== "");
+    if (writeCredentialsPresent || env.GIT_ALLOW_PROTOCOL !== "") {
+      throw new MeshError("FORBIDDEN", "Verifier execution environment is not scrubbed.", 403);
+    }
+    const api = await this.#api();
+    const { provider } = await this.#resolveAnchorProviderModel(api);
+    const agent = await api.workspaces.ref(input.workspaceId).agents.create({
+      title: input.title,
+      prompt: input.prompt,
+      env,
+      config: { provider, toolPolicy: { preapproved: [], unmatched: "deny" } },
+    });
+    return { agentId: agent.id };
+  }
+
+  async archiveAnchorWorktree(input: { workspaceId?: string; cwd: string; projectId: string; attemptId: string }) {
+    if (input.workspaceId) {
+      try {
+        const api = await this.#api();
+        const ref = api.workspaces?.ref?.(input.workspaceId);
+        if (typeof ref?.archive === "function") await ref.archive();
+      } catch {
+        // Best-effort workspace archival must never block cleanup.
+      }
+    }
+    if (!this.policy.allowedProjectIds.includes(input.projectId) || !/^[\w-]{1,128}$/.test(input.attemptId) ||
+        !input.cwd || !isAbsolute(input.cwd)) {
+      return;
+    }
+    let realProjectRoot: string;
+    try {
+      const project = (await this.listProjects()).find(p => p.projectId === input.projectId);
+      if (!project?.rootPath || !isAbsolute(project.rootPath)) return;
+      realProjectRoot = await realpath(project.rootPath);
+    } catch {
+      return;
+    }
+    try {
+      const realCwd = await realpath(input.cwd);
+      if (!isPathWithinOrEqual(realProjectRoot, realCwd) && !isPathWithinOrEqual(realCwd, realProjectRoot) &&
+          (await lstat(join(realCwd, ".git"))).isFile()) {
+        await execCommand("git", isolatedGitArgs(["worktree", "remove", "--force", realCwd]), {
+          cwd: realProjectRoot, timeout: 10_000, env: isolatedGitEnv(),
+        });
+      }
+    } catch {
+      // Best-effort linked worktree removal.
+    }
+    try {
+      await execCommand("git", isolatedGitArgs(["branch", "-D", "agentmesh/attempt-" + input.attemptId]), {
+        cwd: realProjectRoot, timeout: 5_000, env: isolatedGitEnv(),
+      });
+    } catch {
+      // Attempt branch may already be removed or detached.
+    }
   }
 
   async getAgentRouting(agentId: string, workspaceId: string) {
@@ -392,7 +508,8 @@ export class PaseoRuntimeAdapter implements TaskHost {
 
   async gitStatus(cwd: string): Promise<GitStatus | undefined> {
     if (!cwd || !isAbsolute(cwd)) return;
-    const options = { cwd, timeout: 5000 };
+    // Inject Git config isolation via env (GIT_CONFIG_COUNT=4) so arg[0] remains the subcommand for legacy test mocks.
+    const options = { cwd, timeout: 5000, env: isolatedGitEnv() };
     const status = await execCommand("git", ["status", "--porcelain=v2", "--branch"], options).catch(() => undefined);
     if (!status) return;
     const branch = /^# branch\.head (.+)$/m.exec(status.stdout)?.[1];
@@ -434,7 +551,7 @@ export class PaseoRuntimeAdapter implements TaskHost {
     if (includeBases) await Promise.all(projects.filter(project => this.meshProjects().includes(project.projectId)).map(async project => {
       if (!project.rootPath || !isAbsolute(project.rootPath)) return;
       const head = await execCommand("git", ["rev-parse", "--verify", "HEAD^{commit}"],
-        { cwd: project.rootPath, timeout: 5000 }).catch(() => undefined);
+        { cwd: project.rootPath, timeout: 5000, env: isolatedGitEnv() }).catch(() => undefined);
       const sha = head?.stdout.trim();
       if (sha && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)) bases[project.projectId] = sha;
     }));

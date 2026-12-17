@@ -1,19 +1,23 @@
 import { randomUUID } from "node:crypto";
-import { isAbsolute } from "node:path";
+import { TextDecoder } from "node:util";
 import {
-  anchorPeerIdSchema, AnchorRpcClient, AnchorWorkerClient, InstallationIdentity, MeshError,
-  normalizeRepositoryId, publicKeySchema, restoreMilestoneBundle, type AnchorGoalList,
-  type AnchorWorkerHost, type GoalRecord, type MilestoneRecord, type TaskRecord,
+  anchorPeerIdSchema, AnchorRpcClient, AnchorVerifierClient, AnchorWorkerClient, boundedText,
+  InstallationIdentity, MeshError, publicKeySchema, type AnchorGoalList, type AnchorWorkerHost,
+  type GoalRecord, type MilestoneRecord, type TaskRecord, type VerificationFailure,
 } from "@agentmesh/core";
 import type { PaseoApi } from "@getpaseo/client";
-import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
-  anchorCancelGoalRpc, anchorEvents, anchorGoalStateRpc, anchorGuardrailsSchema, anchorIdentityRpc,
-  anchorRegisterWorkerRpc, anchorRemoveWorkerRpc, anchorResolveEscalationRpc, anchorSubmitGoalRpc,
+  anchorCancelGoalRpc, anchorEvents, anchorGoalEvidenceRpc, anchorGoalStateRpc, anchorGuardrailsSchema,
+  anchorIdentityRpc, anchorListWorkersRpc, anchorReadmitWorkerRpc, anchorRegisterWorkerRpc,
+  anchorRemoveWorkerRpc, anchorResolveEscalationRpc, anchorSubmitGoalRpc,
   type AnchorActiveWorkerAttempt, type AnchorEscalationRecord, type AnchorEvent, type AnchorGoalSummary,
   type AnchorRecentFailover, type AnchorRole, type AnchorStatus,
 } from "../shared/anchor";
+import { DEFAULT_ALLOWED_VERIFICATION_BINARIES } from "../shared/settings";
+import { mapBounded, prepareIsolatedAnchorWorktree } from "./anchor-worktree";
 import type { registerBridge } from "./bridge";
+import { createAnchorVerifierHost } from "./verifier";
 
 const POLL_INTERVAL_MS = 5_000;
 const SHUTDOWN_TIMEOUT_MS = 5_000;
@@ -40,36 +44,14 @@ function stripUndefined<T>(value: T): T {
   return value;
 }
 
-function gitEnv(protocol = ""): NodeJS.ProcessEnv {
-  const disabled = process.platform === "win32" ? "NUL" : "/dev/null";
-  return {
-    ...(process.env.PATH !== undefined ? { PATH: process.env.PATH } : {}),
-    ...(process.env.SystemRoot !== undefined ? { SystemRoot: process.env.SystemRoot } : {}),
-    GIT_ALLOW_PROTOCOL: protocol,
-    GIT_NO_REPLACE_OBJECTS: "1",
-    GIT_NO_LAZY_FETCH: "1",
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: disabled,
-    GIT_TERMINAL_PROMPT: "0",
-  };
-}
-
-async function gitIsolated(cwd: string, args: string[], protocol = "") {
-  const disabled = process.platform === "win32" ? "NUL" : "/dev/null";
-  const result = await execCommand("git", ["-c", "core.hooksPath=" + disabled, "-c", "commit.gpgSign=false", ...args], {
-    cwd,
-    timeout: 10_000,
-    env: gitEnv(protocol),
-  });
-  return result.stdout;
-}
-
 function buildAttemptPrompt(input: {
   goal: GoalRecord;
   task: TaskRecord;
   resumedFromMilestone?: MilestoneRecord | null;
+  repairContext?: VerificationFailure;
+  operatorGuidance?: string;
 }) {
-  const { goal, task, resumedFromMilestone } = input;
+  const { goal, task, resumedFromMilestone, repairContext, operatorGuidance } = input;
   const criteria = goal.acceptanceCriteria.map((item, index) => `${index + 1}. ${item}`).join("\n");
   const lines = [
     "You are executing an Anchor-leased task.",
@@ -86,6 +68,18 @@ function buildAttemptPrompt(input: {
       ...(resumedFromMilestone.nextStep ? [`Next step: ${resumedFromMilestone.nextStep}`] : []),
     );
   }
+  if (repairContext) {
+    const failedIds = repairContext.failedCheckIds.join(", ") || "(none)";
+    lines.push(
+      `Verification repair round ${repairContext.repairRound} (failed head ${repairContext.failedHeadSha}):`,
+      `Failed checks: ${failedIds}`,
+      `Verification summary: ${repairContext.summary.slice(0, 2048)}`,
+      ...(repairContext.repairHint ? [`Repair hint: ${repairContext.repairHint.slice(0, 2048)}`] : []),
+    );
+  }
+  if (operatorGuidance) {
+    lines.push(`Operator guidance: ${operatorGuidance.slice(0, 2048)}`);
+  }
   return lines.filter(Boolean).join("\n\n");
 }
 
@@ -95,14 +89,6 @@ function rememberBounded<T>(set: Set<T>, key: T) {
     if (oldest !== undefined) set.delete(oldest);
   }
   set.add(key);
-}
-
-function mapBounded<K, V>(map: Map<K, V>, key: K, value: V) {
-  if (!map.has(key) && map.size >= MAX_SEEN_CACHE) {
-    const oldest = map.keys().next().value;
-    if (oldest !== undefined) map.delete(oldest);
-  }
-  map.set(key, value);
 }
 
 export function registerAnchor(server: PluginServerContext, runtime: ReturnType<typeof registerBridge>) {
@@ -124,6 +110,9 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
   let rpc: AnchorRpcClient | undefined;
   let workerClient: AnchorWorkerClient | undefined;
   let unsubscribeWorker: (() => void) | undefined;
+  let verifierClient: AnchorVerifierClient | undefined;
+  let verifierHost: ReturnType<typeof createAnchorVerifierHost> | undefined;
+  let unsubscribeVerifier: (() => void) | undefined;
   let lastConfigKey = "";
 
   let cockpitGoals: AnchorGoalSummary[] = [];
@@ -171,6 +160,7 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
       goals: role === "cockpit" ? cockpitGoals : [],
       openEscalations: role === "cockpit" ? cockpitEscalations : [],
       activeWorkerAttempts: activeWorkerAttempts(),
+      activeVerifications: role === "worker" && verifierHost ? verifierHost.activeVerifications().slice(0, 64) : [],
       recentFailovers: role === "cockpit" ? cockpitFailovers : [],
     };
   }
@@ -266,35 +256,6 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
     return inFlightPoll;
   }
 
-  async function resolveProjectId(repoId: string, repoMap: Record<string, string>) {
-    const allowed = runtime.values?.allowedProjectIds ?? [];
-    if (Object.hasOwn(repoMap, repoId)) {
-      const mapped = repoMap[repoId];
-      if (!mapped || !allowed.includes(mapped)) {
-        throw new MeshError("FORBIDDEN", "Configured anchor.repoMap target is not in allowedProjectIds.", 403);
-      }
-      return mapped;
-    }
-    if (!allowed.length) {
-      throw new MeshError("FORBIDDEN", "No allowedProjectIds are configured for Anchor worktrees.", 403);
-    }
-    const projects = await runtime.host.listProjects();
-    const candidates = projects.filter(p => allowed.includes(p.projectId) && p.rootPath && isAbsolute(p.rootPath));
-    const matches: string[] = [];
-    for (const proj of candidates) {
-      const remoteUrl = await gitIsolated(proj.rootPath!, ["remote", "get-url", "origin"])
-        .then(out => out.trim(), () => "");
-      if (normalizeRepositoryId(remoteUrl) === repoId) matches.push(proj.projectId);
-    }
-    if (!matches.length) {
-      throw new MeshError("FORBIDDEN", `Repository ${repoId} does not match an allowed local project.`, 403);
-    }
-    if (matches.length > 1) {
-      throw new MeshError("CONFLICT", `Repository ${repoId} matches multiple allowed projects; configure anchor.repoMap.`, 409);
-    }
-    return matches[0]!;
-  }
-
   function createWorkerHost(pins: {
     anchorPeerId: string;
     anchorPublicKey: string;
@@ -303,32 +264,22 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
   }): AnchorWorkerHost {
     return {
       async prepareWorktree({ attemptId, repoId, baseCommit, resumeBundle }) {
-        const projectId = await resolveProjectId(repoId, pins.repoMap);
-        const ws = await runtime.host.createAnchorWorktree({ projectId, baseCommit, attemptId });
-        mapBounded(worktreeRoots, attemptId, ws.worktreeRoot);
-        try {
-          if (resumeBundle) {
-            await restoreMilestoneBundle(
-              ws.cwd,
-              resumeBundle.bytes,
-              resumeBundle.baseCommit,
-              resumeBundle.expectedHeadSha,
-              resumeBundle.refName,
-            );
-            await gitIsolated(ws.cwd, ["checkout", "--detach", resumeBundle.expectedHeadSha]);
-          }
-          const expectedHead = resumeBundle ? resumeBundle.expectedHeadSha : baseCommit;
-          const headSha = (await gitIsolated(ws.cwd, ["rev-parse", "--verify", "HEAD^{commit}"])).trim();
-          if (headSha !== expectedHead) {
-            throw new MeshError("INVALID_RESPONSE", "Prepared worktree HEAD does not match expected commit.", 400);
-          }
-          return { cwd: ws.cwd, workspaceId: ws.workspaceId, headSha };
-        } catch (error) {
-          worktreeRoots.delete(attemptId);
-          throw error;
-        }
+        const prepared = await prepareIsolatedAnchorWorktree({
+          runtime,
+          repoId,
+          baseCommit,
+          attemptId,
+          repoMap: pins.repoMap,
+          ...(resumeBundle ? { resumeBundle } : {}),
+        });
+        mapBounded(worktreeRoots, attemptId, prepared.worktreeRoot);
+        return {
+          cwd: prepared.cwd,
+          ...(prepared.workspaceId !== undefined ? { workspaceId: prepared.workspaceId } : {}),
+          headSha: prepared.headSha,
+        };
       },
-      async startAttempt({ goal, task, attempt, leaseToken, cwd, workspaceId, resumedFromMilestone }) {
+      async startAttempt({ goal, task, attempt, leaseToken, cwd, workspaceId, resumedFromMilestone, repairContext, operatorGuidance }) {
         try {
           if (!workspaceId) {
             throw new MeshError("FORBIDDEN", "Anchor worker requires a Paseo workspace.", 403);
@@ -337,7 +288,7 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
           if (!worktreeRoot) {
             throw new MeshError("FORBIDDEN", "Missing verified Anchor worktree root.", 403);
           }
-          const prompt = buildAttemptPrompt({ goal, task, resumedFromMilestone });
+          const prompt = buildAttemptPrompt({ goal, task, resumedFromMilestone, repairContext, operatorGuidance });
           return await runtime.host.spawnAnchorAgent({
             workspaceId,
             cwd,
@@ -393,13 +344,24 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
 
       const prevWorker = workerClient;
       const prevUnsub = unsubscribeWorker;
+      const prevVerifier = verifierClient;
+      const prevVerifierUnsub = unsubscribeVerifier;
       workerClient = undefined;
       unsubscribeWorker = undefined;
+      verifierClient = undefined;
+      verifierHost = undefined;
+      unsubscribeVerifier = undefined;
       rpc = undefined;
       prevUnsub?.();
+      prevVerifierUnsub?.();
       if (prevWorker) {
         await prevWorker.shutdown(SHUTDOWN_TIMEOUT_MS).catch(() => {
           console.warn("Anchor worker shutdown did not complete cleanly.");
+        });
+      }
+      if (prevVerifier) {
+        await prevVerifier.stop().catch(() => {
+          console.warn("Anchor verifier shutdown did not complete cleanly.");
         });
       }
       worktreeRoots.clear();
@@ -493,6 +455,41 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
           broadcast();
         });
         nextWorker.start();
+        const maxVerifications = anchor.maxConcurrentVerifications ?? 2;
+        if (maxVerifications > 0) {
+          const vHost = createAnchorVerifierHost({
+            runtime,
+            anchorPeerId: anchor.peerId,
+            anchorPublicKey: anchor.publicKey,
+            workerPeerId: localPeerId,
+            repoMap: anchor.repoMap,
+            allowedVerificationBinaries: anchor.allowedVerificationBinaries ?? DEFAULT_ALLOWED_VERIFICATION_BINARIES,
+            onActiveChange: () => broadcast(),
+          });
+          const nextVerifier = new AnchorVerifierClient({
+            rpc: nextRpc,
+            expectedAnchorPeerId: anchor.peerId,
+            expectedAnchorPublicKey: anchor.publicKey,
+            workerPeerId: localPeerId,
+            host: vHost,
+            heartbeatIntervalMs: anchor.heartbeatMs,
+            maxConcurrentVerifications: maxVerifications,
+          });
+          verifierHost = vHost;
+          verifierClient = nextVerifier;
+          unsubscribeVerifier = nextVerifier.subscribe(event => {
+            if (event.type === "error") {
+              if (event.code === "UNREACHABLE" || event.code === "HTTP_ERROR" || event.code === "TLS_ERROR" || event.code === "UNREADY") {
+                anchorStatus = "unreachable";
+              }
+            } else if (event.type === "started" || event.type === "passed" || event.type === "failed" ||
+                event.type === "fenced" || event.type === "canceled") {
+              anchorStatus = "ready";
+            }
+            broadcast();
+          });
+          nextVerifier.start();
+        }
       }
 
       broadcast();
@@ -607,6 +604,59 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
     return client.removeWorker({ peerId });
   });
 
+  server.handle(anchorReadmitWorkerRpc, async (input, { paseo }) => {
+    const client = await requireCockpitRpc(paseo);
+    return client.readmitWorker(stripUndefined(input));
+  });
+
+  server.handle(anchorListWorkersRpc, async (_, { paseo }) => {
+    const client = await requireCockpitRpc(paseo);
+    return client.listWorkers();
+  });
+
+  server.handle(anchorGoalEvidenceRpc, async ({ goalId, digest }, { paseo }) => {
+    const client = await requireCockpitRpc(paseo);
+    const state = await client.getGoalState({ goalId });
+    const referenced = new Set<string>();
+    for (const verdict of state.verdicts) {
+      for (const ref of verdict.evidenceRefs) referenced.add(ref);
+      for (const check of verdict.checks) {
+        if (check.evidenceRef) referenced.add(check.evidenceRef);
+      }
+    }
+    for (const esc of state.escalations) {
+      for (const ref of esc.evidenceRefs) referenced.add(ref);
+    }
+    for (const attempt of state.attempts) {
+      for (const ref of attempt.evidenceRefs ?? []) referenced.add(ref);
+    }
+    for (const task of state.tasks) {
+      for (const ref of task.lastVerificationFailure?.evidenceRefs ?? []) referenced.add(ref);
+    }
+    if (!referenced.has(digest)) {
+      throw new MeshError("FORBIDDEN", "Evidence digest is not referenced by this goal.", 403);
+    }
+    const buf = await client.downloadBlob({ goalId, digest, maxBytes: 512 * 1024 });
+    if (buf.includes(0) || /^# v\d+ git bundle/.test(buf.subarray(0, 32).toString("utf8"))) {
+      throw new MeshError("INVALID_RESPONSE", "Binary or git bundle payloads cannot be returned as text evidence.", 400);
+    }
+    let decoded: string;
+    try {
+      decoded = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+    } catch {
+      throw new MeshError("INVALID_RESPONSE", "Binary or non-UTF-8 evidence payload cannot be displayed as text.", 400);
+    }
+    const bounded = boundedText(decoded, 65_536);
+    return {
+      goalId,
+      digest,
+      text: bounded.text,
+      bytes: buf.byteLength,
+      truncated: bounded.truncated,
+      redacted: bounded.redacted,
+    };
+  });
+
   server.handle(anchorEvents, async (_, { push, paseo, signal }) => {
     runtime.host.capture(paseo);
     await runtime.whenReady();
@@ -685,11 +735,19 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
     await reconfigureQueue.catch(() => {});
     unsubscribeWorker?.();
     unsubscribeWorker = undefined;
+    unsubscribeVerifier?.();
+    unsubscribeVerifier = undefined;
     const activeWorker = workerClient;
+    const activeVerifier = verifierClient;
     workerClient = undefined;
+    verifierClient = undefined;
+    verifierHost = undefined;
     rpc = undefined;
     if (activeWorker) {
       await activeWorker.shutdown(SHUTDOWN_TIMEOUT_MS).catch(() => {});
+    }
+    if (activeVerifier) {
+      await activeVerifier.stop().catch(() => {});
     }
     worktreeRoots.clear();
   };

@@ -277,6 +277,16 @@ export const anchorActiveWorkerAttemptSchema = z.strictObject({
   lastPushedHeadSha: commit,
 });
 
+export const anchorActiveVerificationSchema = z.strictObject({
+  attemptId: uuid,
+  taskId: uuid,
+  goalId: uuid,
+  epoch: z.int().positive(),
+  leaseExpiresAt: timestamp,
+  candidateHeadSha: commit,
+  independence,
+});
+
 export const anchorRecentFailoverSchema = anchorAttemptRecordSchema.pick({
   attemptId: true,
   goalId: true,
@@ -296,7 +306,24 @@ export const anchorEventSchema = z.strictObject({
   goals: z.array(anchorGoalSummarySchema).max(100),
   openEscalations: z.array(anchorEscalationRecordSchema).max(100),
   activeWorkerAttempts: z.array(anchorActiveWorkerAttemptSchema).max(64),
+  activeVerifications: z.array(anchorActiveVerificationSchema).max(64),
   recentFailovers: z.array(anchorRecentFailoverSchema).max(50),
+});
+
+export const anchorWorkerRecordSchema = z.strictObject({
+  peerId: anchorPeerId,
+  publicKey,
+  manifest: anchorWorkerManifestSchema,
+  registeredAt: timestamp,
+  readmittedAt: timestamp.optional(),
+  lastHeartbeatAt: timestamp,
+  fresh: z.boolean(),
+});
+
+export const anchorWorkerRemovalSchema = z.strictObject({
+  peerId: anchorPeerId,
+  by: anchorPeerId,
+  removedAt: timestamp,
 });
 
 const plannedTaskInputSchema = z.strictObject({
@@ -393,6 +420,44 @@ export const anchorRemoveWorkerRpc = defineRpc({
   }),
 });
 
+export const anchorReadmitWorkerRpc = defineRpc({
+  name: "mesh.anchor.readmit-worker",
+  input: z.strictObject({
+    peerId: anchorPeerId,
+    publicKey,
+    manifest: anchorWorkerManifestSchema,
+  }),
+  output: z.strictObject({
+    peerId: anchorPeerId,
+    readmittedAt: timestamp,
+  }),
+});
+
+export const anchorListWorkersRpc = defineRpc({
+  name: "mesh.anchor.list-workers",
+  input: z.strictObject({}),
+  output: z.strictObject({
+    workers: z.array(anchorWorkerRecordSchema).max(256),
+    removals: z.array(anchorWorkerRemovalSchema).max(512),
+  }),
+});
+
+export const anchorGoalEvidenceRpc = defineRpc({
+  name: "mesh.anchor.goal-evidence",
+  input: z.strictObject({
+    goalId: uuid,
+    digest: sha256,
+  }),
+  output: z.strictObject({
+    goalId: uuid,
+    digest: sha256,
+    text: z.string().max(65_536),
+    bytes: count,
+    truncated: z.boolean(),
+    redacted: z.boolean(),
+  }),
+});
+
 export const anchorEvents = defineSubscription({
   name: "mesh.anchor.events",
   input: z.strictObject({}),
@@ -412,5 +477,8 @@ export type AnchorAttemptRecord = z.output<typeof anchorAttemptRecordSchema>;
 export type AnchorEscalationRecord = z.output<typeof anchorEscalationRecordSchema>;
 export type AnchorGoalSummary = z.output<typeof anchorGoalSummarySchema>;
 export type AnchorActiveWorkerAttempt = z.output<typeof anchorActiveWorkerAttemptSchema>;
+export type AnchorActiveVerification = z.output<typeof anchorActiveVerificationSchema>;
+export type AnchorWorkerRecord = z.output<typeof anchorWorkerRecordSchema>;
+export type AnchorWorkerRemoval = z.output<typeof anchorWorkerRemovalSchema>;
 export type AnchorRecentFailover = z.output<typeof anchorRecentFailoverSchema>;
 export type AnchorEvent = z.output<typeof anchorEventSchema>;
