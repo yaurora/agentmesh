@@ -31,3 +31,7 @@ export {
   artifactChunkRequestSchema, artifactChunkSchema, DEFAULT_MAX_TRANSFER_BYTES, DEFAULT_ARTIFACT_CHUNK_BYTES,
   type ArtifactMetadata, type ArtifactChunk, type GitBundlePayload,
 } from "./tasks/transfer.js";
+export type { CredentialMode } from "./client/credentials.js";
+export * from "./anchor/envelope.js";
+export * from "./anchor/dedup.js";
+export * from "./anchor/workers.js";

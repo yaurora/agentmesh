@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { AgentMeshClient, MeshMachines, startInspectionBridge } from "../src/index.js";
+import { AgentMeshClient, MeshMachines, PeerLinks, startInspectionBridge } from "../src/index.js";
 import { startNode, MemoryHost } from "./seam.js";
 
 async function meshPair(t: TestContext) {
@@ -26,7 +26,7 @@ async function meshPair(t: TestContext) {
     });
     t.after(() => bridge.close());
     const tokenFile = await import("node:fs/promises").then(fs => fs.readFile(join(dir, "bridge.token"), "utf8"));
-    return { local, remote, node, client, machines, bridge, target: { port: bridge.address.port, token: tokenFile } };
+    return { dir, local, remote, node, client, machines, bridge, target: { port: bridge.address.port, token: tokenFile } };
   };
   const a = await mk("alpha", "beta");
   const b = await mk("beta", "alpha");
@@ -98,4 +98,71 @@ test("explicit removal revokes admission immediately, propagates to reachable ho
   assert.equal(b.machines.admits("alpha"), false);
   assert.ok(a.machines.removed("alpha").some(r => r.peerId === "beta"));
   await assert.rejects(a.client.callMcp("beta", "paseo", "mesh_node_info", {}), (err: any) => err?.code === "FORBIDDEN");
+});
+
+test("removal survives stale notification acceptance, reload and registry reconnect", async t => {
+  const { a } = await meshPair(t);
+  const peer = { local: "alpha", peerId: "beta" };
+  const { requestId } = await a.machines.requestNotificationIntro({ ...peer, serverId: "srv-alpha" });
+  const tombstone = await a.machines.remove(peer);
+  const message = { from: "beta", to: "alpha", service: "paseo", sourceService: "paseo", nonce: crypto.randomUUID(), requestId };
+  const forbidden = { code: "FORBIDDEN", status: 403 };
+  await assert.rejects(a.machines.receive("beta", { ...message, operation: "accept-intro" }), forbidden);
+  await a.machines.stop();
+  const restored = await MeshMachines.open(a.client, "paseo", a.dir);
+  t.after(() => restored.stop());
+  for (const operation of ["challenge", "notify-intro", "accept-intro"]) {
+    await assert.rejects(restored.receive("beta", { ...message, operation }), forbidden);
+  }
+  await assert.rejects(restored.introduce(peer), forbidden);
+  assert.equal(restored.admits("beta"), false);
+  assert.deepEqual(restored.removed("alpha"), [tombstone]);
+  await restored.clearRemoval("alpha", "beta");
+  await restored.introduce(peer);
+  assert.equal(restored.admits("beta"), true);
+});
+
+test("clearing removal cannot revive an accepted legacy link before fresh introduction", async t => {
+  const { a } = await meshPair(t);
+  await a.machines.stop();
+  const legacyLinks = await PeerLinks.open(a.client, "paseo", a.dir);
+  t.after(() => legacyLinks.stop());
+  t.mock.method(legacyLinks, "admits", () => true);
+  t.mock.method(legacyLinks, "projectsFor", () => ["legacy"]);
+  const machines = await MeshMachines.open(a.client, "paseo", a.dir, { legacyLinks });
+  assert.equal(machines.admits("beta"), true);
+  const peer = { local: "alpha", peerId: "beta" };
+  await machines.remove(peer);
+  await machines.clearRemoval("alpha", "beta");
+  assert.equal(machines.admits("beta"), false);
+  assert.deepEqual(machines.projectsFor("beta"), []);
+  await machines.stop();
+  const reopened = await MeshMachines.open(a.client, "paseo", a.dir, { legacyLinks });
+  t.after(() => reopened.stop());
+  assert.equal(reopened.admits("beta"), false);
+  assert.deepEqual(reopened.projectsFor("beta"), []);
+  await reopened.introduce(peer);
+  assert.equal(reopened.admits("beta"), true);
+});
+
+test("oversized removal replies and persistence overflow cannot publish draft membership", async t => {
+  const { a } = await meshPair(t);
+  await a.machines.stop();
+  const removed = Array.from({ length: 512 }, (_, i) => ({
+    local: "alpha", peerId: "old" + i, removedAt: i, by: "alpha",
+  }));
+  await writeFile(join(a.dir, "mesh-machines.json"), JSON.stringify({ machines: [], removed }), { mode: 0o600 });
+  const machines = await MeshMachines.open(a.client, "paseo", a.dir);
+  t.after(() => machines.stop());
+  let count: number;
+  t.mock.method(a.client, "callMcp", async (_peer: string, _service: string, _name: string, args: { nonce: string }) => ({
+    from: "beta", to: "alpha", ok: true, nonce: args.nonce, service: "paseo", sourceService: "paseo",
+    removed: Array.from({ length: count }, () => ({ peerId: count === 513 ? "old1" : "new", by: "beta", removedAt: 1 })),
+  }));
+  for (count of [513, 1]) {
+    await assert.rejects(machines.introduce({ local: "alpha", peerId: "beta" }));
+    assert.equal(machines.admits("beta"), false);
+    assert.equal(machines.removed("alpha").length, 512);
+    assert.deepEqual(machines.list("alpha"), []);
+  }
 });

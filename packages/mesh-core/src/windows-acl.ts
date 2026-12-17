@@ -8,7 +8,11 @@ $sid = [System.Security.Principal.SecurityIdentifier]
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 foreach ($path in (ConvertFrom-Json -InputObject $env:MESH_CREDENTIAL_FILES)) {
   if ($env:MESH_NEW_FILE -eq 'yes') {
-    $acl = New-Object System.Security.AccessControl.FileSecurity
+    if (Test-Path -LiteralPath $path -PathType Container) {
+      $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    } else {
+      $acl = New-Object System.Security.AccessControl.FileSecurity
+    }
     $acl.SetOwner($user)
     $acl.SetAccessRuleProtection($true, $false)
     $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($user,'FullControl','Allow'))
