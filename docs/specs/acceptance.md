@@ -22,7 +22,7 @@ See the [implementation gap analysis at 0d319bc](../architecture/implementation-
 - `@visual` = human review on wide and compact layouts, both themes, larger text, keyboard and touch where applicable. Check the [ten review areas](mesh-team-redesign.md#acceptance-criteria) in discovery-only and authorized team contexts. `@platform` = real supported daemon environments (macOS, Linux, Windows; standalone and container where supported), including real Windows ACLs. UI targets are Desktop, Web, iOS and Android. For latency record the sample count, load, platform and nearest-rank p95; do not discard slow opens.
 - `@nat` = independent networks, not two machines on one LAN. `@external` = actual approved isolated integration with the named counterpart, not a simulated success. `@pairing` = separate direct Tailscale and E2EE relay trials. `@three-host` = separately authorized live continuity trial with isolation and succession enforcement where required. No experiment authorizes production effects or broader access.
 - Use a clean test repository with a known immutable base and disposable worktrees. For credential checks seed distinct synthetic daemon passwords, API and bearer tokens, Biscuits, pairing links, relay keys, private keys and provider credentials. For approval tests change one bound field per trial. Keep the other inputs valid.
-- `@legacy` applies only to versions shipping the old consent flow. `@target` distinguishes an unmet target from a weaker implementation. `@deferred` is v2 only. Preserve historical evidence under its actual version; do not require a retired control in the native-provider flow. The Google and app routes are distinct contracts, never automatic substitutes. ADR-0009's Google notification path cannot rescue isolated runtimes in ADR-0011.
+- `@legacy` applies only to versions shipping the old consent flow. `@target` distinguishes an unmet target from a weaker implementation. `@deferred` is v2 only. Preserve historical evidence under its actual version; do not require a retired control in the native-provider flow. The Google and app routes are distinct contracts, never automatic substitutes. ADR-0009's Google notification path cannot rescue isolated runtimes in ADR-0011 (now retired and superseded by [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md)).
 
 ## Acceptance criteria
 
@@ -42,11 +42,11 @@ See the [implementation gap analysis at 0d319bc](../architecture/implementation-
 | PL-10 | FR-7.2, FR-7.3, FR-7.4 | Enforce peer, operation, scope, policy, TTL and revocation. Record task-wide stopping separately from per-operation expiry. |
 | PL-11 | FR-7.5, FR-8.1, FR-8.2 | Doctor distinguishes each setup failure from a valid empty catalog; generated YAML contains correct targets and no secrets or egress grants. |
 
-### Hub-free app transport
+### Hub-free app transport (Superseded / Retired by ADR-0012)
 
 [Hub-free scenarios](bdd/hub-free.feature)
 
-**Proposed path, not deployed.** FR-10.1 sets the outcome; [ADR-0011](../adr/0011-hub-free-paseo-collaboration.md) proposes the mechanism. HF-01 desktop feasibility must pass before building dispatch around the shared runtime. If it fails, record the unsupported state and stop that design. The phone verdict stays independent.
+**Superseded / Retired by [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) · 2026-12-17.** [ADR-0011](../adr/0011-hub-free-paseo-collaboration.md) was rejected because closing the Paseo app/laptop halts delivery and app-only transport excludes non-Paseo headless/Linux/GPU machines. The 2026-12-17 live HF-01 lab trial (`test/paseo/hf01/` at `b35fade65f06eca6`, Paseo Desktop `0.21.3`: remote Mac A over Paseo E2EE relay with trial screen open; local Mac B with trial screen never opened) passed Cycle 1 in `1,271 ms` and Cycle 2 (Mac B plugin reload) in `1,522 ms`, while reconnect, route replacement, `0.21.5`, and mobile remained untested. The spike implementation (`envelope.ts`, `receiver.ts` durable deduplication, `machines.ts` removal tombstones) is preserved on local branch `archive/hub-free-spike` for selective reuse in Plane 2. The `HF-01`–`HF-10` rows below remain for historical traceability of `bdd/hub-free.feature`.
 
 | ID | Pass condition |
 | --- | --- |
@@ -60,6 +60,19 @@ See the [implementation gap analysis at 0d319bc](../architecture/implementation-
 | HF-08 | Removal precedes pending traffic and survives a stale app reconnect. Disconnect alone never revokes membership. |
 | HF-09 | Registry, messages, diagnostics and audit expose no canary credentials or local paths; the audit attributes each decision. |
 | HF-10 | App identities cannot impersonate Google peers, inherit grants, rewrite signed history or reroute existing work. |
+
+### Delivery Anchor and autonomous failover (ADR-0012 — Phase 1–2 upcoming)
+
+*Upcoming target gates under [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md); not yet implemented on `9237b84` and not yet bound into `docs/specs/bdd/*.feature` so the current 56-criterion BDD inventory stays unchanged.*
+
+- **Phase 1 — Delivery Anchor & Stock `google/agentmesh` `v0.4.0` Compatibility:**
+  - Always-On Delivery Anchor co-located with `agentmesh-one` persists authoritative Goal/Run/Task/Attempt state, monotonic fencing epochs, and heartbeat leases across worker/app restarts.
+  - Stock `v0.4.0` compatibility mode (`X-Peer-Id` + Anchor-signed lease/epoch tokens + durable `(sender, requestId)` deduplication) operates without `patches/agentmesh-node-peer-binding.patch`.
+  - Off-device Git milestone refs (`refs/agentmesh/<run>/<task>/<attempt>`) and `<512 KiB` SHA-256 artifact chunks survive worker disconnect below upstream `#1091`'s 1 MiB ceiling.
+- **Phase 2 — Autonomous Failover, Class B Fencing & Verification:**
+  - Class A heartbeat/lease expiry atomically increments the fencing epoch and auto-dispatches a replacement attempt from the latest pushed milestone ref with zero human stop confirmation; returning stale workers have late writes rejected or archived harmlessly.
+  - Class B mutations (PRs, merges, deploys) fail closed without current Anchor epoch, short-lived attenuated Biscuit credentials, and `egress://` policy enforcement.
+  - Non-Paseo `acp://` headless workers and `a2a://` experts join the owner's mesh alongside Paseo app-introduced hosts; autonomous verification runs bounded repair loops against executable criteria and escalates only on exceptions or final Class B review.
 
 ### Persistent teams
 
@@ -122,7 +135,7 @@ CT-01 through CT-10 match redesign AC1 through AC10, not the independently numbe
 
 PRD §5: **resilience** → PL-05, HF-05–HF-07, CT-05, OP-03; **latency** → PL-06; **observability** → PL-10, HF-09, OP-04; **portability** → PL-02, PL-07, PL-08, PL-11, RL-03. PRD §8 risks map to PL-04/05 (stream repair), RL-01/PL-03 (built-in versus plugin endpoint), RL-01/PL-10 (identity versus credential). Open questions are not evidence.
 
-For post-release acceptance retain [#40](mesh-team-redesign.md#continuity-checks) as a live three-host test of CT-01–CT-10 with worker, lead and coordinator loss recorded separately. For #55 require both seams, two real Macs with pinned and automatic members and verified bundle return, plus a separate fresh phone introduction. The proposed hub-free variant additionally requires HF-01–HF-10. No substitution between these gates or automatic publication on success.
+For post-release acceptance retain [#40](mesh-team-redesign.md#continuity-checks) as a live three-host test of CT-01–CT-10 with worker, lead and coordinator loss recorded separately. For #55 require both seams, two real Macs with pinned and automatic members and verified bundle return, plus a separate fresh phone introduction. `HF-01`–`HF-10` are retired/superseded by [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md); upcoming Phase 1–3 Delivery Anchor and autonomous failover gates will be tracked alongside these preserved gates. No substitution between these gates or automatic publication on success.
 
 ## Story traceability
 

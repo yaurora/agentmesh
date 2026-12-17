@@ -1,8 +1,8 @@
 # ADR-0009 — Machines introduced by the Paseo app
 
-**Accepted · 2026-12-16 · Design target, not implemented. Supersedes [ADR-0006](0006-consent-based-machine-connections.md) once delivered.**
+**Accepted · 2026-12-16 · Design target, not implemented. Supersedes [ADR-0006](0006-consent-based-machine-connections.md) once delivered. Scope amended by [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md) (2026-12-17, Phases 1–3 target).**
 
-[ADR-0011](0011-hub-free-paseo-collaboration.md) proposes replacing the mesh challenge and notification dependency for hosts in an open app, retaining the same trust decision. It has not superseded this decision.
+Paseo app introduction is retained as a fast-path onboarding UX for Paseo hosts, not an exclusive discovery wall: under [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md), Plane 2 also admits non-Paseo `acp://` headless workers and `a2a://` experts on the owner's `google/agentmesh`. [ADR-0011](0011-hub-free-paseo-collaboration.md) was rejected and superseded by [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md).
 
 ## Context
 
@@ -14,7 +14,7 @@
 2. **Introduction exchanges identities, never credentials.** Each plugin installation in the app registers itself in a registry on `globalThis`. The installation for one host reads another host's mesh peer ID and Paseo server ID through that host's own plugin RPC, then asks both hosts to record each other. Both hosts confirm the peer IDs with the existing mesh challenge. No daemon password, relay key or pairing link leaves its host.
 3. **Fallback with supported APIs only.** If the registry is unavailable, a host matches app hosts from `useHosts()` against mesh peers that report the same server ID and sends an introduction request. The other host raises a Paseo notification in the same app; opening it calls that host's own RPC to accept. A peer that only claims a server ID cannot produce that notification in the user's app.
 4. **The bridge admits only mesh machines.** Remote inspection, task, recovery, callback and A2A operations require the authenticated caller to be a mesh machine on the receiving host. Anything else fails closed with an actionable error. Local callers are unchanged.
-5. **No discovery beyond the introduced set.** Machines owned by other people and mesh peers not introduced by an app are neither listed nor connectable. AgentMesh discovery results are filtered to mesh machines.
+5. **No discovery beyond the introduced set (Paseo fast path).** Machines owned by other people remain neither listed nor connectable. For Paseo app hosts, AgentMesh discovery surfaces app-introduced mesh machines; under the [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md) amendment (Phases 1–3 target), Plane 2 additionally admits non-Paseo `acp://` headless workers and `a2a://` experts enrolled on the owner's `google/agentmesh`.
 6. **Removal is explicit.** Removing a machine in Machines applies to every reachable mesh machine and is retained so an offline machine learns of it on next contact. Removing a host from one app does not remove it from the mesh, because different apps can list different hosts.
 
 ## Consequences

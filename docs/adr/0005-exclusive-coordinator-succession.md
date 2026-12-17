@@ -3,6 +3,7 @@
 - **Status** — Accepted as the protocol decision for [#29](https://github.com/yaurora/agentmesh/issues/29). Live transfer remains disabled.
 - **Date** — 2026-12-16
 - **Scope** — One protected team run, not general [team-state writes](0007-distributed-team-state.md). The [continuity design](../architecture/design.md#44-continuity-across-machines) treats coordinator loss separately from worker and lead loss.
+- **Realization (2026-12-17)** — [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md) concretely realizes this single independent authority via the Always-On Delivery Anchor co-located with `agentmesh-one` and adds lease-fenced automatic Class A failover (target architecture for Phases 1–3; not yet implemented on `9237b84`).
 
 ## Context
 

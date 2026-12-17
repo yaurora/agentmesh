@@ -1,8 +1,8 @@
 # Agent Mesh Bridge (`agentmesh`)
 
-Zero-trust, multi-machine agent orchestration for **Paseo** (with a reusable mesh core for future **Orca** and CLI adapters), built on [google/agentmesh](https://github.com/google/agentmesh).
+Zero-trust, multi-machine autonomous SDLC delivery network for **Paseo** (with a reusable mesh core for future **Orca** and CLI adapters), built on [google/agentmesh](https://github.com/google/agentmesh) (`v0.4.0+`) across three planes: **Plane 1** (`google/agentmesh` zero-trust multi-device network), **Plane 2** (`@agentmesh/core` delivery kernel + target Always-On Delivery Anchor in [ADR-0012](docs/adr/0012-delivery-anchor-and-autonomous-failover.md)), and **Plane 3** (pluggable autonomous organization strategies such as [Persistent Agent Teams](docs/specs/agent-teams.md) + the Paseo Cockpit UI).
 
-The [product redesign](docs/specs/mesh-team-redesign.md) starts with one goal and keeps a team's work recoverable as machines change. The [local implementation](docs/architecture/design.md#planning-through-verified-results) includes editable proposals, reviewed first dispatch, handoffs and combined evidence. Stock Paseo still requires the original worker host to confirm retirement. Coordinator succession runs in the host harness only.
+The [product redesign](docs/specs/mesh-team-redesign.md) starts with one goal and keeps work recoverable as machines change. The [local implementation](docs/architecture/design.md#planning-through-verified-results) at `9237b84` includes editable proposals, reviewed first dispatch, handoffs and combined evidence, while stock Paseo still requires the original worker host to confirm retirement and coordinator succession runs in the host harness only. [ADR-0012](docs/adr/0012-delivery-anchor-and-autonomous-failover.md) sets the Phases 1–3 target for an always-on Delivery Anchor, lease-fenced automatic Class A failover, and stock `v0.4.0` compatibility (not yet implemented in code).
 
 > **Development status** — The workspace includes discovery, MCP and A2A delegation, task tracking, permission forwarding, native pairing and standalone packaging. Local contract tests use simulated hosts. [Two Macs on one LAN](docs/architecture/design.md#two-mac-relay-validation) passed the #3 transport and Paseo prompt checks via a router relay. [Release checks (#17)](docs/architecture/design.md#two-mac-release-checks-for-17) confirmed live delegation, remote permission denial, wakeups, A2A and native relay pairing. Direct Tailscale pairing, human visual sign-off, separate-NAT validation and live Windows ACL checks remain open.
 >
@@ -95,5 +95,6 @@ To find advertised egress destinations, use `mesh_discover_peers` with `{"type":
   - [ADR-0008 — Persistent agent teams across machines](docs/adr/0008-persistent-agent-teams.md)
   - [ADR-0009 — Machines introduced by the Paseo app](docs/adr/0009-app-introduced-machines.md)
   - [ADR-0010 — Run agents on each machine's own providers](docs/adr/0010-machine-native-providers.md)
-  - [ADR-0011 — Hub-free collaboration through Paseo (proposed)](docs/adr/0011-hub-free-paseo-collaboration.md)
+  - [ADR-0011 — Hub-free collaboration through Paseo (rejected / superseded by ADR-0012)](docs/adr/0011-hub-free-paseo-collaboration.md)
+  - [ADR-0012 — Delivery Anchor and autonomous lease-fenced failover](docs/adr/0012-delivery-anchor-and-autonomous-failover.md)
 - [Agent Context (`AGENTS.md`)](AGENTS.md) — Repo navigation and working rules for coding agents (Antigravity, Codex).
