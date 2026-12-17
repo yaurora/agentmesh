@@ -166,3 +166,21 @@ test("oversized removal replies and persistence overflow cannot publish draft me
     assert.deepEqual(machines.list("alpha"), []);
   }
 });
+
+test("same-millisecond local removal supersedes a cleared tombstone and propagates its new time", async t => {
+  const { a } = await meshPair(t);
+  const peer = { local: "alpha", peerId: "beta" };
+  const times: number[] = [];
+  t.mock.method(Date, "now", () => 100);
+  t.mock.method(a.client, "callMcp", async (_peer: string, _service: string, _name: string, args: { removedAt: number }) => {
+    times.push(args.removedAt);
+  });
+  await a.machines.remove(peer);
+  await a.machines.clearRemoval("alpha", "beta");
+  const latest = await a.machines.remove(peer);
+  assert.deepEqual(times, [100, 101]);
+  assert.equal(latest.removedAt, 101);
+  assert.deepEqual(a.machines.removed("alpha"), [latest]);
+  assert.equal(a.machines.admits("beta"), false);
+  await assert.rejects(a.machines.introduce(peer), { code: "FORBIDDEN" });
+});

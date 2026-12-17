@@ -6,10 +6,13 @@ import { anchorPeerIdSchema, publicKeySchema } from "./envelope.js";
 import { readOwnerFile, writeOwnerFile } from "./storage.js";
 
 const timestamp = z.number().int().nonnegative();
+export const anchorManifestSchema = capabilityManifestSchema.extend({
+  labels: z.array(z.string().min(1).max(128)).max(64).optional(),
+});
 const workerSchema = z.strictObject({
   peerId: anchorPeerIdSchema,
   publicKey: publicKeySchema,
-  manifest: capabilityManifestSchema,
+  manifest: anchorManifestSchema,
   registeredAt: timestamp,
   readmittedAt: timestamp.optional(),
   lastHeartbeatAt: timestamp,
@@ -25,7 +28,7 @@ const registrySchema = z.strictObject({
 });
 export type AnchorWorker = z.infer<typeof workerSchema>;
 export type WorkerRemoval = z.infer<typeof removalSchema>;
-type Manifest = z.input<typeof capabilityManifestSchema>;
+type Manifest = z.input<typeof anchorManifestSchema>;
 type State = z.infer<typeof registrySchema>;
 
 function deny(): never {
@@ -65,6 +68,12 @@ export class AnchorWorkerRegistry {
 
   get(peerId: string) {
     return structuredClone(this.state.workers.find(w => w.peerId === peerId));
+  }
+
+  requireAdmitted(peerId: string) {
+    const worker = this.get(peerId);
+    if (!worker) deny();
+    return worker;
   }
 
   register(peerId: string, publicKey: string, manifest: Manifest, now = Date.now()) {

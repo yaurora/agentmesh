@@ -31,6 +31,23 @@ function sha256Hex(buf: Buffer) {
   return createHash("sha256").update(buf).digest("hex");
 }
 
+export function verifyBundlePack(bundleBytes: Buffer, head: string) {
+  // Verify the Git bundle header + trailing packfile SHA-1/SHA-256 checksum so truncated or bit-flipped
+  // bundles fail even if the receiver already possesses the commit objects from an earlier delivery.
+  const headerEnd = bundleBytes.indexOf(Buffer.from("\n\n"));
+  if (headerEnd === -1) throw new MeshError("INVALID_RESPONSE", "Malformed Git bundle header.");
+  const pack = bundleBytes.subarray(headerEnd + 2);
+  if (pack.length < 32 || pack.subarray(0, 4).toString("ascii") !== "PACK") {
+    throw new MeshError("INVALID_RESPONSE", "Corrupted or truncated Git bundle packfile.");
+  }
+  const trailerLen = head.length === 64 ? 32 : 20;
+  const hashAlg = head.length === 64 ? "sha256" : "sha1";
+  const computedTrailer = createHash(hashAlg).update(pack.subarray(0, -trailerLen)).digest();
+  if (!computedTrailer.equals(pack.subarray(-trailerLen))) {
+    throw new MeshError("INVALID_RESPONSE", "Git bundle packfile checksum verification failed.");
+  }
+}
+
 export interface GitBundlePayload {
   base: string;
   head: string;
@@ -101,20 +118,7 @@ export async function receiveGitBundle(
   }
 
   const targetRef = `refs/agentmesh/${safeRun}/${safeTask}`;
-  // Verify the Git bundle header + trailing packfile SHA-1/SHA-256 checksum so truncated or bit-flipped
-  // bundles fail even if the receiver already possesses the commit objects from an earlier delivery.
-  const headerEnd = bundleBytes.indexOf(Buffer.from("\n\n"));
-  if (headerEnd === -1) throw new MeshError("INVALID_RESPONSE", "Malformed Git bundle header.");
-  const pack = bundleBytes.subarray(headerEnd + 2);
-  if (pack.length < 32 || pack.subarray(0, 4).toString("ascii") !== "PACK") {
-    throw new MeshError("INVALID_RESPONSE", "Corrupted or truncated Git bundle packfile.");
-  }
-  const trailerLen = head.length === 64 ? 32 : 20;
-  const hashAlg = head.length === 64 ? "sha256" : "sha1";
-  const computedTrailer = createHash(hashAlg).update(pack.subarray(0, -trailerLen)).digest();
-  if (!computedTrailer.equals(pack.subarray(-trailerLen))) {
-    throw new MeshError("INVALID_RESPONSE", "Git bundle packfile checksum verification failed.");
-  }
+  verifyBundlePack(bundleBytes, head);
 
   const tmp = join(tmpdir(), `agentmesh-recv-${randomUUID()}.bundle`);
   try {

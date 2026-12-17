@@ -10,8 +10,13 @@ function permissions(): never {
   throw new MeshError("PERMISSIONS", "Check owner-only anchor directory and file permissions.", 403);
 }
 
-async function checkDirectory(file: string) {
-  const dir = dirname(file);
+export async function ensureOwnerDirectory(dir: string) {
+  try {
+    await checkDirectory(dir);
+  } catch { permissions(); }
+}
+
+async function checkDirectory(dir: string) {
   const created = await mkdir(dir, { recursive: true, mode: 0o700 });
   const stat = await lstat(dir);
   if (!stat.isDirectory()) permissions();
@@ -20,9 +25,18 @@ async function checkDirectory(file: string) {
 }
 
 export async function readOwnerFile<T>(file: string, schema: z.ZodType<T>, maxBytes = 8192): Promise<T | undefined> {
-  let contents: string;
+  const contents = await readOwnerBytes(file, maxBytes);
+  if (contents === undefined) return undefined;
   try {
-    await checkDirectory(file);
+    return schema.parse(JSON.parse(contents.toString("utf8")));
+  } catch {
+    throw new MeshError("INVALID_RESPONSE", "Invalid persisted anchor data.", 400);
+  }
+}
+
+export async function readOwnerBytes(file: string, maxBytes: number): Promise<Buffer | undefined> {
+  try {
+    await checkDirectory(dirname(file));
     const pathStat = await lstat(file).catch(error => { if (error.code !== "ENOENT") throw error; });
     if (!pathStat) return undefined;
     if (!pathStat.isFile()) permissions();
@@ -34,30 +48,30 @@ export async function readOwnerFile<T>(file: string, schema: z.ZodType<T>, maxBy
       if (stat.nlink !== 1 && (await fh.stat()).nlink !== 1) permissions();
       if (process.platform === "win32") await checkOwnerOnly([file], "verify");
       else if (stat.uid !== process.geteuid!() || (stat.mode & 0o777) !== 0o600) permissions();
-      contents = await fh.readFile("utf8");
-      if (Buffer.byteLength(contents) > maxBytes) permissions();
+      const contents = await fh.readFile();
+      if (contents.length > maxBytes) permissions();
+      return contents;
     } finally {
       await fh.close();
     }
   } catch { permissions(); }
-  try {
-    return schema.parse(JSON.parse(contents));
-  } catch {
-    throw new MeshError("INVALID_RESPONSE", "Invalid persisted anchor data.", 400);
-  }
 }
 
 /** Exclusive publication returns false if another process created the installation key first. */
 export async function writeOwnerFile(file: string, data: unknown, exclusive = false): Promise<boolean> {
+  return writeOwnerBytes(file, Buffer.from(JSON.stringify(data)), exclusive);
+}
+
+export async function writeOwnerBytes(file: string, data: Buffer, exclusive = false): Promise<boolean> {
   const temp = `${file}.${randomUUID()}`;
   try {
-    await checkDirectory(file);
+    await checkDirectory(dirname(file));
     const fh = await open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     let published = false;
     try {
       try {
         if (process.platform === "win32") await checkOwnerOnly([temp], "initialize");
-        await fh.writeFile(JSON.stringify(data));
+        await fh.writeFile(data);
         await fh.sync();
       } finally {
         await fh.close();
