@@ -2,8 +2,9 @@
 
 - **Status:** Target architecture for M1–M4. The local discovery contract is accepted in [ADR-0004](../adr/0004-cross-platform-discovery.md).
 - **Canonical PRD:** [docs/product/prd.md](../product/prd.md)
+- **Verification:** [Product acceptance and BDD](../specs/acceptance.md) separates harness, live, visual and future transport requirements.
 - **Key Decisions:** [ADR-0001](../adr/0001-reusable-mesh-core-and-adapter-boundary.md), [ADR-0002](../adr/0002-dual-protocol-a2a-and-mcp-over-agentmesh.md), [ADR-0003](../adr/0003-hybrid-paseo-host-pairing-over-tailscale-and-relay.md), [ADR-0004](../adr/0004-cross-platform-discovery.md)
-- **Last Updated:** 2026-12-16
+- **Last Updated:** 2026-12-17
 
 ---
 
@@ -11,7 +12,13 @@
 
 The [product redesign](../specs/mesh-team-redesign.md) introduces a [continuity target](#44-continuity-across-machines) above this transport. A working route between hosts does not establish that a task, its context or its coordinator can move.
 
-Each machine runs its local coding-agent IDE daemon (v1: **Paseo**) alongside a local `agentmesh-node` connected to a `google/agentmesh` control plane and router (`agentmesh-one`, or dedicated `agentmesh-control-plane` + `agentmesh-router`).
+**Hub-free Paseo target.** [ADR-0011](../adr/0011-hub-free-paseo-collaboration.md) proposes forwarding signed operations between two host-bound plugin installations through an open app. A real two-host RPC check is required before adopting it. The Google transport below remains the implemented path; app connectivity alone does not authenticate a Google peer.
+
+**#59 trial, not shipped.** The [HF-01 fixture](../../test/paseo/hf01/) is a separate diagnostic plugin, not a fallback or membership mechanism. Only its screen on A starts a cycle. Both client entries register revocable issue/answer callbacks; each daemon issues a random nonce and answers the other through its own RPC. Check both self IDs against distinct online app entries and recheck borrowed APIs for route replacement. This tests transport only, not signed identity, permissions or execution. The [SDK harness](../../test/paseo/hf01.test.mjs) can disprove a broken implementation but cannot prove shared runtime availability.
+
+For the live trial use two authorized disposable Macs, two clean Paseo homes and a dedicated desktop app with exactly those two hosts online. No node, hub, daemon-to-daemon registration or native pairing. Record both Paseo versions, source revision and the fixture digest (`artifactDigest("test/paseo/hf01")` from the build script). Typecheck and install that same fixture by directory on both. Open **Mesh trial** on A only. Record the first cycle number, elapsed time and 5 s limit. Repeat after B reconnects, its plugin reloads and its route changes. Require a new cycle for each event; an unchanged display is not evidence. Record unavailable, timeout or identity failure without retrying via another route. If the app isolates callbacks or cannot expose the required lifecycle, stop this design. Remove only the trial installations. No live verdict yet.
+
+**Current transport.** Each machine runs its local coding-agent IDE daemon (v1: **Paseo**) alongside a local `agentmesh-node` connected to a `google/agentmesh` control plane and router (`agentmesh-one`, or dedicated `agentmesh-control-plane` + `agentmesh-router`).
 
 ```mermaid
 flowchart LR
@@ -94,10 +101,14 @@ agentmesh/
 │   └── orca-plugin/               # @agentmesh/orca (M4 / v2+ trusted-worker adapter)
 ```
 
+### Standalone packaging
+
 **Strict dependency & Paseo packaging rules:**
 - `packages/mesh-core` MUST NEVER import `@getpaseo/plugin`, React Native, or Orca APIs. Adapters depend inward on `packages/mesh-core`.
 - Inside `packages/paseo-plugin/`, Paseo enforces hard runtime bundle isolation: `client/` compiles only into the app bundle (importing strictly host-provided modules: `@getpaseo/plugin`, `/client`, `/client/ui`, `@tanstack/react-query`, `react`, `react/jsx-runtime`, `react-native`, `zod`; no `node:*` or DOM lib outside `client/web.ts`), `server/` compiles only into the daemon bundle, `shared/` contains only Zod contracts and plain values, and **no code modules may live at the plugin root** outside `index.client.tsx` and `index.server.ts`.
 - `npm run package:paseo` stages `dist/paseo/` with a server entry re-exporting `server/agentmesh.js`, a bundled core and runtime dependencies, host-provided SDK modules, client/shared sources and `npm-shrinkwrap.json`. Install the staged package independently with `npm ci --omit=dev --ignore-scripts`.
+- For #56, use an empty candidate directory **outside** the checkout if the default output is installed. After typecheck, run `node scripts/package-paseo.mjs CANDIDATE`. Keep that directory unchanged. Record a UTC ISO timestamp immediately before the authorized install or reload in an isolated home. Run `node scripts/verify-paseo.mjs CANDIDATE PASEO_HOME TIMESTAMP`. This read-only check uses the selected daemon version, running plugin path and latest build marker since that timestamp. A missing or malformed record is unknown; unknown and mismatch both exit nonzero. Do not reuse an earlier startup window.
+- The generated server entry logs the source HEAD (with `-dirty` when applicable), package version and SHA-256 of the sorted relative-path/file-digest inventory. Verification recomputes the candidate and installed inventories, excluding the generated entry (checked separately byte for byte) and npm's local `node_modules`. This identifies a trusted standalone package, not a signature, a clean release claim or proof of functional readiness.
 - The public `paseo-plugin` branch carries the staged distribution at its root with a history independent of the source checkout. On 2026-12-16, a fresh Paseo daemon installed `https://github.com/yaurora/agentmesh.git` from the default branch and reported Git revision `7b7fe05` (source `c08e0a6`) running with a loopback listener. This verifies package acquisition and startup. Remote service publication follows the deployment gate for issue #3 below.
 - Because Paseo ignores monorepo workspace aliases outside the plugin folder on standalone Git (`git:owner/repo:packages/paseo-plugin`) or npm installs, release distributions MUST ship `@agentmesh/core` either as a locked production dependency (`npm-shrinkwrap.json` for npm; committed `package-lock.json` + manifest `"build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]]` for Git) or bundled into `packages/paseo-plugin/server/`.
 
@@ -566,7 +577,7 @@ On a connection at the **Run tasks without asking** level, inbound tasks in proj
 
 ### 4.5 Persistent agent teams (target)
 
-**Target only.** The [agent teams specification](../specs/agent-teams.md) applies [ADR-0008](../adr/0008-persistent-agent-teams.md), [ADR-0009](../adr/0009-app-introduced-machines.md) and [ADR-0010](../adr/0010-machine-native-providers.md). None of it is implemented. Sections 3.2, 4.4 and 7.1 describe current behavior, including the gateway wrap and the consent flow.
+**Target only.** The [agent teams specification](../specs/agent-teams.md) applies [ADR-0008](../adr/0008-persistent-agent-teams.md), [ADR-0009](../adr/0009-app-introduced-machines.md) and [ADR-0010](../adr/0010-machine-native-providers.md). Local harnesses cover parts of this target. The introduction below still requires Google discovery; it does not demonstrate hub-free collaboration.
 
 ```mermaid
 flowchart LR

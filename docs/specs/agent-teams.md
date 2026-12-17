@@ -37,6 +37,8 @@ Machines in one Paseo app connect automatically; adding a host to the app is the
 
 ### Machines and capabilities
 
+**Hub-free target.** Two compatible hosts connected to one Paseo app must be able to collaborate without operating a Google AgentMesh hub. [ADR-0011](../adr/0011-hub-free-paseo-collaboration.md) proposes the app path and its two-Mac acceptance checks. The existing registry and notification flow below still depends on node discovery.
+
 - Follow [ADR-0009](../adr/0009-app-introduced-machines.md). Plugin installations in one app introduce their hosts to each other through the shared app registry and record mesh machines on each host. Fall back to the introduction notification when the registry is unavailable. Never copy daemon passwords, relay keys or pairing links.
 - The bridge admits only mesh machines. Mesh discovery and the Machines view list only mesh machines and the local host.
 - Each machine publishes a capability manifest to other mesh machines over the authenticated mesh. It contains OS, architecture, hardware labels, providers with readiness, models and modes, named tools and skills, repository IDs it has bound, and current session load. It never contains local paths, credentials or project names that are not bound to a team assignment. Refresh it on change and on reconnect; show its age when stale.
@@ -91,6 +93,8 @@ Machines in one Paseo app connect automatically; adding a host to the app is the
 - `paseo-agent-team` files under `.agents/teams/` can be imported once: roles become members with their provider, model, effort and instructions, the orchestrator becomes the lead, and folders become project instructions. Imported teams are not kept in sync with those files.
 
 ## Testing Decisions
+
+See [TM-01–TM-07](acceptance.md#persistent-teams) for the team acceptance criteria and [team scenarios](bdd/teams.feature). The [hub-free scenarios](bdd/hub-free.feature) are a separate proposed path, not a replacement for node-backed evidence.
 
 Use both existing seams and test through public team, placement, dispatch and transfer interfaces, not storage layouts.
 
