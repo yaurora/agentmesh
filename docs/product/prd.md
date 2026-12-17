@@ -1,6 +1,6 @@
 # Product Requirements Document — Agent Mesh Bridge (`agentmesh`)
 
-- **Status:** M1–M3 features under local verification. Live acceptance pending. Cross-platform discovery is governed by [ADR-0004](../adr/0004-cross-platform-discovery.md). Target v2 delivery architecture (Phases 1–3, not yet implemented on `9237b84`) is governed by [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md).
+- **Status:** M1–M3 features under local verification; Phase 1 Always-On Delivery Anchor (`#77`–`#79`, `#3` Anchor/Cloudflare separate-NAT, `#56` isolated package check) implemented and live two-Mac Step 1D verified at `44a2300` ([evidence](../architecture/design.md#step-1d-live-two-mac-chaos-evidence-2026-12-17)). Cross-platform discovery is governed by [ADR-0004](../adr/0004-cross-platform-discovery.md); Phases 2–3 target delivery architecture is governed by [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md).
 - **Target v1 Platform:** Paseo (`>=0.21.3`, desktop/standalone/Docker daemon + Desktop/Web/Mobile clients)
 - **Underlying Mesh Transport:** [google/agentmesh](https://github.com/google/agentmesh) (`v0.4.0+`, pinned at `2cd63a2` — `agentmesh-node`, `agentmesh-one` / control plane + router)
 - **Future Platforms (v2+):** Orca (`trusted-worker` plugin), standalone headless CLI adapter
@@ -34,7 +34,7 @@ The [Agent Mesh redesign](../specs/mesh-team-redesign.md) makes the run the unit
 | Area | Current Status | Target Milestone |
 | :--- | :--- | :--- |
 | PRD, Architecture Design, ADRs | Authored (`docs/`) | Complete (current) |
-| Two-machine spike (#3) | [Two-Mac relay checks](../architecture/design.md#two-mac-relay-validation) passed for bearer injection, authenticated peer ID, card rewriting and a live Paseo prompt. [Separate-NAT validation](../runbooks/m0.md) remains open. | M0 |
+| Two-machine spike (#3) | [Two-Mac relay checks](../architecture/design.md#two-mac-relay-validation) passed for bearer injection, authenticated peer ID, card rewriting and a live Paseo prompt; [Step 1D live two-Mac chaos](../architecture/design.md#step-1d-live-two-mac-chaos-evidence-2026-12-17) passed Anchor/Cloudflare Tunnel separate-NAT (`44a2300`). Legacy [M0 separate-NAT Paseo/A2A run](../runbooks/m0.md) remains open. | M0 / Phase 1 |
 | `@agentmesh/core` discovery (#2) | Unix socket and loopback mTLS implemented and tested with Seam 1 on macOS. Live Windows node and ACL checks pending. | M1 |
 | Authenticated MCP inspection (#5) | Read-only node, project and workspace tools, live host settings, and lazy local Paseo access covered by both seams. Caller forwarding confirmed on two Macs via relay. | M1 |
 | Paseo discovery and setup (#4, #6) | Discovery hook, tool, screen, host settings, Doctor and static service generator. Defaults are `mcp://paseo` and `a2a://paseo-a2a`. | M1 |
@@ -43,7 +43,7 @@ The [Agent Mesh redesign](../specs/mesh-team-redesign.md) makes the run the unit
 | Streaming, artifacts and security (#14–#15) | SSE and polling, bounded tracked-file patches, per-operation task credentials and structured audit events. Credential expiry limits access. Credential expiry does not stop an already running agent. | M3 |
 | Distribution (#16) and acceptance (#17) | Standalone npm packaging, live delegation, permission denial, queued wakeups and external A2A passed. [Release checks](../architecture/design.md#two-mac-release-checks-for-17) remain incomplete. | Release |
 | `@agentmesh/orca` (`trusted-worker` adapter) | Deferred to v2 | M4 |
-| Delivery Anchor & autonomous failover ([ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md)) | Architecture accepted in `docs/adr/0012`; not yet implemented on `9237b84`. | Phases 1–3 |
+| Delivery Anchor & autonomous failover ([ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md)) | Phase 1 Delivery Anchor (`16` MCP tools), stock `v0.4.0` compat, Class A failover, and Class B guardrails live two-Mac verified across S1–S7 at `44a2300` ([evidence](../architecture/design.md#step-1d-live-two-mac-chaos-evidence-2026-12-17)); Phases 2–3 and live Cockpit visual sign-off open. | Phases 1–3 |
 
 ### Post-release priorities
 
@@ -235,7 +235,7 @@ The [redesign delivery order](../specs/mesh-team-redesign.md#delivery-order-and-
 
 ### Target Delivery Phases (Phase 0–3 under [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md))
 
-*Not yet implemented on `9237b84`. Historical `M0`–`M4` and `#17` release criteria remain intact above.*
+*Phase 1 implemented and live two-Mac Step 1D verified across S1–S7 at `44a2300` ([evidence](../architecture/design.md#step-1d-live-two-mac-chaos-evidence-2026-12-17)); Phases 2–3 remain target scope. Historical `M0`–`M4` and `#17` release criteria remain intact above.*
 
 | Phase | Scope | Target Exit Criteria |
 | :--- | :--- | :--- |

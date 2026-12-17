@@ -63,7 +63,7 @@ See the [implementation gap analysis at 0d319bc](../architecture/implementation-
 
 ### Delivery Anchor and autonomous failover (ADR-0012 — Phase 1–2 upcoming)
 
-*Upcoming target gates under [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md); not yet implemented on `9237b84` and not yet bound into `docs/specs/bdd/*.feature` so the current 56-criterion BDD inventory stays unchanged.*
+*Target gates under [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md); Phase 1 live two-Mac S1–S7 verified at `44a2300` ([Step 1D evidence](../architecture/design.md#step-1d-live-two-mac-chaos-evidence-2026-12-17)), while Phase 2–3 gates and live Paseo Cockpit visual sign-off remain open. Not yet bound into `docs/specs/bdd/*.feature` so the current 56-criterion BDD inventory stays unchanged.*
 
 - **Phase 1 — Delivery Anchor & Stock `google/agentmesh` `v0.4.0` Compatibility:**
   - Always-On Delivery Anchor co-located with `agentmesh-one` persists authoritative Goal/Run/Task/Attempt state, monotonic fencing epochs, and heartbeat leases across worker/app restarts.
