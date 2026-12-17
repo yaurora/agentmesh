@@ -8,15 +8,17 @@ import {
 import { AnchorGitMirror, getChunkSchema, putChunkSchema } from "./git-mirror.js";
 import {
   active, cancelGoal, checkToken, claim, completion, conflict, deny, fence, goalKey, goalOf, heartbeat, planTasks,
-  push, requireApproval, resolveEscalation, submitGoal, verifyEpoch,
+  claimVerification, completeGoalIfReady, push, recordVerdict, requestResultReview, requireApproval,
+  resolveEscalation, submitGoal, verdictInput, verifyEpoch,
 } from "./kernel.js";
 import { FileAnchorStorage, type AnchorStorage, type AttemptRecord, type LedgerState, type TaskRecord } from "./ledger.js";
 import { anchorManifestSchema, AnchorWorkerRegistry } from "./workers.js";
 
 const operatorOps = ["anchor_register_worker", "anchor_readmit_worker", "anchor_remove_worker",
   "anchor_submit_goal", "anchor_plan_tasks", "anchor_resolve_escalation", "anchor_cancel_goal"];
-const workerOps = ["anchor_worker_heartbeat", "anchor_claim_work", "anchor_push_milestone", "anchor_complete_attempt"];
-const reads = ["anchor_list_goals", "anchor_get_goal_state", "anchor_get_artifact_chunk", "anchor_verify_epoch"];
+const workerOps = ["anchor_worker_heartbeat", "anchor_claim_work", "anchor_push_milestone", "anchor_complete_attempt",
+  "anchor_claim_verification", "anchor_submit_verdict"];
+const reads = ["anchor_list_goals", "anchor_list_workers", "anchor_get_goal_state", "anchor_get_artifact_chunk", "anchor_verify_epoch"];
 export const anchorTools = Object.freeze([...operatorOps, ...workerOps, ...reads, "anchor_put_artifact_chunk"]);
 export const register = z.strictObject({ peerId: anchorPeerIdSchema, publicKey: publicKeySchema, manifest: anchorManifestSchema });
 export const remove = z.strictObject({ peerId: anchorPeerIdSchema });
@@ -186,11 +188,12 @@ export class DeliveryAnchor {
     const tasks = state.tasks.filter(t => t.goalId === goalId && (!taskId || taskId === t.taskId));
     if (this.operators.has(peer)) return !taskId || tasks.length > 0;
     if (goalOf(state, goalId).status !== "active") return false;
-    const leased = new Map(tasks.filter(t => t.state === "leased").map(t => [t.taskId, t]));
+    const leased = new Map(tasks.map(t => [t.taskId, t]));
     return state.attempts.some(a => {
       const task = leased.get(a.taskId);
       return a.goalId === goalId && a.workerPeerId === peer && a.status === "running" && now < a.leaseExpiresAt &&
-        task?.activeAttemptId === a.attemptId && task.currentEpoch === a.epoch;
+        task?.activeAttemptId === a.attemptId && task.currentEpoch === a.epoch &&
+        task.state === (a.role === "verification" ? "verifying" : "leased");
     });
   }
 
@@ -200,6 +203,12 @@ export class DeliveryAnchor {
   }
 
   private async read({ operation, senderPeerId: peer, payload }: AnchorEnvelope, now: number) {
+    if (operation === "anchor_list_workers") {
+      if (!this.operators.has(peer)) deny();
+      empty.parse(payload);
+      const workers = this.workers.list().map(w => ({ ...w, fresh: this.workers.isFresh(w.peerId, 120_000, now) }));
+      return { workers, removals: this.workers.listRemovals() };
+    }
     const state = await this.storage.load();
     if (operation === "anchor_list_goals") {
       if (!this.operators.has(peer)) deny();
@@ -215,7 +224,7 @@ export class DeliveryAnchor {
     if (operation === "anchor_verify_epoch") {
       const input = verifyEpoch.parse(payload);
       const lease = verifyLeaseToken(input.leaseToken, {
-        expectedAnchorPublicKey: this.publicKey, expectedAnchorPeerId: this.anchorPeerId,
+        expectedAnchorPublicKey: this.publicKey, expectedAnchorPeerId: this.anchorPeerId, expectedRole: "execution",
         ...(!this.operators.has(peer) ? { expectedWorkerPeerId: peer } : {}), now,
       });
       this.workers.requireAdmitted(lease.workerPeerId);
@@ -226,14 +235,15 @@ export class DeliveryAnchor {
     const { goalId } = goalKey.parse(payload);
     const goal = this.participate(state, peer, goalId, now);
     return { goal, tasks: state.tasks.filter(t => t.goalId === goalId), attempts: state.attempts.filter(a => a.goalId === goalId),
-      escalations: state.escalations.filter(e => e.goalId === goalId) };
+      escalations: state.escalations.filter(e => e.goalId === goalId), verdicts: state.verdicts.filter(v => v.goalId === goalId) };
   }
 
   private token(task: TaskRecord, attempt: AttemptRecord, now: number) {
     return signLeaseToken(this.identity, {
       goalId: task.goalId, taskId: task.taskId, attemptId: attempt.attemptId, epoch: attempt.epoch,
       leaseId: attempt.leaseId, anchorPeerId: this.anchorPeerId, workerPeerId: attempt.workerPeerId,
-      effectClass: task.effectClass, repoId: task.repoId, writeScope: task.writeScope, now, ttlMs: attempt.leaseExpiresAt - now,
+      role: attempt.role ?? "execution", effectClass: task.effectClass, repoId: task.repoId,
+      writeScope: task.writeScope, now, ttlMs: attempt.leaseExpiresAt - now,
     });
   }
 
@@ -272,17 +282,32 @@ export class DeliveryAnchor {
     });
   }
 
+  private async promote(task: TaskRecord, attemptId: string, expectedHeadSha: string) {
+    task.acceptedRef = await this.mirror.promoteAcceptedRef({
+      repoId: task.repoId, goalId: task.goalId, taskId: task.taskId, attemptId, expectedHeadSha,
+    });
+    task.acceptedHeadSha = expectedHeadSha;
+  }
+
   private async transition(state: LedgerState, request: AnchorEnvelope, now: number): Promise<unknown> {
     const { operation, senderPeerId: peer, payload } = request;
-    const check = (key: { epoch: number; leaseId: string; attemptId: string }) => {
+    const check = (key: { epoch: number; leaseId: string; attemptId: string }, role: "execution" | "verification" = "execution") => {
       if ((request.epoch !== undefined && request.epoch !== key.epoch) ||
           (request.leaseId !== undefined && request.leaseId !== key.leaseId)) deny();
-      return active(state, peer, key, now);
+      return active(state, peer, key, now, role);
     };
     switch (operation) {
       case "anchor_submit_goal": return submitGoal(state, payload, now);
       case "anchor_plan_tasks": return planTasks(state, payload, now);
-      case "anchor_resolve_escalation": return resolveEscalation(state, peer, payload, now);
+      case "anchor_resolve_escalation": {
+        const record = resolveEscalation(state, peer, payload, now);
+        if (record.kind === "result_review" && record.resolution?.decision === "accept") {
+          const task = state.tasks.find(t => t.goalId === record.goalId && t.taskId === record.taskId);
+          if (!task?.candidateAttemptId || !task.candidateHeadSha) conflict();
+          await this.promote(task, task.candidateAttemptId, task.candidateHeadSha);
+        }
+        return record;
+      }
       case "anchor_cancel_goal": return cancelGoal(state, payload, now);
       case "anchor_claim_work": {
         empty.parse(payload);
@@ -292,10 +317,33 @@ export class DeliveryAnchor {
         return { task, attempt, leaseToken: this.token(task, attempt, now), latestMilestone: task.latestMilestone ?? null,
           anchorHasBaseCommit: await this.mirror.hasCommit(task.repoId, task.baseCommit) };
       }
+      case "anchor_claim_verification": {
+        empty.parse(payload);
+        const assignment = claimVerification(state, this.workers.requireAdmitted(peer).manifest, this.workers.list(), now);
+        if (!assignment) return { task: null };
+        const { task, attempt } = assignment;
+        return { task, attempt, leaseToken: this.token(task, attempt, now) };
+      }
+      case "anchor_submit_verdict": {
+        const input = verdictInput.parse(payload);
+        const assignment = check(input, "verification");
+        const { task, goal } = assignment;
+        const refs = new Set(input.evidenceRefs);
+        for (const result of input.checks) if (result.evidenceRef) refs.add(result.evidenceRef);
+        for (const digest of refs) {
+          if (!this.mirror.getScopes(digest).some(s => s.goalId === goal.goalId && (!s.taskId || s.taskId === task.taskId))) deny();
+        }
+        const verdict = recordVerdict(state, assignment, input, now);
+        if (verdict.passed && !goal.verification?.requireHumanResultReview) {
+          await this.promote(task, verdict.candidateAttemptId, verdict.candidateHeadSha);
+        }
+        return { verdictId: verdict.verdictId, task, goalStatus: goal.status };
+      }
       case "anchor_worker_heartbeat": {
         const { attempts } = heartbeat.parse(payload);
         const leaseTokens = attempts.map(key => {
-          const { task, attempt, goal } = check(key);
+          const role = state.attempts.find(a => a.attemptId === key.attemptId)?.role;
+          const { task, attempt, goal } = check(key, role);
           attempt.lastHeartbeatAt = now;
           attempt.leaseExpiresAt = now + goal.guardrails.leaseTtlMs;
           return this.token(task, attempt, now);
@@ -328,21 +376,32 @@ export class DeliveryAnchor {
         } else if (task.effectClass === "B") {
           requireApproval(state, task, input);
           task.state = "completed";
-        } else if (input.verified === false || input.checksPassed === false || !(input.verified || input.checksPassed)) {
-          task.state = "verifying";
         } else {
-          if (!attempt.latestHeadSha || task.latestMilestone?.attemptId !== attempt.attemptId) conflict();
-          task.acceptedRef = await this.mirror.promoteAcceptedRef({ repoId: task.repoId, goalId: goal.goalId,
-            taskId: task.taskId, attemptId: attempt.attemptId, expectedHeadSha: attempt.latestHeadSha });
-          task.acceptedHeadSha = attempt.latestHeadSha;
-          task.state = "completed";
+          const milestone = task.latestMilestone;
+          if (!attempt.latestHeadSha || milestone?.attemptId !== attempt.attemptId) conflict();
+          const needsVerifying = goal.verification?.mode === "independent_required" ||
+            input.verified === false || input.checksPassed === false || !(input.verified || input.checksPassed);
+          if (needsVerifying || goal.verification?.requireHumanResultReview) {
+            task.candidateAttemptId = attempt.attemptId;
+            task.candidateHeadSha = attempt.latestHeadSha;
+            task.candidateBundleDigest = milestone.bundleDigest;
+            task.candidateRef = milestone.ref;
+            task.candidateWorkerPeerId = attempt.workerPeerId;
+            task.verificationAttemptCount = 0;
+            task.currentEpoch++;
+            if (needsVerifying) task.state = "verifying";
+            else requestResultReview(state, task, now, input.evidenceRefs);
+          } else {
+            await this.promote(task, attempt.attemptId, attempt.latestHeadSha);
+            task.state = "completed";
+          }
         }
         attempt.status = input.outcome;
         if (input.usage) attempt.usage = input.usage;
         if (input.evidenceRefs) attempt.evidenceRefs = input.evidenceRefs;
         delete task.activeAttemptId;
         task.updatedAt = goal.updatedAt = now;
-        if (state.tasks.every(t => t.goalId !== goal.goalId || t.state === "completed")) goal.status = "completed";
+        completeGoalIfReady(state, goal);
         return { task, goalStatus: goal.status };
       }
       default: deny();

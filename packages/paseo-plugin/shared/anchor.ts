@@ -23,6 +23,7 @@ export const anchorStatusSchema = z.enum(["disabled", "unconfigured", "ready", "
 
 export const anchorGuardrailsSchema = z.strictObject({
   maxAttempts: z.int().min(1).max(20).default(3),
+  maxRepairRounds: z.int().min(0).max(10).default(2),
   maxWallClockMs: z.int().min(60_000).max(86_400_000).default(3_600_000),
   leaseTtlMs: z.int().min(30_000).max(300_000).default(120_000),
   leaseGraceMs: z.int().min(1_000).max(60_000).default(15_000),
@@ -30,6 +31,76 @@ export const anchorGuardrailsSchema = z.strictObject({
     .refine(items => new Set(items).size === items.length)
     .default(["A"]),
   allowedEgress: z.array(text(256)).max(64).default([]),
+});
+
+const checkId = z.string().regex(/^[\w-]{1,64}$/);
+const checkFields = { id: checkId, label: text(160), kind: z.enum(["command", "agent_review"]) };
+const independence = z.enum(["different_peer", "same_peer_fresh_worktree"]);
+const verificationEvidenceRefs = z.array(sha256).max(64);
+
+export const verificationCheckSchema = z.strictObject({
+  ...checkFields,
+  argv: z.array(text(256).regex(/^[^\x00-\x1f\x7f]+$/)).min(1).max(32).optional(),
+  criterion: text(1024).optional(),
+  required: z.boolean().default(true),
+  timeoutMs: z.int().min(5_000).max(600_000).default(120_000),
+}).refine(check => check.kind === "command"
+  ? !!check.argv && check.criterion === undefined
+  : !!check.criterion && check.argv === undefined);
+
+export const verificationPolicySchema = z.strictObject({
+  mode: z.enum(["self_check_allowed", "independent_required"]).default("independent_required"),
+  independence: z.enum(["prefer_different_peer", "strict_different_peer"]).default("prefer_different_peer"),
+  executor: z.enum(["hybrid", "command_only", "agent_only"]).default("hybrid"),
+  requireHumanResultReview: z.boolean().default(false),
+  checks: z.array(verificationCheckSchema).max(32).default([]),
+}).superRefine(({ checks, executor }, ctx) => {
+  const ids = new Set<string>();
+  checks.forEach(({ id, kind }, i) => {
+    if (ids.has(id)) ctx.addIssue({ code: "custom", path: ["checks", i, "id"], message: "Duplicate check ID." });
+    ids.add(id);
+    if ((executor === "command_only" && kind !== "command") || (executor === "agent_only" && kind !== "agent_review")) {
+      ctx.addIssue({ code: "custom", path: ["checks", i, "kind"], message: "Check incompatible with executor." });
+    }
+  });
+});
+
+export const verificationCheckResultSchema = z.strictObject({
+  ...checkFields,
+  status: z.enum(["passed", "failed", "error"]),
+  exitCode: z.int().min(-1).max(255).optional(),
+  summary: text(2048),
+  evidenceRef: sha256.optional(),
+});
+
+export const verificationVerdictSchema = z.strictObject({
+  verdictId: uuid,
+  goalId: uuid,
+  taskId: uuid,
+  verificationAttemptId: uuid,
+  candidateAttemptId: uuid,
+  candidateHeadSha: commit,
+  verifierPeerId: anchorPeerId,
+  independence,
+  epoch: z.int().positive(),
+  repairRound: z.int().nonnegative(),
+  passed: z.boolean(),
+  checks: z.array(verificationCheckResultSchema).max(32),
+  summary: text(2048),
+  repairHint: text(2048).optional(),
+  evidenceRefs: verificationEvidenceRefs,
+  submittedAt: timestamp,
+});
+
+export const verificationFailureSchema = z.strictObject({
+  verdictId: uuid,
+  failedHeadSha: commit,
+  repairRound: z.int().nonnegative(),
+  summary: text(2048),
+  failedCheckIds: z.array(checkId).max(32),
+  repairHint: text(2048).optional(),
+  evidenceRefs: verificationEvidenceRefs,
+  recordedAt: timestamp,
 });
 
 export const anchorGoalRecordSchema = z.strictObject({
@@ -42,6 +113,8 @@ export const anchorGoalRecordSchema = z.strictObject({
   acceptanceCriteria: z.array(text(1024)).max(64),
   guardrails: anchorGuardrailsSchema,
   status: z.enum(["active", "completed", "escalated", "failed", "canceled"]),
+  verification: verificationPolicySchema.optional(),
+  operatorGuidance: text(2048).optional(),
   strategyRef: z.unknown().optional(),
 });
 
@@ -83,6 +156,17 @@ export const anchorTaskRecordSchema = z.strictObject({
   currentEpoch: z.int().positive(),
   activeAttemptId: uuid.optional(),
   latestMilestone: anchorMilestoneSchema.optional(),
+  candidateAttemptId: uuid.optional(),
+  candidateHeadSha: commit.optional(),
+  candidateBundleDigest: sha256.optional(),
+  candidateRef: text(512).regex(/^refs\/agentmesh\/attempts\/[\w-]+\/[\w-]+\/[\w-]+$/).optional(),
+  candidateWorkerPeerId: anchorPeerId.optional(),
+  repairRound: z.int().nonnegative().optional(),
+  roundAttemptCount: z.int().nonnegative().optional(),
+  verificationAttemptCount: z.int().nonnegative().optional(),
+  latestVerdictId: uuid.optional(),
+  lastVerificationFailure: verificationFailureSchema.optional(),
+  operatorGuidance: text(2048).optional(),
   acceptedRef: text(512).regex(/^refs\/agentmesh\/accepted\/[\w-]+\/[\w-]+$/).optional(),
   acceptedHeadSha: commit.optional(),
   attemptCount: z.int().nonnegative(),
@@ -101,6 +185,8 @@ export const anchorAttemptRecordSchema = z.strictObject({
   milestoneSeq: z.int().nonnegative(),
   latestHeadSha: commit.optional(),
   latestBundleDigest: sha256.optional(),
+  role: z.enum(["execution", "verification"]).optional(),
+  independence: independence.optional(),
   status: z.enum(["running", "completed", "failed", "lease_expired", "fenced", "canceled"]),
   evidenceRefs: evidence.optional(),
   usage: z.record(text(64), z.number().nonnegative()).optional(),
@@ -242,6 +328,7 @@ export const anchorSubmitGoalRpc = defineRpc({
     objective: text(4096),
     acceptanceCriteria: z.array(text(1024)).max(64),
     guardrails: anchorGuardrailsSchema.optional(),
+    verification: verificationPolicySchema.optional(),
     tasks: z.array(plannedTaskInputSchema).max(1024).optional(),
   }),
   output: z.strictObject({
@@ -259,6 +346,7 @@ export const anchorGoalStateRpc = defineRpc({
     tasks: z.array(anchorTaskRecordSchema).max(1024),
     attempts: z.array(anchorAttemptRecordSchema).max(4096),
     escalations: z.array(anchorEscalationRecordSchema).max(1024),
+    verdicts: z.array(verificationVerdictSchema).max(4096),
   }),
 });
 
@@ -268,6 +356,7 @@ export const anchorResolveEscalationRpc = defineRpc({
     escalationId: uuid,
     resolution: anchorResolutionSchema.omit({ epoch: true }),
     maxAttempts: z.int().min(1).max(20).optional(),
+    maxRepairRounds: z.int().min(0).max(10).optional(),
   }),
   output: anchorEscalationRecordSchema,
 });
@@ -310,6 +399,11 @@ export const anchorEvents = defineSubscription({
   event: anchorEventSchema,
 });
 
+export type VerificationCheck = z.output<typeof verificationCheckSchema>;
+export type VerificationPolicy = z.output<typeof verificationPolicySchema>;
+export type VerificationCheckResult = z.output<typeof verificationCheckResultSchema>;
+export type VerificationVerdict = z.output<typeof verificationVerdictSchema>;
+export type VerificationFailure = z.output<typeof verificationFailureSchema>;
 export type AnchorRole = z.output<typeof anchorRoleSchema>;
 export type AnchorStatus = z.output<typeof anchorStatusSchema>;
 export type AnchorGoalRecord = z.output<typeof anchorGoalRecordSchema>;

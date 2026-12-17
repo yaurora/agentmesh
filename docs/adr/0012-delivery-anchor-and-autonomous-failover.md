@@ -1,6 +1,6 @@
 # ADR-0012 — Delivery Anchor and autonomous lease-fenced failover
 
-**Accepted · 2026-12-17 · Architecture decision accepted for Phases 1–3; not yet implemented in code on `9237b84`.**
+**Accepted · 2026-12-17 · Phase 1 (`44a2300`, `16` Anchor tools) live two-Mac Step 1D verified; Phase 2 (`#82`–`#84`, D1–D4) confirmed design target with Step 2A (`#82`) in progress (not yet implemented or live-verified); Phase 3 remains target architecture.**
 
 Supersedes [ADR-0011](0011-hub-free-paseo-collaboration.md); concretely realizes [ADR-0005](0005-exclusive-coordinator-succession.md); refines boundaries for [ADR-0007](0007-distributed-team-state.md), [ADR-0008](0008-persistent-agent-teams.md), and [ADR-0009](0009-app-introduced-machines.md).
 
@@ -43,6 +43,14 @@ Partition all task work into two explicit effect classes:
 
 Workers execute autonomously inside sandboxed guardrails without per-tool permission popups. Completed Class A execution feeds an independent verifier evaluated against the human's executable acceptance criteria with bounded automated repair loops. Delivery escalates to the human **only** on business ambiguity, retry or budget exhaustion, policy conflict, or final Class B approval and result review.
 
+**Phase 2 confirmed design decisions (`#82`–`#84`; Step 2A in progress — not yet implemented or live-verified):**
+
+- **D1 — Independent verifier execution mode (`#83`):** Defaults to `hybrid` (structured `argv` acceptance commands executed in a clean isolated worktree with `shell: false` and Git hooks disabled, plus optional independent agent review); schema also supports `command_only` and `agent_only`.
+- **D2 — Verifier node isolation policy (`#82`, `#83`):** Defaults to `prefer_different_peer`, enforcing `verifierPeerId !== producerPeerId` whenever another fresh online capability-matching worker exists. Only when a single online eligible worker exists may verification fall back to a fresh isolated worktree session on the same machine, explicitly marked `same_peer_fresh_worktree` in the verdict record, audit trail, and UI; optional `strict_different_peer` forbids same-peer fallback.
+- **D3 — Bounded automated repair ceiling (`#82`):** Defaults to `maxRepairRounds = 2`, counted independently from the single-round crash/lease retry limit (`maxAttempts = 3`). Total attempts are capped at `(maxRepairRounds + 1) * maxAttempts` and constrained by `maxWallClockMs`.
+- **D4 — Paseo Cockpit entry layout (`#84`):** Adopts `cockpit_tab`, adding `Cockpit` as the default primary tab in `MeshScreen` (`Cockpit | Overview | Teams | Machines | Settings`) with `{ goalId, escalationId }` notification deep links and Anchor configuration / local identity inspection in `settings.tsx`.
+- **Step 2A Anchor contract delta (`#82`):** Expands Anchor MCP tools from Phase 1's `16` to a target of `19` by adding `anchor_claim_verification`, `anchor_submit_verdict`, and `anchor_list_workers`; adds `role: "execution" | "verification"` to `LeaseToken`; extends Watchdog monitoring to expire `verifying` leases; and completes `anchor_resolve_escalation` transitions for all 5 escalation kinds (`budget_exhausted`, `business_ambiguity`, `policy_conflict`, `class_b_approval`, `result_review`).
+
 ### 5. Stock `google/agentmesh` `v0.4.0` Compatibility
 
 Remove the mandatory custom-Go-binary barrier (`patches/agentmesh-node-peer-binding.patch`) through two complementary tracks:
@@ -54,10 +62,11 @@ This compatibility mode selectively reuses the Ed25519 signed envelope (`package
 
 ## Consequences & Implementation Boundary
 
-### Current Code (`9237b84`) vs. Target Architecture (Phases 1–3)
+### Current Status (`44a2300` / Step 1D) vs. Target Scope (Phases 2–3)
 
-- **Current state at `9237b84`:** Uses single-host coordination, operator-confirmed worker retirement (`Waiting for stop confirmation`), the patched peer-bound Go node (`patches/agentmesh-node-peer-binding.patch`), and local harnesses for ADR-0005, ADR-0007, ADR-0008, and ADR-0009. None of the Always-On Delivery Anchor, lease-fenced automatic Class A failover, `<512 KiB` Anchor chunk transfer, or stock-`v0.4.0` compatibility mode are implemented in code at `9237b84`.
-- **Target implementation (Phases 1–3):** Phase 1 introduces the Delivery Anchor kernel, off-device Git refs, `<512 KiB` SHA-256 chunks, and stock `v0.4.0` compatibility; Phase 2 delivers lease-fenced autonomous Class A failover, Class B cryptographic epoch + Biscuit + `egress://` fencing, non-Paseo `acp://`/`a2a://` admission, and autonomous verification with bounded repair loops; Phase 3 integrates pluggable Plane 3 Persistent Agent Teams and the Paseo Cockpit UI with live multi-machine failover acceptance.
+- **Phase 1 — Implemented & Live Two-Mac Verified (`44a2300` / Step 1D S1–S7):** Always-On Delivery Anchor (`16` MCP tools), off-device Git staging refs, `<512 KiB` SHA-256 chunks, continuous worker milestone pushes, lease/epoch automatic Class A failover, Class B pre-approval and anti-replay guardrails, and stock `google/agentmesh` `v0.4.0` compatibility are implemented and live-verified across two Macs over Cloudflare Tunnel + separate NAT ([Step 1D evidence](../architecture/design.md#step-1d-live-two-mac-chaos-evidence-2026-12-17)). Legacy Paseo delegation prior to Phase 1 still uses single-host coordination and `patches/agentmesh-node-peer-binding.patch`.
+- **Phase 2 — Confirmed Design Target / Step 2A In Progress (`#82`–`#84`; not yet implemented or live-verified):** Step 2A (`#82`, in progress: 19-tool Anchor verification state machine, `LeaseToken.role`, `verifying` watchdog, D2/D3 repair limits, 5-kind escalation resolution); Step 2B (`#83`, blocked by `#82`: Paseo Bridge `hybrid`/`command_only`/`agent_only` isolated-worktree verifier runner + Cockpit evidence/worker RPCs); Step 2C (`#84`, blocked by `#83`: Paseo Cockpit UI default `Cockpit` tab, 5-kind exception inbox, notification deep links, and Anchor settings).
+- **Phase 3 — Target Scope:** Pluggable Plane 3 Persistent Agent Teams over Plane 2, non-Paseo `acp://`/`a2a://` worker admission, Class B `egress://` policy hardening, and multi-node live failover acceptance.
 
 ### Operational Trade-offs
 

@@ -8,8 +8,9 @@ import {
   MAX_ANCHOR_CHUNK_BYTES, publicKeySchema, sha256Schema, signAnchorEnvelope, verifyAnchorReply,
 } from "./envelope.js";
 import { DEFAULT_MAX_ANCHOR_TRANSFER_BYTES, getChunkSchema, putChunkSchema } from "./git-mirror.js";
-import type { completion, goalKey, heartbeat, plan, push, resolveInput, submit, verifyEpoch } from "./kernel.js";
-import { attemptRecordSchema, escalationRecordSchema, goalRecordSchema, milestoneSchema, taskRecordSchema } from "./ledger.js";
+import type { completion, goalKey, heartbeat, plan, push, resolveInput, submit, verdictInput, verifyEpoch } from "./kernel.js";
+import { attemptRecordSchema, escalationRecordSchema, goalRecordSchema, milestoneSchema, taskRecordSchema, verificationVerdictSchema } from "./ledger.js";
+import { workerListSchema } from "./workers.js";
 import type { listInput, register, remove } from "./service.js";
 
 export interface AnchorRpcOptions {
@@ -34,8 +35,12 @@ const listReply = z.strictObject({
   recentFailovers: z.array(attemptRecordSchema.pick({ attemptId: true, goalId: true, taskId: true, workerPeerId: true,
     epoch: true, lastHeartbeatAt: true }).extend({ status: z.enum(["lease_expired", "fenced"]) })).max(50),
 });
-const claimReply = z.union([z.strictObject({ task: z.null() }), z.strictObject({
+const assignment = z.strictObject({
   task: taskRecordSchema, attempt: attemptRecordSchema, leaseToken: leaseTokenSchema,
+});
+const noWork = z.strictObject({ task: z.null() });
+const verificationReply = z.union([noWork, assignment]);
+const claimReply = z.union([noWork, assignment.extend({
   latestMilestone: milestoneSchema.nullable(), anchorHasBaseCommit: z.boolean(),
 })]);
 const errorReply = z.strictObject({
@@ -51,6 +56,8 @@ function invalid(): never { throw new MeshError("INVALID_RESPONSE", "Invalid anc
 
 export type AnchorGoalList = z.infer<typeof listReply>;
 export type AnchorClaim = z.infer<typeof claimReply>;
+export type AnchorVerificationClaim = z.infer<typeof verificationReply>;
+export type AnchorWorkerList = z.infer<typeof workerListSchema>;
 
 export class AnchorRpcClient {
   private readonly client: AgentMeshClient;
@@ -120,6 +127,9 @@ export class AnchorRpcClient {
   listGoals(input: z.input<typeof listInput> = {}) {
     return this.call("anchor_list_goals", input, listReply);
   }
+  listWorkers() {
+    return this.call("anchor_list_workers", {}, workerListSchema);
+  }
   workerHeartbeat(input: z.input<typeof heartbeat>, requestId?: string) {
     return this.call("anchor_worker_heartbeat", input, z.strictObject({
       lastHeartbeatAt: count, leaseTokens: z.array(leaseTokenSchema).max(64),
@@ -127,6 +137,14 @@ export class AnchorRpcClient {
   }
   claimWork(requestId?: string) {
     return this.call("anchor_claim_work", {}, claimReply, requestId);
+  }
+  claimVerification(requestId?: string) {
+    return this.call("anchor_claim_verification", {}, verificationReply, requestId);
+  }
+  submitVerdict(input: z.input<typeof verdictInput>, requestId?: string) {
+    return this.call("anchor_submit_verdict", input, z.strictObject({
+      verdictId: z.uuid(), task: taskRecordSchema, goalStatus: goalRecordSchema.shape.status,
+    }), requestId, input);
   }
   pushMilestone(input: z.input<typeof push>, requestId?: string) {
     return this.call("anchor_push_milestone", input, z.strictObject({
@@ -142,6 +160,7 @@ export class AnchorRpcClient {
     return this.call("anchor_get_goal_state", input, z.strictObject({
       goal: goalRecordSchema, tasks: z.array(taskRecordSchema).max(1024),
       attempts: z.array(attemptRecordSchema).max(4096), escalations: z.array(escalationRecordSchema).max(1024),
+      verdicts: z.array(verificationVerdictSchema).max(4096).default([]),
     }));
   }
   verifyEpoch(input: z.input<typeof verifyEpoch>) {

@@ -326,13 +326,14 @@ test("a local close flushes progress and leaves the goal active for automatic ta
   await edit(cwd, "one");
   await a.worker.abandonAttempt(agentId, "closed");
   await a.worker.abandonAttempt(agentId, "failed");
+  const heartbeat = t.mock.method(f.a.rpc, "workerHeartbeat");
   await a.worker.tickHeartbeat();
   assert.deepEqual(a.worker.activeAttempts(), []);
   assert.deepEqual(a.stopped, []);
   assert.equal(a.events.filter(e => e.type === "canceled" && e.agentId === agentId &&
     e.attemptId === attempt.attemptId && e.taskId === taskId).length, 1);
   assert.ok(!f.a.stats.calls.includes("anchor_complete_attempt"));
-  assert.ok(!f.a.stats.calls.includes("anchor_worker_heartbeat"));
+  assert.deepEqual(heartbeat.mock.calls.map(call => call.arguments[0]), [{ attempts: [] }]);
   const state = await f.op.rpc.getGoalState({ goalId });
   assert.equal(state.goal.status, "active");
   assert.equal(state.tasks[0]?.latestMilestone?.seq, 1);

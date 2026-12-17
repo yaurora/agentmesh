@@ -63,6 +63,7 @@ export const leaseTokenSchema = z.strictObject({
   anchorPeerId: anchorPeerIdSchema,
   epoch,
   effectClass: z.enum(["A", "B"]),
+  role: z.enum(["execution", "verification"]).optional(),
   repoId: identifier,
   writeScope: z.array(z.string().min(1).max(512)).max(256),
   anchorPublicKey: publicKeySchema,
@@ -292,9 +293,13 @@ export function verifyAnchorReply(raw: unknown, options: MessageChecks & { expec
 }
 
 export function verifyLeaseToken(raw: unknown, options: {
+  expectedRole?: "execution" | "verification";
   expectedAnchorPublicKey: string; expectedAnchorPeerId?: string; expectedWorkerPeerId?: string; minEpoch?: number; now?: number;
 }) {
   const lease = verifyRecord(raw, "am.v1.lease", leaseTokenSchema, options.expectedAnchorPublicKey, options.now);
+  if (options.expectedRole !== undefined && (lease.role ?? "execution") !== options.expectedRole) {
+    throw new MeshError("FORBIDDEN", "Lease role mismatch.", 403);
+  }
   if (options.expectedAnchorPeerId !== undefined && lease.anchorPeerId !== options.expectedAnchorPeerId) {
     throw new MeshError("FORBIDDEN", "Lease belongs to a different anchor.", 403);
   }
