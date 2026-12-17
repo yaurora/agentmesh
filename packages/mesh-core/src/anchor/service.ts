@@ -13,8 +13,8 @@ import {
 import { FileAnchorStorage, type AnchorStorage, type AttemptRecord, type LedgerState, type TaskRecord } from "./ledger.js";
 import { anchorManifestSchema, AnchorWorkerRegistry } from "./workers.js";
 
-const operatorOps = ["anchor_register_worker", "anchor_remove_worker", "anchor_submit_goal", "anchor_plan_tasks",
-  "anchor_resolve_escalation", "anchor_cancel_goal"];
+const operatorOps = ["anchor_register_worker", "anchor_readmit_worker", "anchor_remove_worker",
+  "anchor_submit_goal", "anchor_plan_tasks", "anchor_resolve_escalation", "anchor_cancel_goal"];
 const workerOps = ["anchor_worker_heartbeat", "anchor_claim_work", "anchor_push_milestone", "anchor_complete_attempt"];
 const reads = ["anchor_list_goals", "anchor_get_goal_state", "anchor_get_artifact_chunk", "anchor_verify_epoch"];
 export const anchorTools = Object.freeze([...operatorOps, ...workerOps, ...reads, "anchor_put_artifact_chunk"]);
@@ -239,9 +239,13 @@ export class DeliveryAnchor {
 
   private async mutate(request: AnchorEnvelope, now: number): Promise<unknown> {
     const { operation, payload, senderPeerId: peer } = request;
-    if (operation === "anchor_register_worker") {
+    if (operation === "anchor_register_worker" || operation === "anchor_readmit_worker") {
       const input = register.parse(payload);
       if (this.operators.has(input.peerId) || input.peerId === this.anchorPeerId) deny();
+      if (operation === "anchor_readmit_worker") {
+        const worker = await this.workers.readmit(input.peerId, input.publicKey, input.manifest, now);
+        return { peerId: worker.peerId, readmittedAt: worker.readmittedAt! };
+      }
       const worker = await this.workers.register(input.peerId, input.publicKey, input.manifest, now);
       return { peerId: worker.peerId, registeredAt: worker.registeredAt };
     }

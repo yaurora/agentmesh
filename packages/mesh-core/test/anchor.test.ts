@@ -60,11 +60,12 @@ async function fixture(t: TestContext) {
     return reply.payload as T;
   }
   const call = <T = unknown>(peer: Peer, operation: string, payload: unknown) => send<T>(envelope(peer, operation, payload));
-  for (const peerId of ["a", "b"] as const) {
-    await call("op", "register_worker", { peerId, publicKey: identities[peerId].publicKey,
-      manifest: { peerId, os: "linux", arch: "arm64", tools: ["git"], labels: ["gpu"], providers: [],
-        load: { active: 0, max: 4 }, updatedAt: now } });
-  }
+  const registration = (peerId: "a" | "b") => ({
+    peerId, publicKey: identities[peerId].publicKey,
+    manifest: { peerId, os: "linux", arch: "arm64", tools: ["git"], labels: ["gpu"], providers: [],
+      load: { active: 0, max: 4 }, updatedAt: now },
+  });
+  for (const peerId of ["a", "b"] as const) await call("op", "register_worker", registration(peerId));
   const submit = (baseCommit = base, maxAttempts = 3) => call<GoalRecord>("op", "submit_goal", {
     repoId, baseCommit, objective: "private prompt CANARY " + dir, acceptanceCriteria: ["green"],
     guardrails: { allowedEffectClasses: ["A", "B"], maxAttempts },
@@ -74,7 +75,7 @@ async function fixture(t: TestContext) {
     await call("op", "plan_tasks", { goalId, tasks });
     return goalId;
   };
-  return { config, dir, send, call, input, envelope, submit, setup, get anchor() { return anchor; },
+  return { config, dir, send, call, input, envelope, submit, setup, registration, get anchor() { return anchor; },
     advance(ms: number) { now += ms; }, tick: () => anchor.tickWatchdog(now),
     restart: async (seed?: (state: LedgerState) => void) => {
       await anchor.stop();
@@ -304,14 +305,43 @@ test("worker removal dominates registration, fences immediately and cancellation
   const a = await f.claim("a");
   await f.call("op", "remove_worker", { peerId: "a" });
   await assert.rejects(f.claim("a"), { status: 403 });
-  await assert.rejects(f.call("op", "register_worker", { peerId: "a", publicKey: a.leaseToken.anchorPublicKey,
-    manifest: { peerId: "a", os: "linux", arch: "arm", providers: [], load: { active: 0, max: 1 }, updatedAt: 1 } }), { status: 403 });
+  await assert.rejects(f.call("op", "register_worker", f.registration("a")), { status: 403 });
   assert.equal((await f.state(goalId)).attempts[0]?.status, "fenced");
   const b = await f.claim("b");
   assert.equal(b.attempt.epoch, 2);
   await f.call("op", "cancel_goal", { goalId });
   await assert.rejects(f.call("b", "verify_epoch", { leaseToken: b.leaseToken }), { code: "EPOCH_FENCED" });
   assert.equal((await f.state(goalId)).tasks[0]?.currentEpoch, 3);
+});
+
+test("only an operator can readmit a removed worker after removal, without reviving its fenced lease", async t => {
+  const f = await fixture(t);
+  const goalId = await f.setup([plan("A")]);
+  const { attempt } = await f.claim("a");
+  assert.equal(attempt.epoch, 1);
+  const input = f.registration("a");
+  const forbidden = { code: "FORBIDDEN", status: 403 };
+  for (const peerId of ["a", "op", "anchor"]) {
+    await assert.rejects(f.call("op", "readmit_worker", {
+      ...input, peerId, manifest: { ...input.manifest, peerId },
+    }), forbidden);
+  }
+  const { removedAt } = await f.call<{ removedAt: number }>("op", "remove_worker", { peerId: "a" });
+  const removed = await f.state(goalId);
+  assert.equal(removed.tasks[0]?.currentEpoch, 2);
+  assert.equal(removed.attempts[0]?.status, "fenced");
+  await assert.rejects(f.call("op", "readmit_worker", input), forbidden);
+  f.advance(-1);
+  await assert.rejects(f.call("op", "readmit_worker", input), forbidden);
+  f.advance(2);
+  await assert.rejects(f.call("b", "readmit_worker", input), forbidden);
+  await assert.rejects(f.call("op", "register_worker", input), forbidden);
+  assert.deepEqual(await f.call("op", "readmit_worker", input), { peerId: "a", readmittedAt: removedAt + 1 });
+  await assert.rejects(f.call("a", "worker_heartbeat", { attempts: [lease(attempt)] }),
+    { message: "signed rejection", code: "EPOCH_FENCED", status: 409 });
+  const restored = await f.state(goalId);
+  assert.equal(restored.attempts[0]?.status, "fenced");
+  assert.equal(restored.tasks[0]?.currentEpoch, 2);
 });
 
 test("exhausted Class A budget requires an explicit increase", async t => {
