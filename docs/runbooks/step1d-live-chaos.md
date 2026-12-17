@@ -8,7 +8,7 @@ Passing the local simulated contract suite (`test/step1d.test.mjs`, 10/10) valid
 
 ## 1. Purpose, Scope & Topology
 
-- **Baseline revision:** `feat/delivery-network-v2` (`a4f36da`+ after `npm run build`).
+- **Baseline revision:** `feat/delivery-network-v2` (`44a2300`+ after `npm run build`, incorporating `e483b44` Bearer-only local MCP readiness probes, `f23acff` `@agentmesh/anchor` lockfile sync, and `44a2300` operator-only `anchor_readmit_worker`).
 - **Acceptance targets verified together:**
   - `#77`: Stock `google/agentmesh` `v0.4.0` compatibility (`X-Peer-Id` stripping + Anchor-signed Ed25519 request/reply envelopes + durable `(sender, requestId)` deduplication, zero Go binary patches).
   - `#78`: Always-On Delivery Anchor (`@agentmesh/anchor`), monotonic fencing epochs, heartbeat leases, `<512 KiB` SHA-256 chunked artifact transfer (bypassing `#1091`'s 1 MiB ceiling), bare Git staging mirror, and `SIGTERM` restart continuity.
@@ -321,6 +321,7 @@ node scripts/step1d-chaos.mjs verify-node \
 - Every row in `checks` (`ready_identity`, `discovery`, `evidence`, `anchor_list_goals`, `caller_header_stripped`, `spoof_rejected`) has `ok: true` and measured `ms`.
 - Record observed `transportPath` (`"relay"` when `/p2p-circuit` multiaddrs appear, or `"unknown"` when direct/non-circuit).
 - **Negative check:** Re-run with an unrelated 59-char key in `--anchor-key`; MUST fail closed (`ok: false`, exit code `1`).
+- **Troubleshooting (`[AuthN] Handshake rate limit exceeded`):** Bursting 3 or more short-lived `AnchorRpcClient` CLI invocations from the same node within `< 1s` can trigger stock `v0.4.0`'s `[AuthN] Handshake rate limit exceeded`. Reuse a single session when possible, or space sequential CLI probes (`verify-node`, `s2-chunk-probe`, negative checks) by `2–3s`.
 
 ---
 
@@ -430,7 +431,7 @@ Run **both** isolation checks:
        --mode zombie \
        --poll-ms 5000 | tee "$RUN/s4b-zombie.jsonl"
      ```
-   - Once Milestone 2 is pushed (before `120s` elapses), from Mac B Cockpit run `anchor_remove_worker` (`AnchorRpcClient.removeWorker({ peerId: workerAPeerId })`) **immediately followed by** `anchor_register_worker` (`AnchorRpcClient.registerWorker(...)`), re-admitting `WORKER_A_PEER_ID` at a later timestamp while Attempt 1 stays fenced and Epoch 2 is pending/active.
+   - Once Milestone 2 is pushed (before `120s` elapses), from Mac B Cockpit run `anchor_remove_worker` (`AnchorRpcClient.removeWorker({ peerId: workerAPeerId })`) **immediately followed by** operator-only `anchor_readmit_worker` (`AnchorRpcClient.readmitWorker(...)`, added in `44a2300`; normal `anchor_register_worker` stays blocked by the removal tombstone), re-admitting `WORKER_A_PEER_ID` cleanly at a later timestamp while Attempt 1 stays fenced and Epoch 2 is pending/active.
    - **Pass criteria:** Because `WORKER_A_PEER_ID` is re-admitted while Attempt 1 (`epoch: 1`) is fenced, Mac A's next active heartbeat (`<= 5s`) passes admission, reaches `kernel.ts:active()`, and receives signed HTTP `409 EPOCH_FENCED` over the live Cloudflare tunnel. Mac A emits `{"event":"fenced"}`, calls `stopAttempt(..., "epoch_fenced")`, and exits cleanly while Worker B (`--mode resumer`) completes Epoch 2 with zero corruption.
 
 ---
