@@ -20,7 +20,8 @@ export const DEFAULT_ARTIFACT_CHUNK_BYTES = 32 * 1024;
 
 function gitEnv() {
   return {
-    ...process.env,
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+    GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
     GIT_NO_REPLACE_OBJECTS: "1",
     GIT_NO_LAZY_FETCH: "1",
     GIT_ALLOW_PROTOCOL: "",
@@ -87,10 +88,11 @@ export async function createGitBundle(
       await execFileAsync("git", ["update-ref", "-d", bundleRef], { cwd, env: gitEnv(), timeout: 5_000 }).catch(() => {});
     }
 
-    const bytes = await readFile(tmp);
-    if (bytes.length > maxBytes) {
-      throw new MeshError("INVALID_RESPONSE", `Git bundle (${bytes.length} bytes) exceeds verified transfer limit (${maxBytes} bytes).`);
+    const { size } = await lstat(tmp);
+    if (size > maxBytes) {
+      throw new MeshError("INVALID_RESPONSE", `Git bundle (${size} bytes) exceeds verified transfer limit (${maxBytes} bytes).`, 413);
     }
+    const bytes = await readFile(tmp);
     return { base, head, digest: sha256Hex(bytes), size: bytes.length, bytes };
   } finally {
     await rm(tmp, { force: true });

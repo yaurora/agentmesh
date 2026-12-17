@@ -1,3 +1,4 @@
+import { registerAnchor } from "./server/anchor";
 import { placementTool } from "./server/placement";
 import { registerLead } from "./server/lead";
 import { registerRecovery } from "./server/recovery";
@@ -9,14 +10,68 @@ import { registerPairing } from "./server/pairing";
 import { registerSetup } from "./server/doctor";
 import { registerTasks } from "./server/tasks";
 import { registerBridge } from "./server/bridge";
-import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
+import {
+  defineAgentTool, type PluginHookContext, type PluginHooks, type PluginServerContext,
+} from "@getpaseo/plugin/server";
 import { discovery, discoveryStatus } from "./server/discovery";
 import { registerTrust } from "./server/trust";
 import { registerMachines } from "./server/machines";
 import { registerTeams } from "./server/teams";
 import { peersRpc, statusRpc } from "./shared/discovery";
 
+const REQUEST_HOOKS = new Set<keyof PluginHooks>([
+  "agent.open.before",
+  "agent.create.before",
+  "workspace.create.before",
+  "worktree.create.before",
+  "terminal.create.before",
+  "command.run.before",
+]);
+
+function multiplexEventHooks(server: PluginServerContext): PluginServerContext {
+  const groups = new Map<string, {
+    handlers: Set<(payload: never, context: PluginHookContext) => Promise<unknown>>;
+    remove: () => void;
+  }>();
+  return new Proxy(server, {
+    get(target, prop) {
+      if (prop === "addHook") {
+        return ((name: keyof PluginHooks, handler: (payload: never, context: PluginHookContext) => Promise<unknown>) => {
+          if (REQUEST_HOOKS.has(name)) return target.addHook(name, handler as never);
+          let group = groups.get(name);
+          if (!group) {
+            const handlers = new Set<(payload: never, context: PluginHookContext) => Promise<unknown>>();
+            const remove = target.addHook(name, (async (payload: never, context: PluginHookContext) => {
+              const results = await Promise.allSettled(
+                [...handlers].map(fn => Promise.resolve().then(() => fn(payload, context))),
+              );
+              for (const result of results) {
+                if (result.status === "rejected") {
+                  console.warn(`Mesh lifecycle hook handler failed for ${String(name)}.`);
+                }
+              }
+            }) as never);
+            group = { handlers, remove };
+            groups.set(name, group);
+          }
+          group.handlers.add(handler);
+          return () => {
+            group.handlers.delete(handler);
+            if (group.handlers.size === 0) {
+              groups.delete(name);
+              group.remove();
+            }
+          };
+        }) as PluginServerContext["addHook"];
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
 export default function contribute(server: PluginServerContext) {
+  const hookedServer = multiplexEventHooks(server);
   const runtime = registerBridge(server);
   const stopTrust = registerTrust(server, runtime);
   const stopMachines = registerMachines(server, runtime);
@@ -29,6 +84,7 @@ export default function contribute(server: PluginServerContext) {
   registerSetup(server, runtime);
   const stopEvents = registerEvents(server, runtime);
   registerPairing(server, runtime);
+  const stopAnchor = registerAnchor(hookedServer, runtime);
   server.handle(statusRpc, (_, { paseo }) => {
     runtime.host.capture(paseo);
     return discoveryStatus(runtime.discoveryClient);
@@ -51,7 +107,7 @@ export default function contribute(server: PluginServerContext) {
       };
     },
   });
-  const tasks = registerTasks(server, runtime);
+  const tasks = registerTasks(hookedServer, runtime);
   const placement = placementTool(runtime);
   const remove = server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     runtime.host.capture(paseo);
@@ -83,6 +139,7 @@ export default function contribute(server: PluginServerContext) {
     return launch;
   });
   return async () => {
+    await stopAnchor();
     stopEvents();
     stopMachines();
     stopTrust();

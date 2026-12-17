@@ -27,10 +27,13 @@ test("ADR-0010 settings migration drops the retired gateway wrap toggle", async 
   const node = await startNode(t, "tcp");
   const host = await serverHost(t, node.dataDir, { settings: { nodeTransport: "tcp", nodePort: node.server.address().port } });
   const { schema, version, migrate } = host.definition;
-  assert.equal(version, 2);
-  const migrated = await migrate({ enableGatewayWrap: true, exposeRawMeshMcp: true }, 1);
-  assert.deepEqual(migrated, { exposeRawMeshMcp: true });
-  assert.equal(schema.safeParse(migrated).success, true);
+  assert.equal(version, 3);
+  for (const from of [1, 2]) {
+    const fields = { exposeRawMeshMcp: true, allowedProjectIds: ["proj-1"] };
+    const migrated = await migrate({ ...fields, enableGatewayWrap: true }, from);
+    assert.deepEqual(migrated, fields);
+    assert.deepEqual(schema.parse(migrated), schema.parse(fields));
+  }
   assert.equal(schema.safeParse({ enableGatewayWrap: false }).success, false);
   assert.equal(schema.safeParse({ nodePath: "agentmesh-node" }).success, false);
 });

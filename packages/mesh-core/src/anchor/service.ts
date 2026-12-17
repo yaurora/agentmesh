@@ -16,10 +16,37 @@ import { anchorManifestSchema, AnchorWorkerRegistry } from "./workers.js";
 const operatorOps = ["anchor_register_worker", "anchor_remove_worker", "anchor_submit_goal", "anchor_plan_tasks",
   "anchor_resolve_escalation", "anchor_cancel_goal"];
 const workerOps = ["anchor_worker_heartbeat", "anchor_claim_work", "anchor_push_milestone", "anchor_complete_attempt"];
-const reads = ["anchor_get_goal_state", "anchor_get_artifact_chunk", "anchor_verify_epoch"];
+const reads = ["anchor_list_goals", "anchor_get_goal_state", "anchor_get_artifact_chunk", "anchor_verify_epoch"];
 export const anchorTools = Object.freeze([...operatorOps, ...workerOps, ...reads, "anchor_put_artifact_chunk"]);
-const register = z.strictObject({ peerId: anchorPeerIdSchema, publicKey: publicKeySchema, manifest: anchorManifestSchema });
-const remove = z.strictObject({ peerId: anchorPeerIdSchema });
+export const register = z.strictObject({ peerId: anchorPeerIdSchema, publicKey: publicKeySchema, manifest: anchorManifestSchema });
+export const remove = z.strictObject({ peerId: anchorPeerIdSchema });
+export const listInput = z.strictObject({ limit: z.int().min(1).max(100).default(50) });
+
+function listGoals(state: LedgerState, limit: number) {
+  const open = state.escalations.filter(e => e.status === "open").sort((a, b) => b.createdAt - a.createdAt);
+  const priority = (status: string) => Number(status === "active" || status === "escalated");
+  const goals = state.goals.toSorted((a, b) => priority(b.status) - priority(a.status) || b.updatedAt - a.updatedAt)
+    .slice(0, limit).map(({ goalId, repoId, baseCommit, status, objective, createdAt, updatedAt }) => {
+      const taskCounts = { pending: 0, leased: 0, verifying: 0, repairing: 0, completed: 0, escalated: 0, failed: 0, canceled: 0 };
+      for (const t of state.tasks) if (t.goalId === goalId) taskCounts[t.state]++;
+      return { goalId, repoId, baseCommit, status, objectivePreview: objective.slice(0, 240), createdAt, updatedAt,
+        taskCounts, openEscalationCount: open.filter(e => e.goalId === goalId).length };
+    });
+  const recentFailovers = state.attempts.filter(a => a.status === "lease_expired" || a.status === "fenced")
+    .sort((a, b) => b.lastHeartbeatAt - a.lastHeartbeatAt).slice(0, 50)
+    .map(({ attemptId, goalId, taskId, workerPeerId, epoch, status, lastHeartbeatAt }) =>
+      ({ attemptId, goalId, taskId, workerPeerId, epoch, status, lastHeartbeatAt }));
+  // Keep whole records, accounting for UTF-8 and JSON escaping of evidence and summaries.
+  let remaining = 512_000 - Buffer.byteLength(JSON.stringify({ goals, recentFailovers }));
+  const openEscalations = [];
+  for (const item of open.slice(0, 100)) {
+    remaining -= Buffer.byteLength(JSON.stringify(item)) + 1;
+    if (remaining < 0) break;
+    openEscalations.push(item);
+  }
+  return { goals, openEscalations, recentFailovers };
+}
+
 const empty = z.strictObject({});
 
 export interface DeliveryAnchorConfig {
@@ -174,6 +201,10 @@ export class DeliveryAnchor {
 
   private async read({ operation, senderPeerId: peer, payload }: AnchorEnvelope, now: number) {
     const state = await this.storage.load();
+    if (operation === "anchor_list_goals") {
+      if (!this.operators.has(peer)) deny();
+      return listGoals(state, listInput.parse(payload).limit);
+    }
     if (operation === "anchor_get_artifact_chunk") {
       const input = getChunkSchema.parse(payload);
       const scope = this.mirror.getScopes(input.digest).find(s =>
@@ -254,7 +285,8 @@ export class DeliveryAnchor {
         const assignment = claim(state, this.workers.requireAdmitted(peer).manifest, now);
         if (!assignment) return { task: null };
         const { task, attempt } = assignment;
-        return { task, attempt, leaseToken: this.token(task, attempt, now), latestMilestone: task.latestMilestone ?? null };
+        return { task, attempt, leaseToken: this.token(task, attempt, now), latestMilestone: task.latestMilestone ?? null,
+          anchorHasBaseCommit: await this.mirror.hasCommit(task.repoId, task.baseCommit) };
       }
       case "anchor_worker_heartbeat": {
         const { attempts } = heartbeat.parse(payload);

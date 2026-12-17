@@ -1,12 +1,58 @@
-import { isAbsolute } from "node:path";
+import { lstat, realpath } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { executable } from "./executable";
 import { meshSettings } from "../shared/settings";
 import { messageLimit } from "../shared/events";
 import { offer } from "../shared/pairing";
 import { launchRequest, workerReport } from "../shared/routing";
-import { MeshError, selectLaunchMode, type TaskHost, type HostWorkspace, type Worktree, type GitStatus } from "@agentmesh/core";
+import {
+  assertClassAExecution, MeshError, selectLaunchMode, verifyLeaseToken,
+  type LeaseToken, type TaskHost, type HostWorkspace, type Worktree, type GitStatus,
+} from "@agentmesh/core";
 import { createPaseoClient, type PaseoApi, type PaseoClient } from "@getpaseo/client";
 import { execCommand } from "@getpaseo/plugin/server";
+
+const CLASS_A_SCRUBBED_ENV: Readonly<Record<string, string>> = Object.freeze({
+  GIT_ALLOW_PROTOCOL: "",
+  GIT_ASKPASS: "",
+  SSH_AUTH_SOCK: "",
+  GH_TOKEN: "",
+  GITHUB_TOKEN: "",
+  NPM_TOKEN: "",
+  NODE_AUTH_TOKEN: "",
+  AWS_ACCESS_KEY_ID: "",
+  AWS_SECRET_ACCESS_KEY: "",
+  AWS_SESSION_TOKEN: "",
+  DOCKER_AUTH_CONFIG: "",
+  CARGO_REGISTRY_TOKEN: "",
+  PYPI_API_TOKEN: "",
+  TWINE_PASSWORD: "",
+  GIT_CONFIG_PARAMETERS: "",
+});
+
+function isolatedGitEnv(): NodeJS.ProcessEnv {
+  const disabled = process.platform === "win32" ? "NUL" : "/dev/null";
+  return {
+    ...(process.env.PATH !== undefined ? { PATH: process.env.PATH } : {}),
+    ...(process.env.SystemRoot !== undefined ? { SystemRoot: process.env.SystemRoot } : {}),
+    GIT_ALLOW_PROTOCOL: "",
+    GIT_NO_REPLACE_OBJECTS: "1",
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: disabled,
+    GIT_TERMINAL_PROMPT: "0",
+  };
+}
+
+function isPathWithinOrEqual(base: string, target: string) {
+  const rel = relative(base, target);
+  return rel === "" || (!isAbsolute(rel) && rel.split(sep)[0] !== "..");
+}
+
+function isStrictDescendant(parent: string, child: string) {
+  const rel = relative(parent, child);
+  return rel.length > 0 && !isAbsolute(rel) && rel.split(sep)[0] !== "..";
+}
 
 async function localPort(path: string | null) {
   const { stdout } = await execCommand(path ?? "paseo", ["daemon", "status", "--json"], { timeout: 5000 });
@@ -106,12 +152,75 @@ export class PaseoRuntimeAdapter implements TaskHost {
     };
   }
 
+  async createAnchorWorktree(input: { projectId: string; baseCommit: string; attemptId: string }) {
+    const { projectId, baseCommit, attemptId } = input;
+    if (!this.policy.allowedProjectIds.includes(projectId) || !/^[\w-]{1,128}$/.test(attemptId) ||
+        !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(baseCommit)) {
+      throw new MeshError("FORBIDDEN", "Anchor worktree project, base commit, or attempt ID is forbidden.", 403);
+    }
+    const project = (await this.listProjects()).find(p => p.projectId === projectId);
+    if (!project?.rootPath || !isAbsolute(project.rootPath)) {
+      throw new MeshError("FORBIDDEN", "Allowed project root path is unavailable.", 403);
+    }
+    if (!await this.hasCommit(projectId, baseCommit)) {
+      throw new MeshError("FORBIDDEN", "Base commit is unavailable in the allowed project.", 403);
+    }
+    const workspace = await this.createWorkspace({
+      projectId, action: "branch-off", baseBranch: baseCommit, branchName: "agentmesh/attempt-" + attemptId,
+    });
+    if (!workspace.cwd || !isAbsolute(workspace.cwd)) {
+      throw new MeshError("UNREADY", "Anchor worktree directory is unavailable.", 503);
+    }
+    try {
+      const realProjectRoot = await realpath(project.rootPath);
+      const realCwd = await realpath(workspace.cwd);
+      if (isPathWithinOrEqual(realProjectRoot, realCwd) || isPathWithinOrEqual(realCwd, realProjectRoot)) {
+        throw new MeshError("FORBIDDEN", "Anchor worktree must be isolated from the project root.", 403);
+      }
+      const gitPointer = await lstat(join(realCwd, ".git"));
+      if (!gitPointer.isFile()) {
+        throw new MeshError("FORBIDDEN", "Anchor worktree must be a linked git worktree.", 403);
+      }
+      const disabled = process.platform === "win32" ? "NUL" : "/dev/null";
+      const gitArgs = (args: string[]) => ["-c", "core.hooksPath=" + disabled, "-c", "commit.gpgSign=false", ...args];
+      const [commonOut, gitDirOut] = await Promise.all([
+        execCommand("git", gitArgs(["rev-parse", "--git-common-dir"]), { cwd: realCwd, timeout: 5000, env: isolatedGitEnv() }),
+        execCommand("git", gitArgs(["rev-parse", "--git-dir"]), { cwd: realCwd, timeout: 5000, env: isolatedGitEnv() }),
+      ]);
+      const commonRel = commonOut.stdout.trim();
+      const gitDirRel = gitDirOut.stdout.trim();
+      if (!commonRel || !gitDirRel) {
+        throw new MeshError("FORBIDDEN", "Anchor worktree git metadata verification failed.", 403);
+      }
+      const [commonDirReal, gitDirReal, expectedCommonDir] = await Promise.all([
+        realpath(resolve(realCwd, commonRel)),
+        realpath(resolve(realCwd, gitDirRel)),
+        realpath(join(realProjectRoot, ".git")),
+      ]);
+      if (commonDirReal !== expectedCommonDir) {
+        throw new MeshError("FORBIDDEN", "Anchor worktree git common-dir verification failed.", 403);
+      }
+      const expectedWorktreesDir = await realpath(join(commonDirReal, "worktrees"));
+      if (!isStrictDescendant(expectedWorktreesDir, gitDirReal)) {
+        throw new MeshError("FORBIDDEN", "Anchor worktree git-dir must reside inside project worktrees.", 403);
+      }
+      const worktreeRoot = await realpath(dirname(realCwd));
+      if (worktreeRoot === realProjectRoot || !isStrictDescendant(worktreeRoot, realCwd)) {
+        throw new MeshError("FORBIDDEN", "Anchor worktree root verification failed.", 403);
+      }
+      return { ...workspace, worktreeRoot };
+    } catch (error) {
+      if (error instanceof MeshError) throw error;
+      throw new MeshError("FORBIDDEN", "Anchor worktree isolation verification failed.", 403);
+    }
+  }
+
   async hasCommit(projectId: string, baseCommit: string) {
     if (!this.meshProjects().includes(projectId) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(baseCommit)) return false;
     const cwd = (await this.listProjects()).find(project => project.projectId === projectId)?.rootPath;
     if (!cwd || !isAbsolute(cwd)) return false;
     const result = await execCommand("git", ["rev-parse", "--verify", baseCommit + "^{commit}"], {
-      cwd, timeout: 5000, env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
+      cwd, timeout: 5000, env: isolatedGitEnv(),
     }).catch(() => undefined);
     return result?.stdout.trim() === baseCommit;
   }
@@ -173,6 +282,61 @@ export class PaseoRuntimeAdapter implements TaskHost {
     const launch = launchRequest.safeParse({ provider: defaultProvider, model });
     return { agentId: agent.id, workspaceId, ...(provider ? { provider } : {}),
       ...(launch.success && { launchRequest: launch.data }) };
+  }
+
+  async spawnAnchorAgent(input: {
+    workspaceId: string; cwd: string; title: string; prompt: string; effectClass: "A" | "B";
+    leaseToken: LeaseToken; anchorPeerId: string; anchorPublicKey: string; workerPeerId: string;
+    writeScope: readonly string[]; worktreeRoot: string;
+  }) {
+    let env: Record<string, string> | undefined;
+    if (input.effectClass === "A") {
+      env = { ...CLASS_A_SCRUBBED_ENV };
+      const writeCredentialsPresent = Object.keys(CLASS_A_SCRUBBED_ENV).some(key => env![key] !== "");
+      const lease = assertClassAExecution({
+        expectedAnchorPublicKey: input.anchorPublicKey,
+        expectedAnchorPeerId: input.anchorPeerId,
+        expectedWorkerPeerId: input.workerPeerId,
+        leaseToken: input.leaseToken,
+        cwd: input.cwd,
+        worktreeRoot: input.worktreeRoot,
+        gitAllowProtocol: env.GIT_ALLOW_PROTOCOL,
+        egressMode: "read-only",
+        writeCredentialsPresent,
+      });
+      if (JSON.stringify(lease.writeScope) !== JSON.stringify(input.writeScope)) {
+        throw new MeshError("FORBIDDEN", "Lease write scope does not match task write scope.", 403);
+      }
+    } else if (input.effectClass === "B") {
+      const lease = verifyLeaseToken(input.leaseToken, {
+        expectedAnchorPublicKey: input.anchorPublicKey,
+        expectedAnchorPeerId: input.anchorPeerId,
+        expectedWorkerPeerId: input.workerPeerId,
+      });
+      if (lease.effectClass !== "B" || JSON.stringify(lease.writeScope) !== JSON.stringify(input.writeScope)) {
+        throw new MeshError("FORBIDDEN", "Class B lease verification failed.", 403);
+      }
+    } else {
+      throw new MeshError("FORBIDDEN", "Unsupported task effect class.", 403);
+    }
+    const api = await this.#api();
+    const { defaultProvider, defaultModel, toolPolicy } = this.policy;
+    // ADR-0010: verify provider readiness directly on the executing machine; never substitute locally.
+    const avail = typeof api.providers?.listAvailable === "function"
+      ? await api.providers.listAvailable().catch(() => undefined)
+      : undefined;
+    if (!avail || !avail.providers.some(p => p.provider === defaultProvider && p.available)) {
+      throw new MeshError("SPAWN_REJECTED", `Provider ${defaultProvider} is signed out or unavailable on this machine.`);
+    }
+    const model = defaultModel ?? (await api.providers.listModels(defaultProvider)).models?.find(row => row.isDefault && row.isSelectable !== false)?.id;
+    if (!model) throw new MeshError("SPAWN_REJECTED", "Configure a worker model.");
+    const agent = await api.workspaces.ref(input.workspaceId).agents.create({
+      title: input.title,
+      prompt: input.prompt,
+      ...(env ? { env } : {}),
+      config: { provider: defaultProvider + "/" + model, toolPolicy },
+    });
+    return { agentId: agent.id };
   }
 
   async getAgentRouting(agentId: string, workspaceId: string) {

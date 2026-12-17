@@ -28,6 +28,12 @@ export function registerBridge(server: PluginServerContext) {
   const listeners = new Set<(record?: MeshTaskRecord) => void>();
   const linkListeners = new Set<(change: LinkChange) => void>();
   const introListeners = new Set<(note: IntroNotification) => void>();
+  const stateListeners = new Set<() => void>();
+  const notifyState = () => {
+    for (const listener of stateListeners) {
+      try { listener(); } catch { /* Listeners cannot break bridge updates. */ }
+    }
+  };
   let client: AgentMeshClient | null | undefined;
   let bridge: Awaited<ReturnType<typeof startInspectionBridge>> | undefined;
   let bridgeFailed = false;
@@ -52,6 +58,7 @@ export function registerBridge(server: PluginServerContext) {
     client = undefined;
     values = state?.status === "ready" ? state.values : undefined;
     if (values) rawMcp.configure(values);
+    notifyState();
     pending = pending.then(async () => {
       await closing;
       await stopped;
@@ -59,6 +66,7 @@ export function registerBridge(server: PluginServerContext) {
       if (current !== generation) return;
       if (state?.status !== "ready") {
         if (state) client = null;
+        notifyState();
         return host.dispose();
       }
       const { nodeDataDir, nodeTransport, nodePort, bridgePort } = state.values;
@@ -67,6 +75,7 @@ export function registerBridge(server: PluginServerContext) {
       const dir = nodeDataDir ?? defaultDir;
       if (!isAbsolute(dir)) {
         client = null;
+        notifyState();
         return host.dispose();
       }
       const tcp = nodeTransport === "tcp" || (nodeTransport === "auto" && process.platform === "win32");
@@ -119,19 +128,24 @@ export function registerBridge(server: PluginServerContext) {
       if (current !== generation) return next.close();
       bridge = next;
       client.start(() => {
-        if (current === generation) for (const listener of listeners) listener();
+        if (current === generation) {
+          for (const listener of listeners) listener();
+          notifyState();
+        }
       });
       tasks = coordinator;
       const outbound = new A2AClient(client, tasks);
       a2a = outbound;
       tasks.start(() => outbound.reconcile());
       for (const listener of listeners) listener();
+      notifyState();
     }).catch(() => {
       if (current !== generation) return;
       links = host.links = undefined;
       bridgeFailed = true;
       client?.stop();
       client = undefined;
+      notifyState();
       console.error({ component: "agentmesh", message: "Check host settings, bridge.token permissions and bridge port." });
     });
     return pending;
@@ -141,10 +155,16 @@ export function registerBridge(server: PluginServerContext) {
   const settingsLoaded = settings.read().then(state => {
     if (!generation) void update(state);
   }).catch(() => {
-    if (!generation) client = null;
+    if (!generation) {
+      client = null;
+      notifyState();
+    }
   });
   return {
     host, dataDir, rawMcp, settingsLoaded,
+    whenReady() {
+      return settingsLoaded.then(() => pending).catch(() => {});
+    },
     get values() { return values; },
     get a2a() { return a2a; },
     get links() { return links; },
@@ -180,6 +200,10 @@ export function registerBridge(server: PluginServerContext) {
     subscribeIntroNotifications(listener: (note: IntroNotification) => void) {
       introListeners.add(listener);
       return () => { introListeners.delete(listener); };
+    },
+    subscribeState(listener: () => void) {
+      stateListeners.add(listener);
+      return () => { stateListeners.delete(listener); };
     },
     get client() { return client; },
     get discoveryClient() { return bridgeFailed ? "BRIDGE_UNAVAILABLE" as const : client; },

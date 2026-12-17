@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdir, unlink } from "node:fs/promises";
+import { lstat, readdir, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
@@ -196,6 +196,21 @@ export class AnchorGitMirror {
     if (index >= totalChunks) invalid();
     return { digest, index, totalChunks, totalBytes: bytes.length,
       dataBase64: bytes.subarray(index * chunkBytes, (index + 1) * chunkBytes).toString("base64") };
+  }
+
+  async hasCommit(repoId: string, commitSha: string): Promise<boolean> {
+    const dir = join(this.dir, "git", sha(anchorRepoIdSchema.parse(repoId)) + ".git");
+    const commit = commitSchema.parse(commitSha);
+    try {
+      const stat = await lstat(dir);
+      if (!stat.isDirectory()) invalid();
+      const { stdout } = await execFileAsync("git", ["--git-dir=.", "rev-parse", "--verify", "--quiet", commit + "^{commit}"],
+        { cwd: dir, env: gitEnv(), timeout: 10_000 });
+      return stdout.trim() === commit;
+    } catch (error) {
+      if (error instanceof Error && "code" in error && (error.code === 1 || (error.code === "ENOENT" && "path" in error && error.path === dir))) return false;
+      throw new MeshError("UNREADY", "Cannot inspect the anchor Git mirror.", 503);
+    }
   }
 
   private async repository(repoId: string) {
