@@ -47,9 +47,10 @@ test("interactive opens attach discovery and routing guidance within the cached 
   const guidance = launch.appendSystemPrompt[1];
   assert.match(guidance, /mesh_discover_peers first/);
   for (const text of ["Paseo MCP server", "mcp__paseo", "mesh_recommend_workers", "mesh_spawn_task",
-    "mesh_task_status", "Do not run agentmesh-node", "Gateway mode is unrelated", "do not change it"]) {
+    "mesh_task_status", "Do not run agentmesh-node"]) {
     assert.ok(guidance.includes(text), text);
   }
+  assert.doesNotMatch(guidance, /gateway/i);
   assert.match(guidance, /verified host label/);
   assert.match(guidance, /exact peer ID/);
   assert.match(guidance, /Never substitute local execution/);
@@ -75,7 +76,8 @@ test("history, tool policy, collisions and prompt capability are respected indep
   const toolOnly = await host.open({ tools: [prior] }, { appendSystemPrompt: false, mcpServers: false });
   assert.deepEqual(toolOnly.tools.map(tool => tool.name), ["existing", name, ...taskTools]);
   assert.equal(toolOnly.appendSystemPrompt, undefined);
-  assert.match(toolOnly.tools[1].description, /mcp__paseo.*agentmesh-node.*gateway mode/);
+  assert.match(toolOnly.tools[1].description, /mcp__paseo.*agentmesh-node/);
+  assert.doesNotMatch(toolOnly.tools[1].description, /gateway/i);
   const disabledPi = await host.open({ provider: "pi" }, { tools: false, disabledTools: [name] });
   assert.equal(disabledPi.appendSystemPrompt, undefined);
   assert.ok(!disabledPi.tools.some(tool => tool.name === name));

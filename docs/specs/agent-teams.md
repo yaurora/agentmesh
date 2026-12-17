@@ -89,7 +89,7 @@ Machines in one Paseo app connect automatically; adding a host to the app is the
 
 - Accepted [ADR-0006](../adr/0006-consent-based-machine-connections.md) relationships keep working until both hosts are introduced by an app, then become mesh machines. Trust levels and per-pair shares are discarded.
 - Each existing run gets a team created implicitly from its members.
-- Gateway settings are ignored with a one-time notice and never fail a launch.
+- A settings migration drops saved gateway settings; they never fail a launch.
 - `paseo-agent-team` files under `.agents/teams/` can be imported once: roles become members with their provider, model, effort and instructions, the orchestrator becomes the lead, and folders become project instructions. Imported teams are not kept in sync with those files.
 
 ## Testing Decisions

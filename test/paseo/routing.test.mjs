@@ -42,7 +42,7 @@ test("routing checks the current worker and shows only its launch request and la
     peerId: "builder", projectId: "repo", createWorktree: { action: "branch-off" }, title: "Login", prompt: "Test", assignment,
   });
   const read = patch => a.server.rpc("mesh.attempt-routing", { ...assignment, meshTaskId, ...patch });
-  const expected = { meshTaskId, requested: { provider: "pi", model: "requested", gateway: false },
+  const expected = { meshTaskId, requested: { provider: "pi", model: "requested" },
     observed: { provider: "pi", model: "served", usage: { inputTokens: 14, cachedInputTokens: 2, outputTokens: 0, totalCostUsd: 0.015 } } };
   assert.deepEqual(await read(), expected);
   await assert.rejects(read({ revision: 2 }));
@@ -88,6 +88,7 @@ for (const compact of [true, false]) test("attempt routing separates worker usag
         assert.equal(contract.name, "mesh.attempt-routing");
         calls.push(contract.input.parse(input));
         if (denied) throw new Error("hidden");
+        // A worker on an earlier build still reports the retired gateway flag.
         return contract.output.parse({ meshTaskId: "attempt", requested: { provider: "pi", model: "plan-model", gateway: true },
           observed: { provider: "pi", model: "worker-model", usage: { inputTokens: 0, outputTokens: 31, totalCostUsd: 0 } } });
       },
@@ -111,8 +112,7 @@ for (const compact of [true, false]) test("attempt routing separates worker usag
   assert.deepEqual(calls, [{ runId: run.id, revision: 1, taskId: "api", meshTaskId: "attempt" }]);
   assert.match(text(), /Requested model · plan-model/);
   assert.match(text(), /Observed model · worker-model/);
-  assert.match(text(), /Requested route · Mesh gateway/);
-  assert.match(text(), /Observed route · Unknown/);
+  assert.doesNotMatch(text(), /route|gateway/i);
   assert.match(text(), /Input · 0/);
   assert.match(text(), /Output · 31/);
   assert.match(text(), /Cached input · Unknown/);

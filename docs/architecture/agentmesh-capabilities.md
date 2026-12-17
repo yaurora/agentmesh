@@ -21,12 +21,10 @@ The [node API][api] is the integration boundary. The plugin consumes all five [s
 | `mcp://` | Inspect projects, delegate team tasks, track progress, answer permissions and recover verified checkpoints with explicit grants. Optional raw `mcp-stdio` has broader reach. | Validate the graph and recovery across live hosts, including a disconnect during retirement. |
 | `a2a://` | Exchange tasks using the Agent Card and bind existing service handles to manual team assignments. | Verify externally reported worker capabilities. Reconnect to the same task after a lost response without resending the prompt. |
 | `acp://` | Discover supervisors. The plugin cannot yet attach to one. | Attach to one authorized existing session, disconnect while a permission is pending, replay events and resolve it once. |
-| `inference://` | Discover private model services. Opt-in wrapping sends supported launches through the local gateway. | Show actual served model and cost only with verified session attribution. Run two concurrent agents and check for cross-session leakage. |
+| `inference://` | Discover private model services. Sessions do not use them ([ADR-0010](../adr/0010-machine-native-providers.md)). | None. |
 | `egress://` | Discover destination hostnames and verified provider labels. No destination calls. | Read one pull request through a policy-assigned broker. Prove that the wrong peer, repository, method and path are denied before reaching a stub upstream. |
 
 Use `mesh_discover_peers` or `mesh.peers` with `{"type":"egress","labels":{"team":"ops"}}` to find advertised destinations on matching hosts. The Mesh screen also lists them. A valid empty catalog is ordinary. A rejected type query, malformed destination or failed evidence check clears the entire snapshot. This requires a compatible node on each Paseo host. Discovery never probes a destination or receives its credential.
-
-On a ready host, `mesh.status` reads [scoped gateway status][scoped]. The Mesh screen shows the mode, any reported organization restriction, visible provider count and, in private-capable modes, mesh model count. Missing fields stay absent. This is host visibility. It cannot prove an individual request's route, model health or spend. A standalone gateway can continue to serve local clients while mesh identity is unavailable.
 
 ## Recommended order
 
@@ -57,9 +55,7 @@ Keep named TCP forwarding and opaque CONNECT tunnels separate. HTTP path restric
 
 ### 4. Explain model choices and spend
 
-Leave OpenAI Chat and Responses, Anthropic Messages and Gemini translation to the [gateway][gateway]. Private mode uses mesh models, hybrid mode allows private, public and local providers, public mode allows public and local providers, and offline mode selects on-device models. Gateway modes govern gateway traffic. General network isolation needs a separate sandbox.
-
-Use the host's tray or dashboard for provider pins, route changes and aggregate usage. Preserve the [Codex routing requirement](design.md#codex-gateway-routing) and organization locks. Before adding per-task spend, prove a mapping from attempt to wrapped session and validate requested versus served model, translation and remapping. Without that mapping, label totals as host-wide or leave them out. Never read the node's SQLite files directly or expose raw session metadata.
+Models and usage come from each worker's own provider reports ([ADR-0010](../adr/0010-machine-native-providers.md)). Keep requested and observed models separate and leave unreported values unknown. Never read the node's SQLite files directly or expose raw session metadata.
 
 ## Where the rest of the toolkit fits
 
@@ -105,13 +101,11 @@ Project tests use the in-process node and Paseo harness for discovery, status fi
 [catalog]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/internal/node/node.go#L3043-L3104
 [api]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/reference/node-api.md
 [types]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/api/network.go#L386-L414
-[scoped]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/internal/node/gateway_runtime.go#L1695-L1754
 [router]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/reference/router.md
 [tar]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/api/tar.go#L35-L37
 [acp]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/guides/acp.md
 [store]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/internal/acp/store.go#L310-L329
 [egress]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/guides/egress-destinations.md
-[gateway]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/guides/llm-gateway.md
 [one]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/reference/agentmesh-one.md
 [sdks]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/guides/native-sdks.md
 [policy]: https://github.com/google/agentmesh/blob/2cd63a2940231ab78ecb3b906af96bb149bce935/site/content/docs/reference/policy.md

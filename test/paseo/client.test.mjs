@@ -114,9 +114,6 @@ test("the screen reads verified services through the server entry and the local 
 
 test("wide and compact Mesh screens show the local ID, verified labels and advertised services", async t => {
   const host = clientHost(t, async (name, input) => {
-    if (name === "mesh.status") return {
-      ready: true, localPeerId: "local-id", zone: "mesh", orgLocked: true, providerCount: 2, meshModelCount: 3,
-    };
     assert.equal(name, "mesh.peers");
     assert.deepEqual(input, {});
     return { ready: true, localPeerId: "local-id", peers: [
@@ -128,12 +125,9 @@ test("wide and compact Mesh screens show the local ID, verified labels and adver
     await press(view, "Machines");
     await expectText(t, view, /builder/);
     if (!visible(view).includes("team=dev")) await press(view, "Details");
-    await expectText(t, view, /Trust zone · mesh/);
     if (!visible(view).includes("local-id")) await press(view, "Connection details");
-    assert.match(visible(view), /Organization policy enforced/);
-    assert.match(visible(view), /Visible providers · 2/);
-    assert.match(visible(view), /Mesh models · 3/);
     assert.match(visible(view), /local-id/);
+    assert.doesNotMatch(visible(view), /Trust zone|Gateway/);
     assert.match(visible(view), /team=dev/);
     assert.match(visible(view), /a2a:\/\/coding/);
     assert.ok(view.root.findByType("ScrollView"));

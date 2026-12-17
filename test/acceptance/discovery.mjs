@@ -30,7 +30,7 @@ export function discoveryBinding({ criterion, environment, steps, example }) {
     "Context: a prior ready peer list and an online Paseo app connection",
     `Action: the Google route reports ${failure}`,
     "Outcome: the failed refresh clears published peers and returns an actionable structured error",
-    "Outcome: no local execution, app delivery, unauthenticated TCP or gateway change occurs",
+    "Outcome: no local execution, app delivery or unauthenticated TCP occurs",
   )) return t => refusal(t, failures.get(failure), environment);
 }
 
@@ -109,7 +109,7 @@ async function refusal(t, [code, path, status, body], environment) {
     assert.ok(node.requests.every(route => /^\/(healthz|readyz|mesh\/(identity|service\/discover|peer\/\w+\/evidence))$/.test(route)));
     assert.deepEqual(host.alerts, []);
     assert.deepEqual(effects, []);
-    return code + ": zero published peers; no launch, delivery, plain transport or gateway operation.";
+    return code + ": zero published peers; no launch, delivery or plain transport operation.";
   } finally {
     requests.unsubscribe(observe);
   }

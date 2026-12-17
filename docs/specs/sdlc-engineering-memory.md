@@ -55,7 +55,7 @@ Use the approved objective’s stable change ID as the unit of delivery. A chang
 | Requirements with evidence | Required items with every mandatory criterion currently verified divided by required items in the selected plan revision. A revision change recomputes coverage. |
 
 - Expose project, date range, inclusion rule, measurement window, numerator, denominator, units, omitted records and data freshness. Use the same authorized cohort for both sides of a ratio. Display unavailable for an empty denominator. Show pending outcomes separately. Do not rank incomplete cohorts or infer missing time from unrelated host clocks.
-- Record model usage only when an authorized source binds the request or wrapped session to the attempt. Keep provider, served model, requested model, remapping, token counts, source, price version and currency distinct. Deduplicate usage receipts. Separate billed, estimated and unknown spend. Never attribute a host total to individual agents or combine currencies without an approved conversion basis.
+- Record model usage only when an authorized source binds the request or session to the attempt. Keep provider, served model, requested model, remapping, token counts, source, price version and currency distinct. Deduplicate usage receipts. Separate billed, estimated and unknown spend. Never attribute a host total to individual agents or combine currencies without an approved conversion basis.
 - After hard placement filters, compare eligible choices within the same task class, project constraints, environment and time window. Show completion quality, cost, wait, rework, sample size and exclusions together. Require a declared minimum sample and comparable coverage before recommending from history. Otherwise show insufficient evidence. Explain the recommendation and require normal plan approval. No historical score can relax residency, isolation, independence or budget requirements.
 
 ## Testing Decisions
@@ -63,7 +63,7 @@ Use the approved objective’s stable change ID as the unit of delivery. A chang
 Use observable outcomes at the established boundaries. Verify calculations against small hand-computable histories and inspect the evidence a user can actually retrieve.
 
 - **Seam 1.** Extend real store and task scenarios with an approved decision, a superseding change, conflicting sources and revoked project access. Supply two simultaneous sessions, a remapped model, duplicate usage, one failed change and one accepted change costing three and seven units respectively. With complete attribution the cost per accepted change is ten units. An unbound host charge stays unallocated.
-- **Seam 2.** Extend subscription, gateway and client tests for project changes, inaccessible drill-downs, expired entries, excerpt preview, zero denominators, incomplete windows and unavailable provider comparisons. Verify compact navigation, accessible text and consistent filters across views.
+- **Seam 2.** Extend subscription and client tests for project changes, inaccessible drill-downs, expired entries, excerpt preview, zero denominators, incomplete windows and unavailable provider comparisons. Verify compact navigation, accessible text and consistent filters across views.
 - **Release evidence.** Reconstruct a small authorized cohort from its source records after restart. Compare displayed totals and exclusions with a manual calculation. Revoke one project and confirm its text, counts and ranking contributions disappear for the affected viewer.
 
 ## Out of Scope

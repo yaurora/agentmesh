@@ -40,6 +40,17 @@ test("a rejected write never replaces a valid record or publishes malformed task
   assert.deepEqual((await MeshTaskStore.open(dir)).list(), [row]);
 });
 
+test("startup drops the retired gateway flag from saved launch requests", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "mesh-store-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const launchRequest = { provider: "codex", model: "gpt-5" };
+  await writeFile(join(dir, "tasks.json"), JSON.stringify([{ ...row, launchRequest: { ...launchRequest, gateway: false } }]));
+  assert.deepEqual((await MeshTaskStore.open(dir)).list(), [{ ...row, launchRequest }]);
+  const store = await MeshTaskStore.open(dir);
+  await assert.rejects(store.put({ ...row, launchRequest: { ...launchRequest, gateway: true } } as MeshTaskRecord),
+    /Invalid mesh task record/);
+});
+
 test("startup rejects corrupt identifiers, permission requests and Git snapshots on disk", async t => {
   const dir = await mkdtemp(join(tmpdir(), "mesh-store-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

@@ -65,7 +65,7 @@ Feature: Persistent teams on one owner's machines
     When team support migrates the run and both machines complete verified introduction
     Then the run retains its members as a team and existing task IDs and history are preserved
     And obsolete trust levels and shares do not grant new execution rights
-    And the gateway settings are ignored with a one-time notice and cannot block native launch
+    And the settings migration drops the gateway settings, which cannot block native launch
 
   @TM-03 @FR-10.2 @FR-10.4 @FR-9.1 @core
   Scenario: Rank eligible workers and respect pinned order

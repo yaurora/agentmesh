@@ -19,7 +19,7 @@ const colors = { surface0: "#111", surface1: "#222", surface2: "#333", foregroun
 function install(t, authorityStatus, peers = []) {
   const parts = new Map();
   const calls = [];
-  let notify, push, root, wrapped = false, status = "live";
+  let notify, push, root, status = "live";
   const add = item => { parts.set(item.id, item.Component); return () => parts.delete(item.id); };
   const contribute = entry("index.client.tsx", {
     "@tanstack/react-query": query,
@@ -27,7 +27,7 @@ function install(t, authorityStatus, peers = []) {
     "@getpaseo/plugin/client/ui": { ComposerPill: "ComposerPill", ScrollView: "ScrollView", SettingsInput: "SettingsInput", useToast: () => ({}) },
     "@getpaseo/plugin/client": {
       useWorkspace: (id, select) => select({ id, name: "Workspace" }),
-      useAgent: (id, select) => select({ id, title: "Review", workspaceId: "workspace1", metadata: { "agentmesh.wrap": wrapped } }),
+      useAgent: (id, select) => select({ id, title: "Review", workspaceId: "workspace1", metadata: {} }),
       useSettings: () => ({ status: "ready", values: {} }),
       useSubscription(contract, input, onEvent) {
         assert.equal(contract.name, "mesh.events");
@@ -92,7 +92,7 @@ function install(t, authorityStatus, peers = []) {
     assert.equal(notify, undefined);
   });
   return {
-    calls, notify, connection(value) { status = value; }, wrap() { wrapped = true; },
+    calls, notify, connection(value) { status = value; },
     send: (tasks, runs, version) => act(async () => push(tasks, runs, version)),
     async show(id, compact = false, extra = {}) {
       const Component = typeof id === "string" ? parts.get(id) : id;
@@ -142,11 +142,6 @@ test("composer pill hides when idle and opens a bounded active task popover", as
   await ui.send([task]);
   assert.match(text(view), /builder/);
   assert.ok(view.root.findAllByType("View").some(n => n.props.style.flex === 1 && n.props.style.minHeight === 0));
-  // ADR-0010: legacy agentmesh.wrap metadata never shows a gateway wrap pill when no remote tasks are active
-  ui.wrap();
-  await ui.show("mesh-status");
-  await ui.send([]);
-  assert.equal(view.toJSON(), null);
 });
 
 test("task cards send linked activity and cancel actions only when available", async t => {

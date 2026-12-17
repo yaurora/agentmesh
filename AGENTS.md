@@ -25,7 +25,6 @@ Zero-trust multi-machine agent orchestration plugin for Paseo (with a reusable m
 - `test/paseo/` — Seam 2 SDK host, live settings, headless inspection, discovery and client rendering tests and negative import/DOM checks. Build the core before running individual test files. `test/paseo/hf01/` is the non-shipping two-installation challenge probe for #59; its simulated test is not the real two-Mac gate.
 - `scripts/check-core-imports.mjs` and `scripts/check-paseo.mjs` — Build and typecheck enforce core isolation, plugin runtime boundaries and the client DOM audit. Only core tests can import `node-forge` for temporary TLS certificates.
 - `patches/agentmesh-node-peer-binding.patch` — Companion change for the pinned Go node. See the [build and compatibility notes](docs/architecture/design.md#peer-bound-task-credentials). Never retry with a service-only credential.
-- `patches/agentmesh-node-codex-routing.patch` — Required for wrapped Codex sessions. See [routing evidence](docs/architecture/design.md#codex-gateway-routing) and the pinned build steps above.
 - `scripts/package-paseo.mjs` — `npm run package:paseo` stages the standalone plugin in `dist/paseo/` with a bundled server and npm shrinkwrap. Use an empty alternative output directory for testing and `scripts/verify-paseo.mjs` to check the running build.
 - `packages/orca-plugin/` — *(planned v2+)* Orca `trusted-worker` + panel adapter over `mesh-core`.
 

@@ -164,8 +164,6 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
             const [server, tool] = name.split(":");
             return tool ? { kind: "mcp", server: server!, tool } : { kind: "tool", name };
           }) } })} />
-        {values.enableGatewayWrap && <SettingsRow label="Legacy LLM gateway wrap retired"
-          hint="Saved gateway wrap settings are ignored under ADR-0010. Sessions launch directly on this machine's signed-in providers." />}
       </SettingsCard>
     </SettingsSection>
     <SettingsSection title="Repositories, worktrees & file exchange">
