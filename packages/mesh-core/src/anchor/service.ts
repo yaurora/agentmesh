@@ -1,0 +1,315 @@
+import { z } from "zod";
+import { MeshError } from "../client/errors.js";
+import { DurableDedupStore, MAX_DEDUP_RESULT_BYTES } from "./dedup.js";
+import {
+  anchorPeerIdSchema, canonicalJson, InstallationIdentity, publicKeySchema, signAnchorReply, signLeaseToken,
+  verifyAnchorRequest, verifyLeaseToken, type AnchorEnvelope, type AnchorReply,
+} from "./envelope.js";
+import { AnchorGitMirror, getChunkSchema, putChunkSchema } from "./git-mirror.js";
+import {
+  active, cancelGoal, checkToken, claim, completion, conflict, deny, fence, goalKey, goalOf, heartbeat, planTasks,
+  push, requireApproval, resolveEscalation, submitGoal, verifyEpoch,
+} from "./kernel.js";
+import { FileAnchorStorage, type AnchorStorage, type AttemptRecord, type LedgerState, type TaskRecord } from "./ledger.js";
+import { anchorManifestSchema, AnchorWorkerRegistry } from "./workers.js";
+
+const operatorOps = ["anchor_register_worker", "anchor_remove_worker", "anchor_submit_goal", "anchor_plan_tasks",
+  "anchor_resolve_escalation", "anchor_cancel_goal"];
+const workerOps = ["anchor_worker_heartbeat", "anchor_claim_work", "anchor_push_milestone", "anchor_complete_attempt"];
+const reads = ["anchor_get_goal_state", "anchor_get_artifact_chunk", "anchor_verify_epoch"];
+export const anchorTools = Object.freeze([...operatorOps, ...workerOps, ...reads, "anchor_put_artifact_chunk"]);
+const register = z.strictObject({ peerId: anchorPeerIdSchema, publicKey: publicKeySchema, manifest: anchorManifestSchema });
+const remove = z.strictObject({ peerId: anchorPeerIdSchema });
+const empty = z.strictObject({});
+
+export interface DeliveryAnchorConfig {
+  dataDir: string;
+  anchorPeerId: string;
+  operators: ReadonlyMap<string, string>;
+  storage?: AnchorStorage;
+}
+
+function failure(error: unknown) {
+  if (error instanceof MeshError) return { ok: false, payload: { code: error.code, status: error.status ?? 400 } };
+  if (error instanceof z.ZodError) return { ok: false, payload: { code: "INVALID_RESPONSE", status: 400 } };
+  return { ok: false, payload: { code: "UNREADY", status: 503 } };
+}
+
+export class DeliveryAnchor {
+  private queue = Promise.resolve();
+  private timer?: NodeJS.Timeout;
+  private stopped = false;
+  private watchdogFailed = false;
+
+  private constructor(
+    readonly anchorPeerId: string, private operators: Map<string, string>, private identity: InstallationIdentity,
+    private storage: AnchorStorage, private dedup: DurableDedupStore, private workers: AnchorWorkerRegistry,
+    private mirror: AnchorGitMirror,
+  ) {}
+
+  get publicKey() { return this.identity.publicKey; }
+
+  static async open(config: DeliveryAnchorConfig) {
+    const { dataDir, anchorPeerId } = config;
+    anchorPeerIdSchema.parse(anchorPeerId);
+    const operators = new Map(config.operators);
+    if (!operators.size) deny();
+    for (const [peer, key] of operators) {
+      if (peer === anchorPeerId) deny();
+      anchorPeerIdSchema.parse(peer);
+      publicKeySchema.parse(key);
+    }
+    const storage = config.storage ?? await FileAnchorStorage.open(dataDir);
+    try {
+      const workers = await AnchorWorkerRegistry.open(dataDir);
+      for (const peer of operators.keys()) if (workers.get(peer)) deny();
+      return new DeliveryAnchor(anchorPeerId, operators, await InstallationIdentity.open(dataDir), storage,
+        await DurableDedupStore.open(dataDir), workers, await AnchorGitMirror.open(dataDir));
+    } catch (error) {
+      await storage.stop();
+      throw error;
+    }
+  }
+
+  private serialize<T>(fn: () => Promise<T>) {
+    if (this.stopped) return Promise.reject(new MeshError("UNREADY", "Anchor stopped.", 503));
+    const result = this.queue.then(fn);
+    this.queue = result.then(() => {}, () => {});
+    return result;
+  }
+
+  async stop() {
+    this.stopped = true;
+    clearInterval(this.timer);
+    await this.queue;
+    await this.dedup.stop();
+    await this.workers.stop();
+    await this.storage.stop();
+  }
+
+  startWatchdog(intervalMs = 5000) {
+    z.int().min(1).max(2_147_483_647).parse(intervalMs);
+    if (this.stopped || this.timer) conflict();
+    this.timer = setInterval(() => {
+      void this.tickWatchdog().catch(() => { this.watchdogFailed = true; });
+    }, intervalMs).unref();
+  }
+
+  tickWatchdog(now?: number) {
+    return this.serialize(async () => {
+      const at = z.int().nonnegative().parse(now ?? Date.now());
+      await this.mirror.expireStaging(at);
+      const snapshot = await this.storage.load();
+      const expired = snapshot.attempts.filter(a => a.status === "running" &&
+        (!this.workers.get(a.workerPeerId) || at >= a.leaseExpiresAt + goalOf(snapshot, a.goalId).guardrails.leaseGraceMs));
+      if (expired.length) {
+        for (const a of expired) {
+          await this.storage.appendAudit({ event: this.workers.get(a.workerPeerId) ? "lease_expired" : "fenced",
+            at, goalId: a.goalId, taskId: a.taskId, attemptId: a.attemptId, epoch: a.epoch });
+        }
+        await this.storage.mutate(state => {
+          for (const old of expired) {
+            const attempt = state.attempts.find(a => a.attemptId === old.attemptId)!;
+            fence(state, attempt, this.workers.get(attempt.workerPeerId) ? "lease_expired" : "fenced", at);
+          }
+        });
+      }
+      this.watchdogFailed = false;
+      return expired.length;
+    });
+  }
+
+  handleRequest(verifiedXPeerId: string, rawEnvelope: unknown, expectedToolName?: string, now?: number): Promise<AnchorReply> {
+    return this.serialize(async () => {
+      const at = now ?? Date.now();
+      const operator = this.operators.get(verifiedXPeerId);
+      const pin = operator ?? this.workers.requireAdmitted(verifiedXPeerId).publicKey;
+      const request = verifyAnchorRequest(rawEnvelope, { verifiedXPeerId, expectedTargetPeerId: this.anchorPeerId,
+        expectedSenderPublicKey: pin, now: at });
+      const { operation, requestId } = request;
+      if ((expectedToolName !== undefined && operation !== expectedToolName) ||
+          (request.anchorPeerId !== undefined && request.anchorPeerId !== this.anchorPeerId) ||
+          !anchorTools.includes(operation) || (operatorOps.includes(operation) && !operator) ||
+          (workerOps.includes(operation) && operator)) deny();
+
+      const reply = (result: { ok: boolean; payload: unknown }) => signAnchorReply(this.identity, {
+        requestId, senderPeerId: this.anchorPeerId, targetPeerId: verifiedXPeerId, now: now ?? Date.now(), ...result,
+      });
+      try {
+        if (this.watchdogFailed) throw new MeshError("UNREADY", "Watchdog unavailable.", 503);
+        if (reads.includes(operation)) return reply({ ok: true, payload: await this.read(request, at) });
+        // Recheck participation even for a retry that could hit the durable reply cache.
+        if (operation === "anchor_put_artifact_chunk") {
+          const input = putChunkSchema.parse(request.payload);
+          if (!operator && !input.taskId) deny();
+          this.participate(await this.storage.load(), verifiedXPeerId, input.goalId, at, input.taskId);
+        }
+        const result = await this.dedup.execute(request, async () => {
+          try {
+            await this.storage.appendAudit({ at, event: "mutation", requestId });
+            return { ok: true, payload: await this.mutate(request, at) };
+          } catch (error) { return failure(error); }
+        }, at);
+        return reply(result);
+      } catch (error) { return reply(failure(error)); }
+    });
+  }
+
+  private participates(state: LedgerState, peer: string, goalId: string, now: number, taskId?: string) {
+    const tasks = state.tasks.filter(t => t.goalId === goalId && (!taskId || taskId === t.taskId));
+    if (this.operators.has(peer)) return !taskId || tasks.length > 0;
+    if (goalOf(state, goalId).status !== "active") return false;
+    const leased = new Map(tasks.filter(t => t.state === "leased").map(t => [t.taskId, t]));
+    return state.attempts.some(a => {
+      const task = leased.get(a.taskId);
+      return a.goalId === goalId && a.workerPeerId === peer && a.status === "running" && now < a.leaseExpiresAt &&
+        task?.activeAttemptId === a.attemptId && task.currentEpoch === a.epoch;
+    });
+  }
+
+  private participate(state: LedgerState, peer: string, goalId: string, now: number, taskId?: string) {
+    if (!this.participates(state, peer, goalId, now, taskId)) deny();
+    return goalOf(state, goalId);
+  }
+
+  private async read({ operation, senderPeerId: peer, payload }: AnchorEnvelope, now: number) {
+    const state = await this.storage.load();
+    if (operation === "anchor_get_artifact_chunk") {
+      const input = getChunkSchema.parse(payload);
+      const scope = this.mirror.getScopes(input.digest).find(s =>
+        (!input.goalId || input.goalId === s.goalId) && this.participates(state, peer, s.goalId, now));
+      if (!scope) deny();
+      return this.mirror.getChunk({ ...input, goalId: scope.goalId });
+    }
+    if (operation === "anchor_verify_epoch") {
+      const input = verifyEpoch.parse(payload);
+      const lease = verifyLeaseToken(input.leaseToken, {
+        expectedAnchorPublicKey: this.publicKey, expectedAnchorPeerId: this.anchorPeerId,
+        ...(!this.operators.has(peer) ? { expectedWorkerPeerId: peer } : {}), now,
+      });
+      this.workers.requireAdmitted(lease.workerPeerId);
+      const task = checkToken(state, lease, now);
+      requireApproval(state, task, input);
+      return { valid: true, epoch: task.currentEpoch };
+    }
+    const { goalId } = goalKey.parse(payload);
+    const goal = this.participate(state, peer, goalId, now);
+    return { goal, tasks: state.tasks.filter(t => t.goalId === goalId), attempts: state.attempts.filter(a => a.goalId === goalId),
+      escalations: state.escalations.filter(e => e.goalId === goalId) };
+  }
+
+  private token(task: TaskRecord, attempt: AttemptRecord, now: number) {
+    return signLeaseToken(this.identity, {
+      goalId: task.goalId, taskId: task.taskId, attemptId: attempt.attemptId, epoch: attempt.epoch,
+      leaseId: attempt.leaseId, anchorPeerId: this.anchorPeerId, workerPeerId: attempt.workerPeerId,
+      effectClass: task.effectClass, repoId: task.repoId, writeScope: task.writeScope, now, ttlMs: attempt.leaseExpiresAt - now,
+    });
+  }
+
+  private async mutate(request: AnchorEnvelope, now: number): Promise<unknown> {
+    const { operation, payload, senderPeerId: peer } = request;
+    if (operation === "anchor_register_worker") {
+      const input = register.parse(payload);
+      if (this.operators.has(input.peerId) || input.peerId === this.anchorPeerId) deny();
+      const worker = await this.workers.register(input.peerId, input.publicKey, input.manifest, now);
+      return { peerId: worker.peerId, registeredAt: worker.registeredAt };
+    }
+    if (operation === "anchor_remove_worker") {
+      const { peerId } = remove.parse(payload);
+      if (this.operators.has(peerId) || peerId === this.anchorPeerId) deny();
+      const removal = await this.workers.remove(peerId, peer, now);
+      await this.storage.mutate(state => {
+        for (const attempt of state.attempts) {
+          if (attempt.workerPeerId === peerId && attempt.status === "running") fence(state, attempt, "fenced", now);
+        }
+      });
+      return removal;
+    }
+    if (operation === "anchor_put_artifact_chunk") {
+      return this.mirror.putChunk(putChunkSchema.parse(payload), now);
+    }
+    return this.storage.mutate(async state => {
+      const result = await this.transition(state, request, now);
+      if (Buffer.byteLength(canonicalJson({ ok: true, payload: result })) > MAX_DEDUP_RESULT_BYTES) {
+        throw new MeshError("INVALID_RESPONSE", "Mutation reply too large.", 413);
+      }
+      return result;
+    });
+  }
+
+  private async transition(state: LedgerState, request: AnchorEnvelope, now: number): Promise<unknown> {
+    const { operation, senderPeerId: peer, payload } = request;
+    const check = (key: { epoch: number; leaseId: string; attemptId: string }) => {
+      if ((request.epoch !== undefined && request.epoch !== key.epoch) ||
+          (request.leaseId !== undefined && request.leaseId !== key.leaseId)) deny();
+      return active(state, peer, key, now);
+    };
+    switch (operation) {
+      case "anchor_submit_goal": return submitGoal(state, payload, now);
+      case "anchor_plan_tasks": return planTasks(state, payload, now);
+      case "anchor_resolve_escalation": return resolveEscalation(state, peer, payload, now);
+      case "anchor_cancel_goal": return cancelGoal(state, payload, now);
+      case "anchor_claim_work": {
+        empty.parse(payload);
+        const assignment = claim(state, this.workers.requireAdmitted(peer).manifest, now);
+        if (!assignment) return { task: null };
+        const { task, attempt } = assignment;
+        return { task, attempt, leaseToken: this.token(task, attempt, now), latestMilestone: task.latestMilestone ?? null };
+      }
+      case "anchor_worker_heartbeat": {
+        const { attempts } = heartbeat.parse(payload);
+        const leaseTokens = attempts.map(key => {
+          const { task, attempt, goal } = check(key);
+          attempt.lastHeartbeatAt = now;
+          attempt.leaseExpiresAt = now + goal.guardrails.leaseTtlMs;
+          return this.token(task, attempt, now);
+        });
+        await this.workers.heartbeat(peer, now);
+        return { lastHeartbeatAt: now, leaseTokens };
+      }
+      case "anchor_push_milestone": {
+        const input = push.parse(payload);
+        const { task, attempt, goal } = check(input);
+        const { repoId, goalId, taskId } = task;
+        const { attemptId, headSha, baseSha, bundleDigest, checksSummary, nextStep } = input;
+        if (baseSha !== task.baseCommit && baseSha !== task.latestMilestone?.headSha) conflict();
+        const { ref } = await this.mirror.ingestMilestoneBundle({ repoId, goalId, taskId, attemptId, bundleDigest,
+          baseCommit: baseSha, expectedHeadSha: headSha, namespace: "attempts" });
+        attempt.latestHeadSha = headSha;
+        attempt.latestBundleDigest = bundleDigest;
+        attempt.leaseExpiresAt = now + goal.guardrails.leaseTtlMs;
+        task.latestMilestone = { attemptId, epoch: attempt.epoch, seq: ++attempt.milestoneSeq, headSha, baseSha,
+          bundleDigest, ref, pushedAt: now, ...(checksSummary ? { checksSummary } : {}), ...(nextStep ? { nextStep } : {}) };
+        task.updatedAt = goal.updatedAt = now;
+        return { latestMilestone: task.latestMilestone, leaseToken: this.token(task, attempt, now) };
+      }
+      case "anchor_complete_attempt": {
+        const input = completion.parse(payload);
+        const { task, attempt, goal } = check(input);
+        if (input.outcome === "failed") {
+          task.state = "failed";
+          goal.status = "failed";
+        } else if (task.effectClass === "B") {
+          requireApproval(state, task, input);
+          task.state = "completed";
+        } else if (input.verified === false || input.checksPassed === false || !(input.verified || input.checksPassed)) {
+          task.state = "verifying";
+        } else {
+          if (!attempt.latestHeadSha || task.latestMilestone?.attemptId !== attempt.attemptId) conflict();
+          task.acceptedRef = await this.mirror.promoteAcceptedRef({ repoId: task.repoId, goalId: goal.goalId,
+            taskId: task.taskId, attemptId: attempt.attemptId, expectedHeadSha: attempt.latestHeadSha });
+          task.acceptedHeadSha = attempt.latestHeadSha;
+          task.state = "completed";
+        }
+        attempt.status = input.outcome;
+        if (input.usage) attempt.usage = input.usage;
+        if (input.evidenceRefs) attempt.evidenceRefs = input.evidenceRefs;
+        delete task.activeAttemptId;
+        task.updatedAt = goal.updatedAt = now;
+        if (state.tasks.every(t => t.goalId !== goal.goalId || t.state === "completed")) goal.status = "completed";
+        return { task, goalStatus: goal.status };
+      }
+      default: deny();
+    }
+  }
+}

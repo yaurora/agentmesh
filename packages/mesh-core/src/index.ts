@@ -35,3 +35,8 @@ export type { CredentialMode } from "./client/credentials.js";
 export * from "./anchor/envelope.js";
 export * from "./anchor/dedup.js";
 export * from "./anchor/workers.js";
+export * from "./anchor/ledger.js";
+export * from "./anchor/git-mirror.js";
+export * from "./anchor/service.js";
+export * from "./anchor/server.js";
+export { ensureOwnerDirectory, readOwnerBytes, readOwnerFile, writeOwnerBytes, writeOwnerFile } from "./anchor/storage.js";

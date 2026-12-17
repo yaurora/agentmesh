@@ -1,0 +1,168 @@
+import { constants } from "node:fs";
+import { lstat, mkdir, open, rmdir } from "node:fs/promises";
+import { join } from "node:path";
+import { z } from "zod";
+import { MeshError } from "../client/errors.js";
+import { checkOwnerOnly } from "../windows-acl.js";
+import { anchorPeerIdSchema, canonicalJson, DEFAULT_LEASE_GRACE_MS, DEFAULT_LEASE_TTL_MS, sha256Schema } from "./envelope.js";
+import { ensureOwnerDirectory, readOwnerFile, writeOwnerFile } from "./storage.js";
+
+const id = z.uuid();
+const time = z.int().nonnegative();
+const text = (max: number) => z.string().min(1).max(max);
+const evidence = z.array(text(256)).max(64);
+const effect = z.enum(["A", "B"]);
+export const anchorRepoIdSchema = text(256).regex(/^[a-z0-9_-][a-z0-9_.-]*(?:\/[a-z0-9_-][a-z0-9_.-]*)*$/)
+  .refine(value => !value.includes("..") && !value.endsWith(".git"));
+export const commitSchema = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+export const guardrailsSchema = z.strictObject({
+  maxAttempts: z.int().min(1).max(20).default(3),
+  maxWallClockMs: z.int().min(60_000).max(86_400_000).default(3_600_000),
+  leaseTtlMs: z.int().min(30_000).max(300_000).default(DEFAULT_LEASE_TTL_MS),
+  leaseGraceMs: z.int().min(1_000).max(60_000).default(DEFAULT_LEASE_GRACE_MS),
+  allowedEffectClasses: z.array(effect).min(1).max(2).refine(items => new Set(items).size === items.length),
+  allowedEgress: z.array(text(256)).max(64).default([]),
+});
+const base = { goalId: id, repoId: anchorRepoIdSchema, baseCommit: commitSchema, createdAt: time, updatedAt: time };
+export const goalRecordSchema = z.strictObject({
+  ...base, objective: text(4096), acceptanceCriteria: z.array(text(1024)).max(64), guardrails: guardrailsSchema,
+  status: z.enum(["active", "completed", "escalated", "failed", "canceled"]),
+  strategyRef: z.unknown().refine(value => Buffer.byteLength(canonicalJson(value)) <= 4096).optional(),
+});
+const names = z.array(text(128)).max(64);
+const requirements = z.strictObject({
+  os: text(64).optional(), arch: text(64).optional(), providers: names.optional(), tools: names.optional(),
+  labels: names.optional(), pinnedPeerId: anchorPeerIdSchema.optional(),
+});
+const scopePath = text(512).regex(/^[\w.-]+(?:\/[\w.-]+)*$/)
+  .refine(path => path.split("/").every(part => !part.endsWith(".") && part.toLowerCase() !== ".git"));
+export const milestoneSchema = z.strictObject({
+  attemptId: id, epoch: z.int().positive(), seq: z.int().positive(), headSha: commitSchema, baseSha: commitSchema,
+  bundleDigest: sha256Schema, ref: text(512).regex(/^refs\/agentmesh\/(attempts|fenced)\/[\w-]+\/[\w-]+\/[\w-]+$/),
+  checksSummary: text(2048).optional(), nextStep: text(2048).optional(), pushedAt: time,
+});
+export const taskRecordSchema = z.strictObject({
+  ...base, taskId: id, dependsOn: z.array(id).max(64), writeScope: z.array(scopePath).max(256),
+  effectClass: effect, requirements,
+  state: z.enum(["pending", "leased", "verifying", "repairing", "escalated", "completed", "failed", "canceled"]),
+  currentEpoch: z.int().positive(), activeAttemptId: id.optional(), latestMilestone: milestoneSchema.optional(),
+  acceptedRef: text(512).regex(/^refs\/agentmesh\/accepted\/[\w-]+\/[\w-]+$/).optional(),
+  acceptedHeadSha: commitSchema.optional(), attemptCount: z.int().nonnegative(),
+});
+export const attemptRecordSchema = z.strictObject({
+  attemptId: id, taskId: id, goalId: id, workerPeerId: anchorPeerIdSchema, epoch: z.int().positive(),
+  leaseId: id, leaseExpiresAt: time, startedAt: time, lastHeartbeatAt: time, milestoneSeq: z.int().nonnegative(),
+  latestHeadSha: commitSchema.optional(), latestBundleDigest: sha256Schema.optional(),
+  status: z.enum(["running", "completed", "failed", "lease_expired", "fenced", "canceled"]),
+  evidenceRefs: evidence.optional(), usage: z.record(text(64), z.number().nonnegative()).optional(),
+});
+export const resolutionSchema = z.strictObject({
+  epoch: z.int().positive().optional(), decision: text(128), approvedHeadSha: commitSchema.optional(), actionDigest: sha256Schema.optional(), note: text(2048).optional(),
+});
+export const escalationRecordSchema = z.strictObject({
+  escalationId: id, goalId: id, taskId: id.optional(),
+  kind: z.enum(["business_ambiguity", "budget_exhausted", "policy_conflict", "class_b_approval", "result_review"]),
+  summary: text(2048), evidenceRefs: evidence, status: z.enum(["open", "resolved"]), createdAt: time,
+  resolvedAt: time.optional(), resolvedBy: anchorPeerIdSchema.optional(), resolution: resolutionSchema.optional(),
+});
+export const ledgerStateSchema = z.strictObject({
+  version: z.literal(1), goals: z.array(goalRecordSchema).max(256), tasks: z.array(taskRecordSchema).max(1024),
+  attempts: z.array(attemptRecordSchema).max(4096), escalations: z.array(escalationRecordSchema).max(1024),
+}).refine(state => [state.goals.map(g => g.goalId), state.tasks.map(t => t.taskId), state.attempts.map(a => a.attemptId),
+  state.escalations.map(e => e.escalationId)].every(ids => new Set(ids).size === ids.length));
+export type GoalRecord = z.infer<typeof goalRecordSchema>;
+export type TaskRecord = z.infer<typeof taskRecordSchema>;
+export type AttemptRecord = z.infer<typeof attemptRecordSchema>;
+export type EscalationRecord = z.infer<typeof escalationRecordSchema>;
+export type LedgerState = z.infer<typeof ledgerStateSchema>;
+
+export interface AnchorStorage {
+  load(): Promise<LedgerState>;
+  mutate<T>(fn: (draft: LedgerState) => T | Promise<T>): Promise<T>;
+  appendAudit(event: Record<string, unknown>): Promise<void>;
+  stop(): Promise<void>;
+}
+
+const maxBytes = 16 * 1024 * 1024;
+const auditSchema = z.object({
+  event: z.enum(["mutation", "lease_expired", "fenced", "watchdog_error"]).catch("mutation"),
+  at: time, goalId: id.optional(), taskId: id.optional(), attemptId: id.optional(),
+  requestId: id.optional(), epoch: z.int().positive().optional(),
+});
+
+export class FileAnchorStorage implements AnchorStorage {
+  private queue = Promise.resolve();
+  private stopped = false;
+  private constructor(private dir: string, private state: LedgerState) {}
+
+  static async snapshot(dir: string): Promise<LedgerState> {
+    return await readOwnerFile(join(dir, "ledger.json"), ledgerStateSchema, maxBytes) ??
+      { version: 1, goals: [], tasks: [], attempts: [], escalations: [] };
+  }
+
+  static async open(dir: string) {
+    await ensureOwnerDirectory(dir);
+    const lock = join(dir, "anchor.lock");
+    try { await mkdir(lock, { mode: 0o700 }); }
+    catch { throw new MeshError("CONFLICT", "Anchor lock unavailable. Verify exclusive ownership.", 409); }
+    try {
+      return new FileAnchorStorage(dir, await this.snapshot(dir));
+    } catch (error) {
+      await rmdir(lock);
+      throw error;
+    }
+  }
+
+  async load() {
+    await this.queue;
+    return structuredClone(this.state);
+  }
+
+  private enqueue<T>(fn: () => Promise<T>) {
+    if (this.stopped) return Promise.reject(new MeshError("UNREADY", "Anchor storage stopped.", 503));
+    const next = this.queue.then(fn);
+    this.queue = next.then(() => {}, () => {});
+    return next;
+  }
+
+  mutate<T>(fn: (draft: LedgerState) => T | Promise<T>) {
+    return this.enqueue(async () => {
+      const draft = structuredClone(this.state);
+      const result = await fn(draft);
+      const next = ledgerStateSchema.parse(draft);
+      if (Buffer.byteLength(JSON.stringify(next)) > maxBytes) throw new MeshError("UNREADY", "Ledger capacity exceeded.", 503);
+      await writeOwnerFile(join(this.dir, "ledger.json"), next);
+      this.state = structuredClone(next);
+      return result;
+    });
+  }
+
+  appendAudit(event: Record<string, unknown>) {
+    return this.enqueue(async () => {
+      const line = JSON.stringify(auditSchema.parse({ at: Date.now(), ...event })) + "\n";
+      try {
+        await ensureOwnerDirectory(this.dir);
+        const path = join(this.dir, "audit.jsonl");
+        const before = await lstat(path).catch(error => { if (error.code !== "ENOENT") throw error; });
+        if (before && !before.isFile()) throw new Error();
+        const fh = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW |
+          constants.O_NONBLOCK | (before ? 0 : constants.O_EXCL), 0o600);
+        try {
+          const stat = await fh.stat();
+          if (!stat.isFile() || stat.nlink !== 1 || (before && (stat.ino !== before.ino || stat.dev !== before.dev))) throw new Error();
+          if (process.platform === "win32") await checkOwnerOnly([path], before ? "verify" : "initialize");
+          else if (stat.uid !== process.geteuid!() || (stat.mode & 0o777) !== 0o600) throw new Error();
+          if ((await fh.write(line)).bytesWritten !== Buffer.byteLength(line)) throw new Error();
+          await fh.sync();
+        } finally { await fh.close(); }
+      } catch { throw new MeshError("PERMISSIONS", "Cannot append owner-only audit record.", 403); }
+    });
+  }
+
+  async stop() {
+    if (this.stopped) return;
+    this.stopped = true;
+    await this.queue;
+    await rmdir(join(this.dir, "anchor.lock"));
+  }
+}

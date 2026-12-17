@@ -399,11 +399,11 @@ export class MeshMachines implements PeerAccess {
     const existing = this.machines.get(key(local, peerId));
     const targets = [...this.machines.values()].filter(m => m.local === local);
 
-    const tombstone: RemovedMachineRecord = removedRecordSchema.parse({
-      local, peerId, removedAt: now, by: local,
-    });
+    let tombstone!: RemovedMachineRecord;
     await this.persist(draft => {
-      this.applyTombstone(draft, local, peerId, now, local);
+      const effectiveRemovedAt = Math.max(now, (draft.tombstones.get(key(local, peerId))?.removedAt ?? -1) + 1);
+      this.applyTombstone(draft, local, peerId, effectiveRemovedAt, local);
+      tombstone = { local, peerId, removedAt: effectiveRemovedAt, by: local };
     });
 
     // Propagate removal best-effort to the removed peer and every other reachable mesh machine.
@@ -416,7 +416,7 @@ export class MeshMachines implements PeerAccess {
       await this.client.callMcp(targetPeer, service, "mesh_machine_intro", {
         operation: "remove",
         from: local, to: targetPeer, service, sourceService: this.service,
-        nonce: randomUUID(), removedPeerId: peerId, removedAt: now,
+        nonce: randomUUID(), removedPeerId: peerId, removedAt: tombstone.removedAt,
       });
     }));
 
