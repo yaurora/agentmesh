@@ -12,7 +12,7 @@ export function Routing(props: Props) {
   const { task, theme: { colors } } = props;
   if (!task.meshTaskId || task.stale) return null;
   if (task.protocol !== "mcp" || !task.agentId)
-    return <Text style={{ color: colors.foregroundMuted }}>Worker model, route and cost · Unknown</Text>;
+    return <Text style={{ color: colors.foregroundMuted }}>Worker model and cost · Unknown</Text>;
   return <View style={{ gap: 6 }}>
     <Pressable accessibilityRole="button" accessibilityLabel="Model and usage" accessibilityState={{ expanded: open }}
       onPress={() => toggle(!open)} style={{ paddingVertical: 12, paddingHorizontal: 10, borderRadius: 10, backgroundColor: colors.surface2 }}>
@@ -39,10 +39,8 @@ function WorkerUsage({ host, run, task, meshTaskId, theme: { colors, fontSize } 
   return <View style={{ gap: 6, paddingHorizontal: 10 }}>
     <Text selectable style={detail}>Requested provider · {requested?.provider ?? "Unknown"}</Text>
     <Text selectable style={detail}>Requested model · {requested?.model ?? "Unknown"}</Text>
-    <Text style={detail}>Requested route · {requested ? requested.gateway ? "Mesh gateway" : "Provider default" : "Unknown"}</Text>
     <Text selectable style={label}>Observed provider · {observed.provider}</Text>
     <Text selectable style={label}>Observed model · {observed.model ?? "Unknown"}</Text>
-    <Text style={label}>Observed route · Unknown</Text>
     <Text style={{ ...label, fontWeight: "600", marginTop: 6 }}>Latest worker session report</Text>
     <Text style={detail}>Input · {usage?.inputTokens ?? "Unknown"}   Output · {usage?.outputTokens ?? "Unknown"}</Text>
     <Text style={detail}>Cached input · {usage?.cachedInputTokens ?? "Unknown"}</Text>

@@ -8,7 +8,13 @@ const path = z.string().trim().regex(/^(?:[A-Za-z]:[\\/]|\/)[^\x00-\x1f]+$/).nul
 const service = z.string().regex(/^[A-Za-z0-9_][\w-]{0,62}(?:\.[A-Za-z0-9_][\w-]{0,62})*$/);
 const tool = z.string().regex(/^[\w.-]+$/);
 export const meshSettings = defineSettings({
-  id: "mesh", scope: "host", version: 1,
+  id: "mesh", scope: "host", version: 2,
+  // Version 1 stored the retired gateway wrap toggle (ADR-0010).
+  migrate(values) {
+    if (!values || typeof values !== "object" || Array.isArray(values)) return values;
+    const { enableGatewayWrap: _, ...current } = values as Record<string, unknown>;
+    return current;
+  },
   schema: z.strictObject({
     coordination: z.strictObject({
       authority: mappingId,
@@ -21,8 +27,6 @@ export const meshSettings = defineSettings({
     nodePort: port.default(8080),
     nodeDataDir: path,
     pairing: pairingSettings,
-    /** Legacy ADR-0010 retired field: accepted for migration, ignored with a one-time notice. */
-    enableGatewayWrap: z.boolean().default(false),
     exposeRawMeshMcp: z.boolean().default(false),
     allowCloneMissingRepos: z.boolean().default(false),
     pushToSharedRemote: z.boolean().default(false),

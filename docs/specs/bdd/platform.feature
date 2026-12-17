@@ -24,7 +24,7 @@ Feature: Preserve the platform and Google AgentMesh contracts independently of a
     Given a prior ready peer list and an online Paseo app connection
     When the Google route reports <failure>
     Then the failed refresh clears published peers and returns an actionable structured error
-    And no local execution, app delivery, unauthenticated TCP or gateway change occurs
+    And no local execution, app delivery or unauthenticated TCP occurs
     Examples:
       | failure                     |
       | unreachable node            |
@@ -98,25 +98,10 @@ Feature: Preserve the platform and Google AgentMesh contracts independently of a
     Given slow discovery, policy-disabled tools, a name collision and interactive Pi and history opens
     When hook durations and injected capabilities are recorded for each opening
     Then the interactive open uses supported Paseo tools only and respects policy and collisions
-    And supported guidance names the Paseo code-mode namespace without shell or gateway workarounds
+    And supported guidance names the Paseo code-mode namespace without shell workarounds
     And history opens inject nothing and no opening waits for an agent write or network refresh
     And p95 duration is below 250 ms and no hook reaches 30 seconds
-
-  @PL-06 @FR-5.1 @FR-5.2 @J5 @legacy @paseo
-  Scenario: Legacy wrapping is opt-in and separate from raw MCP
-    Given a legacy deployment explicitly requests gateway wrapping for a provider supporting launchWrap
-    When a new interactive agent opens
-    Then the absolute verified wrapper uses the current zone with ephemeral credentials and no raw MCP injection
-    And a permitted zone change affects newly opened sessions and an organizational lock prevents a forbidden change
-    And missing required Codex routing support fails the open rather than launching unwrapped
     And optional raw MCP is eligible only on an unwrapped supported launch with an owner-only Unix socket and no conflict
-
-  @PL-06 @FR-5.2 @J5 @legacy @external
-  Scenario: Verify actual routing rather than an environment variable
-    Given a supported legacy provider with required wrapping and an isolated gateway
-    When an operator selects a permitted zone and opens a fresh session for a unique test prompt
-    Then metering attributes the request to that wrapped session and the response matches the fixture
-    And a forbidden route in the offline zone returns a denial without a direct inference retry
 
   @PL-07 @FR-5.3 @NFR-portability @paseo @visual
   Scenario: Surfaces reflect the same selected host, pending work and access limits

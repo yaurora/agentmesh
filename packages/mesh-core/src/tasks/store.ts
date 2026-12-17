@@ -12,7 +12,7 @@ import { object } from "../mcp/inspection.js";
 import { z } from "zod";
 
 const launchRequest = z.strictObject({
-  provider: teamId, model: z.string().regex(/^[\w.:/-]{1,256}$/), gateway: z.boolean(),
+  provider: teamId, model: z.string().regex(/^[\w.:/-]{1,256}$/),
 });
 
 export interface PendingPermission {
@@ -152,6 +152,8 @@ export class MeshTaskStore {
       throw error;
     });
     const rows: unknown = JSON.parse(json);
+    // Records saved before ADR-0010 carry a retired gateway flag.
+    if (Array.isArray(rows)) for (const row of rows) if (object(row) && object(row.launchRequest)) delete row.launchRequest.gateway;
     if (!Array.isArray(rows) || !rows.every(valid)) throw new Error("Invalid mesh task store.");
     for (const row of rows) {
       await verifySavedCoverage(store, row);

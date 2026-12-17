@@ -170,8 +170,7 @@ export class PaseoRuntimeAdapter implements TaskHost {
       ...options, config: { provider: defaultProvider + "/" + model, ...modeConfig },
     });
     const provider = agent.current?.()?.provider;
-    // ADR-0010: sessions always run on machine-native providers (gateway: false).
-    const launch = launchRequest.safeParse({ provider: defaultProvider, model, gateway: false });
+    const launch = launchRequest.safeParse({ provider: defaultProvider, model });
     return { agentId: agent.id, workspaceId, ...(provider ? { provider } : {}),
       ...(launch.success && { launchRequest: launch.data }) };
   }

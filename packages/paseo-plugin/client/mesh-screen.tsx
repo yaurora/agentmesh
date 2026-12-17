@@ -13,7 +13,7 @@ import { MeshSettingsScreen } from "./settings";
 import { RunEditor, type Target } from "./run-editor";
 import { coverage } from "./graph";
 import { AccentCard, KpiTile, MicroLabel, ProgressBar, PulseButton, PulseShell, StaleLockBanner, StatusPill } from "./pulse";
-import { peersRpc, statusRpc } from "../shared/discovery";
+import { peersRpc } from "../shared/discovery";
 import { introduceMachineRpc } from "../shared/machines";
 import { registerAppHost } from "./intro";
 import { linksRpc } from "../shared/trust";
@@ -72,18 +72,12 @@ function Dashboard(props: PluginScreenProps) {
   }, [localPeerId, host.id, host.label]);
   const names = new Map(peers.map(peer => [peer.peerId, machineName(peer)]));
   if (ready && host.label) names.set(data.localPeerId, host.label);
-  const readStatus = useRpc(statusRpc);
-  const { data: gateway, isError: gatewayError } = useQuery({
-    queryKey: ["agentmesh", host.id, statusRpc.name], queryFn: () => readStatus({}),
-    enabled: !!ready, retry: false, gcTime: 0, refetchInterval: 10_000,
-  });
   const readLinks = useRpc(linksRpc);
   const { data: relationships } = useQuery({
     queryKey: ["agentmesh", host.id, "requests", ready ? data.localPeerId : ""], enabled: !!ready && tab === "Overview",
     queryFn: () => readLinks({ local: ready ? data.localPeerId : "" }), retry: false, gcTime: 0, refetchInterval: 10_000,
   });
   const requests = (relationships?.links ?? []).filter(link => link.phase === "incoming");
-  const status = ready && !gatewayError && gateway?.ready && gateway.localPeerId === data.localPeerId ? gateway : undefined;
   const { colors, fontSize } = theme;
   const padding = layout.compact ? 12 : 20;
   const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
@@ -120,15 +114,7 @@ function Dashboard(props: PluginScreenProps) {
   const lastUpdatedMs = Math.max(0, ...live.runs.flatMap(r => r.tasks.map(t => Date.parse(t.updatedAt ?? "") || 0)));
   const lastConfirmed = lastUpdatedMs ? new Date(lastUpdatedMs).toLocaleTimeString() : undefined;
 
-  const connection = ready && <>
-    {details && <Text selectable style={detail}>Machine ID · {data.localPeerId}</Text>}
-    {details && status && <>
-      {status.orgLocked && <Text style={detail}>Organization policy enforced</Text>}
-      {status.providerCount !== undefined && <Text style={detail}>Visible providers · {status.providerCount}</Text>}
-      {status.meshModelCount !== undefined && <Text style={detail}>Mesh models · {status.meshModelCount}</Text>}
-    </>}
-    {status && status.zoneError && <Text style={detail}>Gateway · {status.zoneError.message}</Text>}
-  </>;
+  const connection = ready && details && <Text selectable style={detail}>Machine ID · {data.localPeerId}</Text>;
   const connectionButton = <PulseButton theme={theme} compact
     label={details ? "Hide connection details" : "Connection details"} onPress={() => expand(!details)} />;
 
@@ -193,7 +179,6 @@ function Dashboard(props: PluginScreenProps) {
             <Text accessibilityRole="header" style={section}>Machines</Text>
             <View style={row}>
               <StatusPill theme={theme} label={`${peers.length} other ${peers.length === 1 ? "machine" : "machines"} online`} tone="success" dot />
-              {status && status.zone && <Text style={detail}>Trust zone · {status.zone}</Text>}
             </View>
           </View>
           <View style={row}>
@@ -217,7 +202,6 @@ function Dashboard(props: PluginScreenProps) {
           <Text accessibilityRole="header" style={{ ...title, flexGrow: 1, flexShrink: 1, flexBasis: 150 }}>
             {ready ? (host.label || "This machine") + " · Online" : failed ? "Mesh unavailable" : "Looking for machines…"}
           </Text>
-          {status?.zone && <Text style={detail}>Trust zone · {status.zone}</Text>}
         </View>
         {ready ? <>
           <Text style={detail}>{peers.length ? peers.length + (peers.length === 1 ? " other machine online" : " other machines online") : "No other machines online yet."}</Text>

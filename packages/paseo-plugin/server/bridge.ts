@@ -7,7 +7,7 @@ import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { meshSettings, type MeshSettings } from "../shared/settings";
-import { Gateway } from "./gateway";
+import { RawMeshMcp } from "./raw-mcp";
 import { nodeDirectory } from "./discovery";
 import { PaseoRuntimeAdapter } from "./runtime";
 
@@ -16,7 +16,7 @@ export function registerBridge(server: PluginServerContext) {
   const dataDir = join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "plugins", "agentmesh");
   const defaultDir = nodeDirectory();
   const host = new PaseoRuntimeAdapter();
-  const gateway = new Gateway();
+  const rawMcp = new RawMeshMcp();
   let values: MeshSettings | undefined;
   let a2a: A2AClient | undefined;
   let tasks: TaskCoordinator | undefined;
@@ -51,7 +51,7 @@ export function registerBridge(server: PluginServerContext) {
     bridge = undefined;
     client = undefined;
     values = state?.status === "ready" ? state.values : undefined;
-    if (values) gateway.configure(values);
+    if (values) rawMcp.configure(values);
     pending = pending.then(async () => {
       await closing;
       await stopped;
@@ -144,7 +144,7 @@ export function registerBridge(server: PluginServerContext) {
     if (!generation) client = null;
   });
   return {
-    host, dataDir, gateway, settingsLoaded,
+    host, dataDir, rawMcp, settingsLoaded,
     get values() { return values; },
     get a2a() { return a2a; },
     get links() { return links; },
@@ -184,7 +184,6 @@ export function registerBridge(server: PluginServerContext) {
     get client() { return client; },
     get discoveryClient() { return bridgeFailed ? "BRIDGE_UNAVAILABLE" as const : client; },
     async dispose() {
-      gateway.dispose();
       await unsubscribe();
       await update();
     },

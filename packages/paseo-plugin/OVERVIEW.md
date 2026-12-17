@@ -4,7 +4,7 @@ Agent Mesh Bridge connects Paseo to other machines enrolled in Google Agent Mesh
 
 The plugin talks to the local mesh node. The node routes requests to a peer, where a loopback bridge checks a private bearer token and admits only machines its owner accepted. Each machine reaches only the projects shared with it. The remote Paseo daemon runs delegated work. Requests for permission return to the caller for review.
 
-The Mesh screen lists egress destinations for discovery only. Seeing a hostname grants no access. When the gateway reports them, the screen shows organization restrictions and counts of visible providers and mesh models. These describe the host and cannot confirm which model handled an agent's request.
+The Mesh screen lists egress destinations for discovery only. Seeing a hostname grants no access.
 
 Teams keeps Plan, Live and Result together. Review scheduled plans before releasing ready tasks. In Live, select a worker to inspect reported progress, recent shared replies, requests and available model usage. In Result, review the checks and authorized committed changes for the exact candidate. Manual evidence and project lessons stay local. Release previews publish nothing.
 
@@ -16,7 +16,7 @@ Use Paseo 0.21.3 or later and an enrolled agentmesh-node on each machine. Task d
 
 On macOS and Linux the default connection uses an owner-only Unix socket. Windows uses loopback mutual TLS with a trusted CA, client certificate, private key and api-token file. Restrict those files to the daemon account. The node and plugin must use matching ports.
 
-Gateway wrapping, raw MCP access and native host pairing are optional. If sessions must depend on the launch wrapper, mark the plugin as required with `paseo plugin require agentmesh`. Wrapped Codex sessions require the repository’s Codex routing patch. Check that `agentmesh-node wrap --version` reports `wrap version codex-responses-v1` on the launching host. Wrapping routes inference and does not isolate general network traffic. Pairing gives native access to the other Paseo host. Enable it only for trusted peers.
+Raw MCP access and native host pairing are optional. Agents run on each machine's own signed-in providers. Pairing gives native access to the other Paseo host. Enable it only for trusted peers.
 
 ## Data and limits
 

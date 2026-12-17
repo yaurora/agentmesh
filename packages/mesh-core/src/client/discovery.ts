@@ -152,33 +152,6 @@ export class AgentMeshClient {
     return exchange(this.#config, args, signal, () => this.#snapshot.ready);
   }
 
-  async gatewayZone() {
-    return (await this.gatewayStatus()).zone;
-  }
-
-  async gatewayStatus() {
-    const response = record(await request(await connect(this.#config), "/gateway/session-status", AbortSignal.timeout(3000)));
-    if (typeof response.mode !== "string") invalidResponse();
-    const zone = response.mode.replace(/^GATEWAY_MODE_/, "").toLowerCase();
-    if (zone !== "public" && zone !== "mesh" && zone !== "both" && zone !== "offline") invalidResponse();
-    const { org_locked, providers, mesh_model_count } = response;
-    if (org_locked !== undefined && typeof org_locked !== "boolean") invalidResponse();
-    if (providers !== undefined) {
-      if (!Array.isArray(providers)) invalidResponse();
-      for (const provider of providers) record(provider);
-    }
-    if (mesh_model_count !== undefined && (typeof mesh_model_count !== "number" ||
-        !Number.isInteger(mesh_model_count) || mesh_model_count < 0 || mesh_model_count > 2_147_483_647)) invalidResponse();
-
-    // Allowlist host-level diagnostics. Never forward session, policy or routing data.
-    return {
-      zone,
-      ...(org_locked !== undefined && { orgLocked: org_locked }),
-      ...(providers !== undefined && { providerCount: providers.length }),
-      ...((zone === "mesh" || zone === "both") && mesh_model_count !== undefined && { meshModelCount: mesh_model_count }),
-    } as const;
-  }
-
   refresh(): Promise<void> {
     if (this.#pending) return this.#pending;
     const controller = new AbortController();
