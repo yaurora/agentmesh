@@ -5,7 +5,7 @@ import {
   anchorPeerIdSchema, DEFAULT_HEARTBEAT_INTERVAL_MS, type LeaseToken, publicKeySchema, verifyLeaseToken,
 } from "./envelope.js";
 import { DEFAULT_MAX_ANCHOR_TRANSFER_BYTES } from "./git-mirror.js";
-import type { AttemptRecord, GoalRecord, MilestoneRecord, TaskRecord } from "./ledger.js";
+import type { AttemptRecord, GoalRecord, MilestoneRecord, TaskRecord, VerificationFailure } from "./ledger.js";
 import { checkWriteScope, cleanHead, createMilestoneBundle, snapshotWorktreeIfDirty, worktreeHead } from "./worker-git.js";
 
 type StopReason = "epoch_fenced" | "lease_expired_offline" | "shutdown" | "canceled";
@@ -28,6 +28,7 @@ export interface AnchorWorkerHost {
   startAttempt(input: {
     goal: GoalRecord; task: TaskRecord; attempt: AttemptRecord; leaseToken: LeaseToken;
     cwd: string; workspaceId?: string; resumedFromMilestone?: MilestoneRecord | null;
+    repairContext?: VerificationFailure; operatorGuidance?: string;
   }): Promise<{ agentId: string }>;
   stopAttempt(agentId: string, reason: StopReason): Promise<void>;
   onEvent?(event: WorkerClientEvent): void;
@@ -130,8 +131,8 @@ export class AnchorWorkerClient {
   private verify(token: unknown, task: TaskRecord, attempt: AttemptRecord) {
     const { expectedAnchorPublicKey, expectedAnchorPeerId, workerPeerId, now } = this.options;
     const lease = verifyLeaseToken(token, { expectedAnchorPublicKey, expectedAnchorPeerId,
-      expectedWorkerPeerId: workerPeerId, minEpoch: attempt.epoch, now: now() });
-    if (attempt.workerPeerId !== workerPeerId || attempt.status !== "running" || task.state !== "leased" ||
+      expectedWorkerPeerId: workerPeerId, expectedRole: "execution", minEpoch: attempt.epoch, now: now() });
+    if ((attempt.role ?? "execution") !== "execution" || attempt.workerPeerId !== workerPeerId || attempt.status !== "running" || task.state !== "leased" ||
         task.goalId !== attempt.goalId || task.taskId !== attempt.taskId || task.activeAttemptId !== attempt.attemptId ||
         task.currentEpoch !== attempt.epoch || lease.epoch !== attempt.epoch || lease.leaseId !== attempt.leaseId ||
         lease.attemptId !== attempt.attemptId || lease.taskId !== task.taskId || lease.goalId !== task.goalId ||
@@ -174,8 +175,11 @@ export class AnchorWorkerClient {
     if (this.closing) return;
     this.verify(leaseToken, task, attempt);
     const workspace = workspaceId === undefined ? {} : { workspaceId };
+    const operatorGuidance = task.operatorGuidance ?? goal.operatorGuidance;
     const { agentId } = await host.startAttempt(structuredClone({
       goal, task, attempt, leaseToken, cwd, ...workspace, resumedFromMilestone: latestMilestone,
+      ...(task.lastVerificationFailure ? { repairContext: task.lastVerificationFailure } : {}),
+      ...(operatorGuidance ? { operatorGuidance } : {}),
     }));
     if (!agentId || this.active.has(agentId)) invalid();
     const state: Running = { agentId, goal, task, attempt, leaseToken, leaseExpiresAt: leaseToken.expiresAt, cwd, ...workspace,
@@ -223,6 +227,10 @@ export class AnchorWorkerClient {
 
   private async heartbeat(states: Running[]): Promise<void> {
     const { now, rpc } = this.options;
+    if (!states.length) {
+      await rpc.workerHeartbeat({ attempts: [] });
+      return;
+    }
     const expired = states.filter(s => now() >= s.leaseExpiresAt);
     await Promise.all(expired.map(s => this.halt(s, "lease_expired_offline")));
     const live = states.filter(s => !s.fenced && !s.abandoning);

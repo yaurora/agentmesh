@@ -17,16 +17,67 @@ export const anchorRepoIdSchema = text(256).regex(/^[a-z0-9_-][a-z0-9_.-]*(?:\/[
 export const commitSchema = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 export const guardrailsSchema = z.strictObject({
   maxAttempts: z.int().min(1).max(20).default(3),
+  maxRepairRounds: z.int().min(0).max(10).default(2),
   maxWallClockMs: z.int().min(60_000).max(86_400_000).default(3_600_000),
   leaseTtlMs: z.int().min(30_000).max(300_000).default(DEFAULT_LEASE_TTL_MS),
   leaseGraceMs: z.int().min(1_000).max(60_000).default(DEFAULT_LEASE_GRACE_MS),
   allowedEffectClasses: z.array(effect).min(1).max(2).refine(items => new Set(items).size === items.length),
   allowedEgress: z.array(text(256)).max(64).default([]),
 });
+const checkId = z.string().regex(/^[\w-]{1,64}$/);
+const checkFields = { id: checkId, label: text(160), kind: z.enum(["command", "agent_review"]) };
+const independence = z.enum(["different_peer", "same_peer_fresh_worktree"]);
+const evidenceRefs = z.array(sha256Schema).max(64);
+export const verificationCheckSchema = z.strictObject({
+  ...checkFields,
+  argv: z.array(text(256).regex(/^[^\x00-\x1f\x7f]+$/)).min(1).max(32).optional(),
+  criterion: text(1024).optional(),
+  required: z.boolean().default(true),
+  timeoutMs: z.int().min(5_000).max(600_000).default(120_000),
+}).refine(check => check.kind === "command"
+  ? !!check.argv && check.criterion === undefined
+  : !!check.criterion && check.argv === undefined);
+export const verificationPolicySchema = z.strictObject({
+  mode: z.enum(["self_check_allowed", "independent_required"]).default("independent_required"),
+  independence: z.enum(["prefer_different_peer", "strict_different_peer"]).default("prefer_different_peer"),
+  executor: z.enum(["hybrid", "command_only", "agent_only"]).default("hybrid"),
+  requireHumanResultReview: z.boolean().default(false),
+  checks: z.array(verificationCheckSchema).max(32).default([]),
+}).superRefine(({ checks, executor }, ctx) => {
+  const ids = new Set<string>();
+  checks.forEach(({ id, kind }, i) => {
+    if (ids.has(id)) ctx.addIssue({ code: "custom", path: ["checks", i, "id"], message: "Duplicate check ID." });
+    ids.add(id);
+    if ((executor === "command_only" && kind !== "command") || (executor === "agent_only" && kind !== "agent_review")) {
+      ctx.addIssue({ code: "custom", path: ["checks", i, "kind"], message: "Check incompatible with executor." });
+    }
+  });
+});
+export const verificationCheckResultSchema = z.strictObject({
+  ...checkFields, status: z.enum(["passed", "failed", "error"]), exitCode: z.int().min(-1).max(255).optional(),
+  summary: text(2048), evidenceRef: sha256Schema.optional(),
+});
+export const verificationVerdictSchema = z.strictObject({
+  verdictId: id, goalId: id, taskId: id, verificationAttemptId: id, candidateAttemptId: id,
+  candidateHeadSha: commitSchema, verifierPeerId: anchorPeerIdSchema, independence, epoch: z.int().positive(),
+  repairRound: z.int().nonnegative(), passed: z.boolean(), checks: z.array(verificationCheckResultSchema).max(32),
+  summary: text(2048), repairHint: text(2048).optional(), evidenceRefs, submittedAt: time,
+});
+export const verificationFailureSchema = z.strictObject({
+  verdictId: id, failedHeadSha: commitSchema, repairRound: z.int().nonnegative(), summary: text(2048),
+  failedCheckIds: z.array(checkId).max(32), repairHint: text(2048).optional(), evidenceRefs, recordedAt: time,
+});
+export type VerificationCheck = z.infer<typeof verificationCheckSchema>;
+export type VerificationPolicy = z.infer<typeof verificationPolicySchema>;
+export type VerificationCheckResult = z.infer<typeof verificationCheckResultSchema>;
+export type VerificationVerdict = z.infer<typeof verificationVerdictSchema>;
+export type VerificationFailure = z.infer<typeof verificationFailureSchema>;
+
 const base = { goalId: id, repoId: anchorRepoIdSchema, baseCommit: commitSchema, createdAt: time, updatedAt: time };
 export const goalRecordSchema = z.strictObject({
   ...base, objective: text(4096), acceptanceCriteria: z.array(text(1024)).max(64), guardrails: guardrailsSchema,
   status: z.enum(["active", "completed", "escalated", "failed", "canceled"]),
+  verification: verificationPolicySchema.optional(), operatorGuidance: text(2048).optional(),
   strategyRef: z.unknown().refine(value => Buffer.byteLength(canonicalJson(value)) <= 4096).optional(),
 });
 const names = z.array(text(128)).max(64);
@@ -46,6 +97,12 @@ export const taskRecordSchema = z.strictObject({
   effectClass: effect, requirements,
   state: z.enum(["pending", "leased", "verifying", "repairing", "escalated", "completed", "failed", "canceled"]),
   currentEpoch: z.int().positive(), activeAttemptId: id.optional(), latestMilestone: milestoneSchema.optional(),
+  candidateAttemptId: id.optional(), candidateHeadSha: commitSchema.optional(), candidateBundleDigest: sha256Schema.optional(),
+  candidateRef: text(512).regex(/^refs\/agentmesh\/attempts\/[\w-]+\/[\w-]+\/[\w-]+$/).optional(),
+  candidateWorkerPeerId: anchorPeerIdSchema.optional(), repairRound: z.int().nonnegative().optional(),
+  roundAttemptCount: z.int().nonnegative().optional(), verificationAttemptCount: z.int().nonnegative().optional(),
+  latestVerdictId: id.optional(), lastVerificationFailure: verificationFailureSchema.optional(),
+  operatorGuidance: text(2048).optional(),
   acceptedRef: text(512).regex(/^refs\/agentmesh\/accepted\/[\w-]+\/[\w-]+$/).optional(),
   acceptedHeadSha: commitSchema.optional(), attemptCount: z.int().nonnegative(),
 });
@@ -53,6 +110,7 @@ export const attemptRecordSchema = z.strictObject({
   attemptId: id, taskId: id, goalId: id, workerPeerId: anchorPeerIdSchema, epoch: z.int().positive(),
   leaseId: id, leaseExpiresAt: time, startedAt: time, lastHeartbeatAt: time, milestoneSeq: z.int().nonnegative(),
   latestHeadSha: commitSchema.optional(), latestBundleDigest: sha256Schema.optional(),
+  role: z.enum(["execution", "verification"]).optional(), independence: independence.optional(),
   status: z.enum(["running", "completed", "failed", "lease_expired", "fenced", "canceled"]),
   evidenceRefs: evidence.optional(), usage: z.record(text(64), z.number().nonnegative()).optional(),
 });
@@ -68,8 +126,9 @@ export const escalationRecordSchema = z.strictObject({
 export const ledgerStateSchema = z.strictObject({
   version: z.literal(1), goals: z.array(goalRecordSchema).max(256), tasks: z.array(taskRecordSchema).max(1024),
   attempts: z.array(attemptRecordSchema).max(4096), escalations: z.array(escalationRecordSchema).max(1024),
+  verdicts: z.array(verificationVerdictSchema).max(4096).default([]),
 }).refine(state => [state.goals.map(g => g.goalId), state.tasks.map(t => t.taskId), state.attempts.map(a => a.attemptId),
-  state.escalations.map(e => e.escalationId)].every(ids => new Set(ids).size === ids.length));
+  state.escalations.map(e => e.escalationId), state.verdicts.map(v => v.verdictId)].every(ids => new Set(ids).size === ids.length));
 export type GoalRecord = z.infer<typeof goalRecordSchema>;
 export type MilestoneRecord = z.infer<typeof milestoneSchema>;
 export type TaskRecord = z.infer<typeof taskRecordSchema>;
@@ -98,7 +157,7 @@ export class FileAnchorStorage implements AnchorStorage {
 
   static async snapshot(dir: string): Promise<LedgerState> {
     return await readOwnerFile(join(dir, "ledger.json"), ledgerStateSchema, maxBytes) ??
-      { version: 1, goals: [], tasks: [], attempts: [], escalations: [] };
+      { version: 1, goals: [], tasks: [], attempts: [], escalations: [], verdicts: [] };
   }
 
   static async open(dir: string) {

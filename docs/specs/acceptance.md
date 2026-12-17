@@ -61,18 +61,20 @@ See the [implementation gap analysis at 0d319bc](../architecture/implementation-
 | HF-09 | Registry, messages, diagnostics and audit expose no canary credentials or local paths; the audit attributes each decision. |
 | HF-10 | App identities cannot impersonate Google peers, inherit grants, rewrite signed history or reroute existing work. |
 
-### Delivery Anchor and autonomous failover (ADR-0012 — Phase 1–2 upcoming)
+### Delivery Anchor and autonomous failover (ADR-0012 — Phase 1 live-verified; Phase 2 `#82`–`#84` target)
 
-*Target gates under [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md); Phase 1 live two-Mac S1–S7 verified at `44a2300` ([Step 1D evidence](../architecture/design.md#step-1d-live-two-mac-chaos-evidence-2026-12-17)), while Phase 2–3 gates and live Paseo Cockpit visual sign-off remain open. Not yet bound into `docs/specs/bdd/*.feature` so the current 56-criterion BDD inventory stays unchanged.*
+*Target gates under [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md). Phase 1 (`16` Anchor tools) is live two-Mac S1–S7 verified at `44a2300` ([Step 1D evidence](../architecture/design.md#step-1d-live-two-mac-chaos-evidence-2026-12-17)); Phase 2 (`#82`–`#84`, target `19` Anchor tools, D1–D4) is a confirmed design target with Step 2A (`#82`) in progress (not yet implemented or live-verified), and Phase 3 gates remain open. Not yet bound into `docs/specs/bdd/*.feature` so the current 56-criterion BDD inventory stays unchanged.*
 
-- **Phase 1 — Delivery Anchor & Stock `google/agentmesh` `v0.4.0` Compatibility:**
-  - Always-On Delivery Anchor co-located with `agentmesh-one` persists authoritative Goal/Run/Task/Attempt state, monotonic fencing epochs, and heartbeat leases across worker/app restarts.
-  - Stock `v0.4.0` compatibility mode (`X-Peer-Id` + Anchor-signed lease/epoch tokens + durable `(sender, requestId)` deduplication) operates without `patches/agentmesh-node-peer-binding.patch`.
-  - Off-device Git milestone refs (`refs/agentmesh/<run>/<task>/<attempt>`) and `<512 KiB` SHA-256 artifact chunks survive worker disconnect below upstream `#1091`'s 1 MiB ceiling.
-- **Phase 2 — Autonomous Failover, Class B Fencing & Verification:**
-  - Class A heartbeat/lease expiry atomically increments the fencing epoch and auto-dispatches a replacement attempt from the latest pushed milestone ref with zero human stop confirmation; returning stale workers have late writes rejected or archived harmlessly.
-  - Class B mutations (PRs, merges, deploys) fail closed without current Anchor epoch, short-lived attenuated Biscuit credentials, and `egress://` policy enforcement.
-  - Non-Paseo `acp://` headless workers and `a2a://` experts join the owner's mesh alongside Paseo app-introduced hosts; autonomous verification runs bounded repair loops against executable criteria and escalates only on exceptions or final Class B review.
+- **Phase 1 — Delivery Anchor & Stock `google/agentmesh` `v0.4.0` Compatibility (live-verified `44a2300`):**
+  - Always-On Delivery Anchor co-located with `agentmesh-one` persists authoritative Goal/Run/Task/Attempt state, monotonic fencing epochs, and heartbeat leases across worker/app restarts (`S6`).
+  - Stock `v0.4.0` compatibility mode (`X-Peer-Id` + Anchor-signed lease/epoch tokens + durable `(sender, requestId)` deduplication) operates without `patches/agentmesh-node-peer-binding.patch` (`S1`).
+  - Off-device Git milestone refs (`refs/agentmesh/<run>/<task>/<attempt>`) and `<512 KiB` SHA-256 artifact chunks survive worker disconnect below upstream `#1091`'s 1 MiB ceiling (`S2`, `S3`), with Class A failover and Class B pre-approval/anti-replay guardrails verified (`S3`–`S5`).
+- **Phase 2 — Autonomous Verification, Bounded Repair & Cockpit UI (`#82`–`#84`; target, not yet implemented or live-verified):**
+  - **Step 2A (`#82`, in progress):** Anchor expands from `16` to `19` MCP tools (`anchor_claim_verification`, `anchor_submit_verdict`, `anchor_list_workers`); `LeaseToken.role` (`execution | verification`) fences execution vs. verification leases; Watchdog expires `verifying` leases; D2 `prefer_different_peer` selects `verifierPeerId !== producerPeerId` when another eligible peer is online (or annotates `same_peer_fresh_worktree` on sole-worker fallback; optional `strict_different_peer`); D3 enforces `maxRepairRounds = 2` independently of `maxAttempts = 3` (capped at `(maxRepairRounds + 1) * maxAttempts` within `maxWallClockMs`); and `anchor_resolve_escalation` handles all 5 escalation kinds (`budget_exhausted`, `business_ambiguity`, `policy_conflict`, `class_b_approval`, `result_review`).
+  - **Step 2B (`#83`, blocked by `#82`):** Paseo Bridge runs D1 `hybrid` isolated-worktree verification (`argv` commands with `shell: false` and Git hooks disabled, plus optional independent agent review; `command_only`/`agent_only` supported) and exposes Cockpit evidence/worker RPCs.
+  - **Step 2C (`#84`, blocked by `#83`):** Paseo `MeshScreen` adopts D4 `cockpit_tab` (`Cockpit | Overview | Teams | Machines | Settings`), `{ goalId, escalationId }` notification deep links, 5-kind exception inbox actions, and `settings.tsx` Anchor configuration / local identity inspection across desktop and compact layouts.
+- **Phase 3 — Multi-Node Admission & Class B `egress://` Hardening (target, not yet implemented):**
+  - Class B mutations (PRs, merges, deploys) enforce Anchor epoch, short-lived attenuated Biscuit credentials, and `egress://` policy end-to-end; non-Paseo `acp://` headless workers and `a2a://` experts join the owner's mesh alongside Paseo app-introduced hosts.
 
 ### Persistent teams
 

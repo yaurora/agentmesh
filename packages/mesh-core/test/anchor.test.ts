@@ -638,3 +638,114 @@ test("unsafe audit permissions and symlinks block mutations including watchdog t
     await assert.rejects(f.tick(), denied);
     assert.equal((await f.state(goalId)).attempts[0]?.status, "running");
   });
+
+test("version 1 ledgers without verification fields retain execution leases and load bounded defaults", async t => {
+  const f = await fixture(t);
+  const goalId = await f.setup([plan("A")]);
+  const { attempt } = await f.claim("a");
+  await f.anchor.stop();
+  const file = join(f.config.dataDir, "ledger.json");
+  const old = JSON.parse(await readFile(file, "utf8"));
+  delete old.verdicts;
+  delete old.goals[0].guardrails.maxRepairRounds;
+  delete old.tasks[0].roundAttemptCount;
+  delete old.attempts[0].role;
+  await writeFile(file, JSON.stringify(old));
+  await f.restart();
+  const state = await f.call<Snapshot & { verdicts: unknown[] }>("op", "get_goal_state", { goalId });
+  assert.deepEqual(state.verdicts, []);
+  assert.equal(state.goal.guardrails.maxRepairRounds, 2);
+  const { leaseTokens } = await f.call<{ leaseTokens: LeaseToken[] }>("a", "worker_heartbeat", { attempts: [lease(attempt)] });
+  assert.equal(leaseTokens[0]?.role, "execution");
+});
+
+test("only operators can list admitted worker freshness and removal tombstones", async t => {
+  const f = await fixture(t);
+  type List = { workers: { peerId: string; fresh: boolean }[]; removals: { peerId: string }[] };
+  await assert.rejects(f.call("a", "list_workers", {}), { status: 403 });
+  const list = () => f.call<List>("op", "list_workers", {});
+  assert.ok((await list()).workers.every(w => w.fresh));
+  f.advance(120_001);
+  await f.call("a", "worker_heartbeat", {});
+  assert.deepEqual((await list()).workers.map(w => w.fresh), [true, false]);
+  await f.call("op", "remove_worker", { peerId: "b" });
+  const result = await list();
+  assert.deepEqual(result.workers.map(w => w.peerId), ["a"]);
+  assert.equal(result.removals[0]?.peerId, "b");
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE KEY|privateKey|Bearer/);
+});
+
+test("Class B rejection cancels its running attempt and forbids retry overrides", async t => {
+  const f = await fixture(t);
+  const goalId = await f.setup([plan("B")]);
+  const { attempt } = await f.claim("a");
+  const escalationId = (await f.state(goalId)).escalations[0]!.escalationId;
+  const resolve = (decision: string) => f.call("op", "resolve_escalation", { escalationId, resolution: { decision } });
+  await assert.rejects(resolve("override_retry"), { status: 403 });
+  await resolve("reject");
+  const state = await f.state(goalId);
+  assert.equal(state.tasks[0]?.state, "canceled");
+  assert.equal(state.tasks[0]?.currentEpoch, 2);
+  assert.equal(state.tasks[0]?.activeAttemptId, undefined);
+  assert.equal(state.attempts[0]?.status, "canceled");
+  await assert.rejects(f.call("a", "worker_heartbeat", { attempts: [lease(attempt)] }), { code: "EPOCH_FENCED" });
+});
+
+test("legacy Class A completion without a current milestone cannot enter verification", async t => {
+  const f = await fixture(t);
+  const goalId = await f.setup([plan("A")]);
+  const { attempt } = await f.claim("a");
+  for (const flags of [{}, { verified: false }, { checksPassed: false }]) {
+    await assert.rejects(f.call("a", "complete_attempt", { ...lease(attempt), outcome: "completed", ...flags }),
+      { code: "CONFLICT", status: 409 });
+  }
+  const state = await f.state(goalId);
+  assert.equal(state.tasks[0]?.state, "leased");
+  assert.equal(state.tasks[0]?.currentEpoch, 1);
+  assert.equal(state.attempts[0]?.status, "running");
+});
+
+test("clarification and Class A policy override require explicit guidance and reject unrelated decisions", async t => {
+  const f = await fixture(t);
+  const goalId = await f.setup([plan("A"), plan("A"), plan("A")]);
+  const ids = Array.from({ length: 4 }, () => randomUUID());
+  await f.restart(state => {
+    state.tasks.forEach(task => {
+      task.state = "escalated";
+      task.roundAttemptCount = 2;
+      task.candidateAttemptId = randomUUID();
+      task.candidateHeadSha = task.acceptedHeadSha = base;
+      task.candidateRef = "refs/agentmesh/attempts/" + goalId + "/" + task.taskId + "/" + task.candidateAttemptId;
+      task.acceptedRef = "refs/agentmesh/accepted/" + goalId + "/" + task.taskId;
+    });
+    ids.forEach((escalationId, index) => {
+      const task = state.tasks[index];
+      state.escalations.push({ escalationId, goalId, ...(task ? { taskId: task.taskId } : {}),
+        kind: index === 1 ? "policy_conflict" : "business_ambiguity", status: "open",
+        createdAt: 1, summary: "input needed", evidenceRefs: [] });
+    });
+  });
+  const resolve = (index: number, decision: string, note?: string) =>
+    f.call("op", "resolve_escalation", { escalationId: ids[index], resolution: { decision, ...(note ? { note } : {}) } });
+  await assert.rejects(resolve(0, "approve"));
+  await assert.rejects(resolve(0, "clarify", "  "));
+  await assert.rejects(resolve(1, "override_retry"));
+  await resolve(0, "clarify", "Use the stable API");
+  await resolve(1, "override_retry", "Retry with test credentials");
+  await resolve(2, "cancel");
+  await resolve(3, "clarify", "Target Linux");
+  const state = await f.state(goalId);
+  assert.equal(state.goal.operatorGuidance, "Target Linux");
+  assert.equal(state.tasks[0]?.operatorGuidance, "Use the stable API");
+  assert.equal(state.tasks[1]?.operatorGuidance, "Retry with test credentials");
+  assert.equal(state.tasks[1]?.currentEpoch, 2);
+  assert.deepEqual(state.tasks.map(t => t.state), ["pending", "pending", "canceled"]);
+  assert.deepEqual(state.tasks.map(t => t.roundAttemptCount), [0, 0, 2]);
+  for (const task of state.tasks.slice(0, 2)) {
+    assert.equal(task.candidateAttemptId, undefined);
+    assert.equal(task.candidateHeadSha, undefined);
+    assert.equal(task.candidateRef, undefined);
+    assert.equal(task.acceptedRef, undefined);
+    assert.equal(task.acceptedHeadSha, undefined);
+  }
+});

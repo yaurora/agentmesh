@@ -42,5 +42,7 @@ export * from "./anchor/server.js";
 export { ensureOwnerDirectory, readOwnerBytes, readOwnerFile, writeOwnerBytes, writeOwnerFile } from "./anchor/storage.js";
 export * from "./anchor/client.js";
 export * from "./anchor/worker-client.js";
+export * from "./anchor/verifier-client.js";
+export { verdictInput } from "./anchor/kernel.js";
 export * from "./anchor/effects.js";
 export { checkWriteScope, snapshotWorktreeIfDirty, createMilestoneBundle, restoreMilestoneBundle } from "./anchor/worker-git.js";

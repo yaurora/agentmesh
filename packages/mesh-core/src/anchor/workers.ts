@@ -28,6 +28,10 @@ const registrySchema = z.strictObject({
 });
 export type AnchorWorker = z.infer<typeof workerSchema>;
 export type WorkerRemoval = z.infer<typeof removalSchema>;
+export const workerListSchema = z.strictObject({
+  workers: z.array(workerSchema.safeExtend({ fresh: z.boolean() })).max(256),
+  removals: registrySchema.shape.removals,
+});
 type Manifest = z.input<typeof anchorManifestSchema>;
 type State = z.infer<typeof registrySchema>;
 
@@ -105,6 +109,10 @@ export class AnchorWorkerRegistry {
   isFresh(peerId: string, maxAgeMs: number, now = Date.now()) {
     const worker = this.state.workers.find(w => w.peerId === peerId);
     return !!worker && now >= worker.lastHeartbeatAt && now - worker.lastHeartbeatAt <= maxAgeMs;
+  }
+
+  list() {
+    return structuredClone(this.state.workers);
   }
 
   listRemovals() {

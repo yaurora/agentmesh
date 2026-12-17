@@ -46,7 +46,10 @@ test("init-config and status expose no secrets and generated node settings suppo
   assert.equal((await rpc("initialize", { protocolVersion: "2025-11-25" })).protocolVersion, "2025-11-25");
   assert.deepEqual(await rpc("ping", {}), {});
   const tools = (await rpc("tools/list", {})).tools;
-  assert.equal(tools?.length, 16);
+  assert.equal(tools?.length, 19);
+  for (const name of ["anchor_list_workers", "anchor_claim_verification", "anchor_submit_verdict"]) {
+    assert.ok(tools.some(tool => tool.name === name));
+  }
   assert.ok(tools.some(tool => tool.name === "anchor_list_goals"));
   assert.ok(tools.some(tool => tool.name === "anchor_readmit_worker"));
   const request = signAnchorEnvelope(op, { senderPeerId: "operator", targetPeerId: "anchor", operation: "anchor_submit_goal",

@@ -19,7 +19,7 @@ export function assertClassAExecution(input: Pins & {
   gitAllowProtocol?: string; writeCredentialsPresent?: boolean; now?: number;
 }): LeaseToken {
   try {
-    const lease = verifyLeaseToken(input.leaseToken, input);
+    const lease = verifyLeaseToken(input.leaseToken, { ...input, expectedRole: "execution" });
     const path = relative(realpathSync(input.worktreeRoot), realpathSync(input.cwd));
     if (lease.effectClass === "A" && input.expectedAnchorPeerId === lease.anchorPeerId && input.expectedWorkerPeerId === lease.workerPeerId &&
         path.length > 0 && !isAbsolute(path) && path.split(sep)[0] !== ".." && input.gitAllowProtocol === "" &&
@@ -115,7 +115,7 @@ export class ClassBEffectGuard {
     leaseToken: unknown; action: ClassBAction; executeAction: (context: { actionDigest: string; epoch: number }) => Promise<R>;
   }): Promise<R> {
     return this.enqueue(async () => {
-      const lease = verifyLeaseToken(input.leaseToken, { ...this.pins, now: this.now() });
+      const lease = verifyLeaseToken(input.leaseToken, { ...this.pins, expectedRole: "execution", now: this.now() });
       if (lease.effectClass !== "B") throw new MeshError("FORBIDDEN", "Class B lease required.", 403);
       const actionDigest = computeClassBActionDigest(input.action);
       const { kind, approvedHeadSha } = input.action;
