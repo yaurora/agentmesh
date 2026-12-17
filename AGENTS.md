@@ -15,6 +15,7 @@ Zero-trust multi-machine SDLC delivery network plugin for Paseo (with a reusable
 - `docs/design/pulse-mesh.pen` — Editable 14-screen Pulse Mesh UI design system (`pen.dev` v2.21, Desktop + Mobile + Dark/Light tokens).
 - `GLOSSARY.md` — Canonical domain terms for mesh machines, teams, team members, sessions, repositories, team state and execution authority.
 - `docs/runbooks/m0.md` — Two-machine #3 validation and evidence collection using `scripts/m0.mjs` and its local contract tests in `test/m0.test.mjs`.
+- `docs/runbooks/step1d-live-chaos.md` — Two-Mac + Cloudflare Tunnel + stock `v0.4.0` Step 1D validation using `scripts/step1d-chaos.mjs` and its local contract tests in `test/step1d.test.mjs` (live two-Mac evidence open).
 - `docs/agents/` — Engineering skill configuration (GitHub issue tracker, triage labels, domain doc rules).
 
 ## Workspace layout
