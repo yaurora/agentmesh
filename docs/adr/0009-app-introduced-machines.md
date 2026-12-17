@@ -2,6 +2,8 @@
 
 **Accepted · 2026-12-16 · Design target, not implemented. Supersedes [ADR-0006](0006-consent-based-machine-connections.md) once delivered.**
 
+[ADR-0011](0011-hub-free-paseo-collaboration.md) proposes replacing the mesh challenge and notification dependency for hosts in an open app, retaining the same trust decision. It has not superseded this decision.
+
 ## Context
 
 [ADR-0006](0006-consent-based-machine-connections.md) connects machines through a Connect request, acceptance by the other owner, a trust level and per-machine project sharing. For one person's machines that repeats a decision already made: adding a host to the Paseo app gives the app full control of that daemon, including running agents. The [`paseo-mesh`](https://github.com/jtsang4/paseo-mesh) plugin shows that the plugin installations of every host in one app share a JavaScript runtime and can reach each other's hosts through a registry on `globalThis`. It also copies daemon passwords and relay keys between hosts, which this design avoids.

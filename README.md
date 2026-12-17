@@ -47,6 +47,8 @@ Windows defaults to loopback mTLS. Configure the node with its server certificat
 
 The plugin reads the daemon's `AGENTMESH_DATA_DIR` or the platform's default `agentmesh` configuration directory. The host settings can override the platform transport and node data directory. Run `npm run build` before running a single Seam 2 test with `node --test test/paseo/server.test.mjs` or `node --test test/paseo/client.test.mjs`. Use `npm run package:paseo` to stage a standalone plugin in `dist/paseo/`. Its server bundle contains the core and runtime dependencies. Check the staged package locally with `(cd dist/paseo && npm ci --omit=dev --ignore-scripts && npm pack --dry-run --ignore-scripts)`. The workspace source directory still needs monorepo dependencies.
 
+If the active installation points at `dist/paseo`, do not overwrite it for testing. Stage into an empty directory outside the checkout with `npm run package:paseo -- /absolute/path/to/candidate` and [verify the running build](docs/architecture/design.md#standalone-packaging) against that candidate. Run `npm run acceptance -- PL-02:core PL-02:paseo` for the [executable discovery examples](docs/specs/acceptance.md); the report separates simulated results from untested live evidence.
+
 In Paseo's **Agent Mesh** settings, save the host settings and use Doctor to check binaries, connectivity and static service configuration. The generated YAML maps `mcp://paseo` and `a2a://paseo-a2a` to `http://127.0.0.1:6780/mcp` and `/a2a`. Merge the two entries into the node's existing services only after the trust checks above. Both use `target_auth_path` pointing to `$PASEO_HOME/plugins/agentmesh/bridge.token` (default home `~/.paseo`). Keep the token private. See [service publication](docs/architecture/design.md#32-static-service-publication-agentmesh-nodeyaml) for details.
 
 Gateway wrapping and raw MCP injection are opt-in. Wrapped Codex requires the [Codex routing patch](docs/architecture/design.md#codex-gateway-routing) on the launching host. Follow the [pinned build steps](docs/architecture/design.md#peer-bound-task-credentials) and point Mesh settings at the resulting binary. Wrapping routes inference and does not isolate general network traffic. If a session must fail closed when the plugin is unavailable, require the plugin with `paseo plugin require agentmesh`.
@@ -64,6 +66,10 @@ Gateway wrapping and raw MCP injection are opt-in. Wrapped Codex requires the [C
 To find advertised egress destinations, use `mesh_discover_peers` with `{"type":"egress"}`. The Mesh screen lists destination hostnames for discovery only. Use a node that accepts all five service types. A rejected catalog query clears the snapshot.
 
 ## Documentation map
+
+- [Implementation gaps at `0d319bc`](docs/architecture/implementation-gaps.md) — Source, harness and release evidence by acceptance criterion.
+
+- [Product acceptance criteria and traceability](docs/specs/acceptance.md) — PRD and user stories mapped to [Gherkin scenarios](docs/specs/bdd/) and independent evidence gates.
 
 - [Persistent agent teams](docs/specs/agent-teams.md) — Target design for teams across the machines in one Paseo app, with placement, repositories, file exchange and machine-native providers.
 - [Distributed team state](docs/specs/distributed-team-state.md) — Offline updates, replica reconciliation and protected execution boundaries.
@@ -89,4 +95,5 @@ To find advertised egress destinations, use `mesh_discover_peers` with `{"type":
   - [ADR-0008 — Persistent agent teams across machines](docs/adr/0008-persistent-agent-teams.md)
   - [ADR-0009 — Machines introduced by the Paseo app](docs/adr/0009-app-introduced-machines.md)
   - [ADR-0010 — Run agents on each machine's own providers](docs/adr/0010-machine-native-providers.md)
+  - [ADR-0011 — Hub-free collaboration through Paseo (proposed)](docs/adr/0011-hub-free-paseo-collaboration.md)
 - [Agent Context (`AGENTS.md`)](AGENTS.md) — Repo navigation and working rules for coding agents (Antigravity, Codex).

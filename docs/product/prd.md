@@ -4,11 +4,13 @@
 - **Target v1 Platform:** Paseo (`>=0.21.3`, desktop/standalone/Docker daemon + Desktop/Web/Mobile clients)
 - **Underlying Mesh Transport:** [google/agentmesh](https://github.com/google/agentmesh) (`agentmesh-node`, `agentmesh-one` / control plane + router)
 - **Future Platforms (v2+):** Orca (`trusted-worker` plugin), standalone headless CLI adapter
-- **Last Updated:** 2026-12-16
+- **Last Updated:** 2026-12-17
 
 ---
 
 ## 1. Executive Summary & Problem Statement
+
+**Product-wide acceptance.** The [acceptance criteria and traceability index](../specs/acceptance.md) and [Given/When/Then specifications](../specs/bdd/) cover all functional requirements, non-functional requirements, user journeys, linked stories, non-goals and milestone gates. Assess current Google integrations, planned team capabilities, proposed app transport and deferred v2 interoperability separately. Scenario definitions are not execution evidence.
 
 **Product promise.** Give the team one goal. Let it use the tools, compute and project access that each trusted machine offers. Keep the goal, decisions and verified work available as agents and machines change.
 
@@ -140,7 +142,7 @@ The following platform journeys support those outcomes.
   - **Settings interaction.** Use host-backed choices for providers, models and projects. Show discovered peers and verified roles, preserve previously saved entries, and edit recovery permissions as individual rules. Allow explicit tool names alongside suggestions from pending requests. Keep access opt-in and surface validation before saving.
   - **Settings Screen (`defineSettings` host scope):** Configure non-secret settings (`agentmesh.sock` / TCP endpoint, resolved `agentmesh-node` absolute path override, published service names, allowed repos/workspaces for inbound tasks, default provider/profile for inbound A2A tasks, LLM `wrap` opt-in, and hybrid pairing policy: `off` | `manual-approval` | `tailscale-trusted-roles`). Keep secrets such as `bridge.token` strictly in `0600` daemon-local files outside `defineSettings`.
 - **FR-5.4 (Headless daemon readiness & agent cancellation):** Support unattended headless Paseo daemons where no UI or lifecycle hook has fired yet by lazily connecting to the local Paseo daemon via `@getpaseo/client` until a host-injected `PaseoApi` is captured. Implement remote task cancellation cleanly via `paseo agent stop <agentId>` (with explicit optional archival via `agent.archive()`), since `PaseoAgentHandle` in `@getpaseo/client@0.21.3` does not expose `cancel()`.
-- **FR-5.5 (Packaging & registry readiness):** Conform strictly to Paseo plugin layout (`paseo-plugin.json` with `requirements.paseo >=0.21.3`, `index.server.ts`, `index.client.tsx`, `client/`, `server/`, `shared/`, no root code modules, `OVERVIEW.md` free of install commands/marketing, English `media` screenshots) and ensure `@agentmesh/core` is packaged as a locked dependency (`npm-shrinkwrap.json` / `package-lock.json` + manifest `build`) or release-bundled into `server/` for standalone Git/npm/registry installation.
+- **FR-5.5 (Packaging & registry readiness):** Conform strictly to Paseo plugin layout (`paseo-plugin.json` with `requirements.paseo >=0.21.3`, `index.server.ts`, `index.client.tsx`, `client/`, `server/`, `shared/`, no root code modules, `OVERVIEW.md` free of install commands/marketing, English `media` screenshots) and ensure `@agentmesh/core` is packaged as a locked dependency (`npm-shrinkwrap.json` / `package-lock.json` + manifest `build`) or release-bundled into `server/` for standalone Git/npm/registry installation. For installation and reload evidence, compare the running build's source revision, package version and artifact digest with the intended candidate and record the daemon version. A running status or path alone cannot establish a match.
 - **Acceptance criteria:** UI renders cleanly on desktop wide layout and compact mobile layout with zero React Native / DOM audit violations; `tsc --noEmit` (without DOM lib) passes; `paseo plugin install` reaches `running` on Paseo `>=0.21.3`.
 
 ### FR-6: Hybrid Native Paseo Host Pairing (Tailscale & Paseo Relay)
@@ -189,6 +191,7 @@ The [redesign acceptance criteria](../specs/mesh-team-redesign.md#acceptance-cri
 The [agent teams specification](../specs/agent-teams.md) governs these requirements under [ADR-0008](../adr/0008-persistent-agent-teams.md), [ADR-0009](../adr/0009-app-introduced-machines.md) and [ADR-0010](../adr/0010-machine-native-providers.md). Until delivered, FR-5.2 and the FR-5.3 machine trust flow describe current behavior.
 
 - **FR-10.1 — Mesh machines.** Hosts in one Paseo app that run Agent Mesh introduce each other automatically, exchanging identities but never daemon credentials. Adding a host to the app is the only trust decision. Only mesh machines are listed, admitted or connectable. Removal is explicit.
+  - **Hub-free collaboration (target).** With two compatible installations online in one Paseo app, introduce both hosts and complete an approved cross-machine task without a separately managed AgentMesh hub, node enrollment or native host pairing. A running worker retains its result across app disconnect and reconciles once on reconnect. [ADR-0011](../adr/0011-hub-free-paseo-collaboration.md) proposes a transport; it is not release evidence.
 - **FR-10.2 — Capabilities.** Each mesh machine declares providers, models, modes, tools, skills, hardware and bound repositories to the others, without local paths or credentials. Every dispatch re-checks the receiving machine.
 - **FR-10.3 — Persistent teams.** A team outlives runs, can be assigned to several projects and holds members, the lead, report lines, process, tools, skills and memory as team state. A run pins the team revision it was approved with. Unset member settings come from the executing machine and are recorded per attempt.
 - **FR-10.4 — Members and placement.** A team member is one identity with many concurrent sessions across machines and providers. Each task runs in one session in its own worktree. Members pin machines or are placed by capability, never falling back to an ineligible machine.

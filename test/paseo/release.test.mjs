@@ -1,17 +1,35 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { artifactDigest, checkBuild, serverEntry } from "../../scripts/paseo-build.mjs";
 
 test("standalone release packs all runtime entries without a workspace or lifecycle scripts", t => {
   const cwd = mkdtempSync(join(tmpdir(), "mesh-pack-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  execFileSync(process.execPath, [resolve("scripts/package-paseo.mjs"), cwd]);
+  const build = JSON.parse(execFileSync(process.execPath, [resolve("scripts/package-paseo.mjs"), cwd]));
   const read = file => readFileSync(join(cwd, file), "utf8");
   const pkg = JSON.parse(read("package.json"));
   assert.equal(pkg.name, "@agentmesh/paseo");
+  assert.equal(build.version, pkg.version);
+  assert.match(build.revision, /^[a-f0-9]{40}(-dirty)?$/);
+  assert.equal(read("index.server.ts"), serverEntry(build));
+  const installed = mkdtempSync(join(tmpdir(), "mesh-installed-"));
+  t.after(() => rmSync(installed, { recursive: true, force: true }));
+  cpSync(cwd, installed, { recursive: true });
+  const message = "agentmesh-build " + JSON.stringify(build);
+  assert.equal(checkBuild(cwd, installed, message).status, "match");
+  assert.equal(checkBuild(cwd, installed, undefined).status, "unknown");
+  assert.equal(checkBuild(cwd, installed, "agentmesh-build {}").status, "unknown");
+  rmSync(join(installed, "client", "mesh-screen.tsx"));
+  assert.equal(checkBuild(cwd, installed, message).status, "mismatch");
+  const stale = { ...build, sha256: artifactDigest(installed, "index.server.ts") };
+  writeFileSync(join(installed, "index.server.ts"), serverEntry(stale));
+  assert.equal(checkBuild(cwd, installed, "agentmesh-build " + JSON.stringify(stale)).status, "mismatch");
+  cpSync(cwd, installed, { recursive: true });
+  assert.equal(checkBuild(cwd, installed, "agentmesh-build " + JSON.stringify(stale)).status, "mismatch");
   assert.equal(pkg.dependencies, undefined);
   assert.equal(pkg.scripts, undefined);
   // A user-level allowlist exported by npm test is invalid as a nested install flag.
