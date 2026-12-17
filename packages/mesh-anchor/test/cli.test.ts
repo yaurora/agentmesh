@@ -41,11 +41,13 @@ test("init-config and status expose no secrets and generated node settings suppo
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     });
     assert.equal(res.status, 200);
-    return (await res.json() as { result: { protocolVersion?: string; tools?: unknown[]; structuredContent?: unknown } }).result;
+    return (await res.json() as { result: { protocolVersion?: string; tools?: { name: string }[]; structuredContent?: unknown } }).result;
   }
   assert.equal((await rpc("initialize", { protocolVersion: "2025-11-25" })).protocolVersion, "2025-11-25");
   assert.deepEqual(await rpc("ping", {}), {});
-  assert.equal((await rpc("tools/list", {})).tools?.length, 14);
+  const tools = (await rpc("tools/list", {})).tools;
+  assert.equal(tools?.length, 15);
+  assert.ok(tools.some(tool => tool.name === "anchor_list_goals"));
   const request = signAnchorEnvelope(op, { senderPeerId: "operator", targetPeerId: "anchor", operation: "anchor_submit_goal",
     payload: { repoId: "repo", baseCommit: "a".repeat(40), objective: "green", acceptanceCriteria: [], guardrails: { allowedEffectClasses: ["A"] } } });
   const reply = await rpc("tools/call", { name: request.operation, arguments: request });

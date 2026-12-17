@@ -1,0 +1,322 @@
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
+import { z } from "zod";
+
+const uuid = z.uuid();
+const timestamp = z.int().nonnegative();
+const count = z.int().nonnegative();
+const text = (max: number) => z.string().min(1).max(max);
+const evidence = z.array(text(256)).max(64);
+const effect = z.enum(["A", "B"]);
+const anchorPeerId = z.string().regex(/^[\w-]{1,128}$/);
+const publicKey = z.string().regex(/^[A-Za-z0-9_-]{59}$/);
+const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
+const commit = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+const anchorRepoId = text(256)
+  .regex(/^[a-z0-9_-][a-z0-9_.-]*(?:\/[a-z0-9_-][a-z0-9_.-]*)*$/)
+  .refine(value => !value.includes("..") && !value.endsWith(".git"));
+const scopePath = text(512)
+  .regex(/^[\w.-]+(?:\/[\w.-]+)*$/)
+  .refine(path => path.split("/").every(part => !part.endsWith(".") && part.toLowerCase() !== ".git"));
+
+export const anchorRoleSchema = z.enum(["cockpit", "worker"]);
+export const anchorStatusSchema = z.enum(["disabled", "unconfigured", "ready", "unreachable"]);
+
+export const anchorGuardrailsSchema = z.strictObject({
+  maxAttempts: z.int().min(1).max(20).default(3),
+  maxWallClockMs: z.int().min(60_000).max(86_400_000).default(3_600_000),
+  leaseTtlMs: z.int().min(30_000).max(300_000).default(120_000),
+  leaseGraceMs: z.int().min(1_000).max(60_000).default(15_000),
+  allowedEffectClasses: z.array(effect).min(1).max(2)
+    .refine(items => new Set(items).size === items.length)
+    .default(["A"]),
+  allowedEgress: z.array(text(256)).max(64).default([]),
+});
+
+export const anchorGoalRecordSchema = z.strictObject({
+  goalId: uuid,
+  repoId: anchorRepoId,
+  baseCommit: commit,
+  createdAt: timestamp,
+  updatedAt: timestamp,
+  objective: text(4096),
+  acceptanceCriteria: z.array(text(1024)).max(64),
+  guardrails: anchorGuardrailsSchema,
+  status: z.enum(["active", "completed", "escalated", "failed", "canceled"]),
+  strategyRef: z.unknown().optional(),
+});
+
+const names = z.array(text(128)).max(64);
+export const anchorRequirementsSchema = z.strictObject({
+  os: text(64).optional(),
+  arch: text(64).optional(),
+  providers: names.optional(),
+  tools: names.optional(),
+  labels: names.optional(),
+  pinnedPeerId: anchorPeerId.optional(),
+});
+
+export const anchorMilestoneSchema = z.strictObject({
+  attemptId: uuid,
+  epoch: z.int().positive(),
+  seq: z.int().positive(),
+  headSha: commit,
+  baseSha: commit,
+  bundleDigest: sha256,
+  ref: text(512).regex(/^refs\/agentmesh\/(attempts|fenced)\/[\w-]+\/[\w-]+\/[\w-]+$/),
+  checksSummary: text(2048).optional(),
+  nextStep: text(2048).optional(),
+  pushedAt: timestamp,
+});
+
+export const anchorTaskRecordSchema = z.strictObject({
+  goalId: uuid,
+  repoId: anchorRepoId,
+  baseCommit: commit,
+  createdAt: timestamp,
+  updatedAt: timestamp,
+  taskId: uuid,
+  dependsOn: z.array(uuid).max(64),
+  writeScope: z.array(scopePath).max(256),
+  effectClass: effect,
+  requirements: anchorRequirementsSchema,
+  state: z.enum(["pending", "leased", "verifying", "repairing", "escalated", "completed", "failed", "canceled"]),
+  currentEpoch: z.int().positive(),
+  activeAttemptId: uuid.optional(),
+  latestMilestone: anchorMilestoneSchema.optional(),
+  acceptedRef: text(512).regex(/^refs\/agentmesh\/accepted\/[\w-]+\/[\w-]+$/).optional(),
+  acceptedHeadSha: commit.optional(),
+  attemptCount: z.int().nonnegative(),
+});
+
+export const anchorAttemptRecordSchema = z.strictObject({
+  attemptId: uuid,
+  taskId: uuid,
+  goalId: uuid,
+  workerPeerId: anchorPeerId,
+  epoch: z.int().positive(),
+  leaseId: uuid,
+  leaseExpiresAt: timestamp,
+  startedAt: timestamp,
+  lastHeartbeatAt: timestamp,
+  milestoneSeq: z.int().nonnegative(),
+  latestHeadSha: commit.optional(),
+  latestBundleDigest: sha256.optional(),
+  status: z.enum(["running", "completed", "failed", "lease_expired", "fenced", "canceled"]),
+  evidenceRefs: evidence.optional(),
+  usage: z.record(text(64), z.number().nonnegative()).optional(),
+});
+
+export const anchorResolutionSchema = z.strictObject({
+  epoch: z.int().positive().optional(),
+  decision: text(128),
+  approvedHeadSha: commit.optional(),
+  actionDigest: sha256.optional(),
+  note: text(2048).optional(),
+});
+
+export const anchorEscalationRecordSchema = z.strictObject({
+  escalationId: uuid,
+  goalId: uuid,
+  taskId: uuid.optional(),
+  kind: z.enum(["business_ambiguity", "budget_exhausted", "policy_conflict", "class_b_approval", "result_review"]),
+  summary: text(2048),
+  evidenceRefs: evidence,
+  status: z.enum(["open", "resolved"]),
+  createdAt: timestamp,
+  resolvedAt: timestamp.optional(),
+  resolvedBy: anchorPeerId.optional(),
+  resolution: anchorResolutionSchema.optional(),
+});
+
+const repositoryIdSchema = z.string().min(3).max(256).refine(
+  v => /^[a-z0-9.-]+\/[a-z0-9._/-]+$/.test(v) && !v.startsWith("/") && !v.includes("..") && !v.includes("@"),
+  "Use a normalized repository ID (host/owner/repo) without local paths or credentials.",
+);
+
+const providerCapabilitySchema = z.strictObject({
+  id: z.string().regex(/^[\w.-]{1,64}$/),
+  ready: z.boolean(),
+  models: z.array(z.string().regex(/^[\w.:/-]{1,128}$/)).max(128),
+  modes: z.array(z.string().regex(/^[\w.-]{1,64}$/)).max(32),
+  defaultModel: z.string().regex(/^[\w.:/-]{1,128}$/).optional(),
+});
+
+export const anchorWorkerManifestSchema = z.strictObject({
+  peerId: anchorPeerId,
+  os: z.string().regex(/^[\w.-]{1,64}$/),
+  arch: z.string().regex(/^[\w.-]{1,64}$/),
+  hardware: z.array(z.string().min(1).max(64)).max(32).default([]),
+  providers: z.array(providerCapabilitySchema).max(32),
+  tools: z.array(z.string().regex(/^[\w.:-]{1,64}$/)).max(128).default([]),
+  skills: z.array(z.string().regex(/^[\w.:-]{1,64}$/)).max(128).default([]),
+  repositories: z.array(repositoryIdSchema).max(256).default([]),
+  load: z.strictObject({
+    active: z.int().min(0).max(1024),
+    max: z.int().min(1).max(1024),
+  }),
+  allowClone: z.boolean().default(false),
+  updatedAt: timestamp,
+  labels: z.array(text(128)).max(64).optional(),
+});
+
+export const anchorGoalSummarySchema = anchorGoalRecordSchema.pick({
+  goalId: true,
+  repoId: true,
+  baseCommit: true,
+  status: true,
+  createdAt: true,
+  updatedAt: true,
+}).extend({
+  objectivePreview: z.string().max(240),
+  openEscalationCount: count,
+  taskCounts: z.strictObject({
+    pending: count,
+    leased: count,
+    verifying: count,
+    repairing: count,
+    completed: count,
+    escalated: count,
+    failed: count,
+    canceled: count,
+  }),
+});
+
+export const anchorActiveWorkerAttemptSchema = z.strictObject({
+  agentId: text(256),
+  attemptId: uuid,
+  taskId: uuid,
+  goalId: uuid,
+  epoch: z.int().positive(),
+  leaseExpiresAt: timestamp,
+  lastPushedHeadSha: commit,
+});
+
+export const anchorRecentFailoverSchema = anchorAttemptRecordSchema.pick({
+  attemptId: true,
+  goalId: true,
+  taskId: true,
+  workerPeerId: true,
+  epoch: true,
+  lastHeartbeatAt: true,
+}).extend({
+  status: z.enum(["lease_expired", "fenced"]),
+});
+
+export const anchorEventSchema = z.strictObject({
+  streamId: uuid,
+  revision: count,
+  anchorStatus: anchorStatusSchema,
+  role: anchorRoleSchema,
+  goals: z.array(anchorGoalSummarySchema).max(100),
+  openEscalations: z.array(anchorEscalationRecordSchema).max(100),
+  activeWorkerAttempts: z.array(anchorActiveWorkerAttemptSchema).max(64),
+  recentFailovers: z.array(anchorRecentFailoverSchema).max(50),
+});
+
+const plannedTaskInputSchema = z.strictObject({
+  taskId: uuid,
+  dependsOn: z.array(uuid).max(64).default([]),
+  writeScope: z.array(scopePath).max(256),
+  effectClass: effect,
+  requirements: anchorRequirementsSchema.default({}),
+});
+
+export const anchorIdentityRpc = defineRpc({
+  name: "mesh.anchor.identity",
+  input: z.strictObject({}),
+  output: z.strictObject({
+    peerId: z.string().nullable(),
+    publicKey: z.string(),
+    role: anchorRoleSchema,
+    anchorConfigured: z.boolean(),
+    anchorPeerId: z.string().nullable(),
+  }),
+});
+
+export const anchorSubmitGoalRpc = defineRpc({
+  name: "mesh.anchor.submit-goal",
+  input: z.strictObject({
+    goalId: uuid.optional(),
+    repoId: anchorRepoId,
+    baseCommit: commit,
+    objective: text(4096),
+    acceptanceCriteria: z.array(text(1024)).max(64),
+    guardrails: anchorGuardrailsSchema.optional(),
+    tasks: z.array(plannedTaskInputSchema).max(1024).optional(),
+  }),
+  output: z.strictObject({
+    goalId: uuid,
+    status: anchorGoalRecordSchema.shape.status,
+    taskIds: z.array(uuid).max(1024),
+  }),
+});
+
+export const anchorGoalStateRpc = defineRpc({
+  name: "mesh.anchor.goal-state",
+  input: z.strictObject({ goalId: uuid }),
+  output: z.strictObject({
+    goal: anchorGoalRecordSchema,
+    tasks: z.array(anchorTaskRecordSchema).max(1024),
+    attempts: z.array(anchorAttemptRecordSchema).max(4096),
+    escalations: z.array(anchorEscalationRecordSchema).max(1024),
+  }),
+});
+
+export const anchorResolveEscalationRpc = defineRpc({
+  name: "mesh.anchor.resolve-escalation",
+  input: z.strictObject({
+    escalationId: uuid,
+    resolution: anchorResolutionSchema.omit({ epoch: true }),
+    maxAttempts: z.int().min(1).max(20).optional(),
+  }),
+  output: anchorEscalationRecordSchema,
+});
+
+export const anchorCancelGoalRpc = defineRpc({
+  name: "mesh.anchor.cancel-goal",
+  input: z.strictObject({ goalId: uuid }),
+  output: z.strictObject({
+    goalId: uuid,
+    status: z.literal("canceled"),
+  }),
+});
+
+export const anchorRegisterWorkerRpc = defineRpc({
+  name: "mesh.anchor.register-worker",
+  input: z.strictObject({
+    peerId: anchorPeerId,
+    publicKey,
+    manifest: anchorWorkerManifestSchema,
+  }),
+  output: z.strictObject({
+    peerId: anchorPeerId,
+    registeredAt: timestamp,
+  }),
+});
+
+export const anchorRemoveWorkerRpc = defineRpc({
+  name: "mesh.anchor.remove-worker",
+  input: z.strictObject({ peerId: anchorPeerId }),
+  output: z.strictObject({
+    peerId: anchorPeerId,
+    by: anchorPeerId,
+    removedAt: timestamp,
+  }),
+});
+
+export const anchorEvents = defineSubscription({
+  name: "mesh.anchor.events",
+  input: z.strictObject({}),
+  event: anchorEventSchema,
+});
+
+export type AnchorRole = z.output<typeof anchorRoleSchema>;
+export type AnchorStatus = z.output<typeof anchorStatusSchema>;
+export type AnchorGoalRecord = z.output<typeof anchorGoalRecordSchema>;
+export type AnchorTaskRecord = z.output<typeof anchorTaskRecordSchema>;
+export type AnchorAttemptRecord = z.output<typeof anchorAttemptRecordSchema>;
+export type AnchorEscalationRecord = z.output<typeof anchorEscalationRecordSchema>;
+export type AnchorGoalSummary = z.output<typeof anchorGoalSummarySchema>;
+export type AnchorActiveWorkerAttempt = z.output<typeof anchorActiveWorkerAttemptSchema>;
+export type AnchorRecentFailover = z.output<typeof anchorRecentFailoverSchema>;
+export type AnchorEvent = z.output<typeof anchorEventSchema>;

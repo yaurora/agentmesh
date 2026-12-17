@@ -71,6 +71,7 @@ export const ledgerStateSchema = z.strictObject({
 }).refine(state => [state.goals.map(g => g.goalId), state.tasks.map(t => t.taskId), state.attempts.map(a => a.attemptId),
   state.escalations.map(e => e.escalationId)].every(ids => new Set(ids).size === ids.length));
 export type GoalRecord = z.infer<typeof goalRecordSchema>;
+export type MilestoneRecord = z.infer<typeof milestoneSchema>;
 export type TaskRecord = z.infer<typeof taskRecordSchema>;
 export type AttemptRecord = z.infer<typeof attemptRecordSchema>;
 export type EscalationRecord = z.infer<typeof escalationRecordSchema>;

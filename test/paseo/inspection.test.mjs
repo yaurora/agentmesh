@@ -8,7 +8,7 @@ test("mesh host settings default to no projects and accept only non-secret local
   const { definition } = await serverHost(t);
   assert.equal(definition.id, "mesh");
   assert.equal(definition.scope, "host");
-  assert.equal(definition.version, 2);
+  assert.equal(definition.version, 3);
   assert.deepEqual(definition.schema.parse({}), {
     nodeTransport: "auto", nodePort: 8080, nodeDataDir: null,
     bridgePort: 6780, paseoPort: null, allowedProjectIds: [], recovery: [],

@@ -13,8 +13,8 @@ export function conflict(): never { throw new MeshError("CONFLICT", "Conflicting
 function stale(): never { throw new MeshError("EPOCH_FENCED", "Attempt lease is stale or fenced.", 409); }
 export const goalKey = z.strictObject({ goalId: z.uuid() });
 const taskPlan = taskRecordSchema.pick({ taskId: true, dependsOn: true, writeScope: true, effectClass: true, requirements: true });
-const plan = goalKey.extend({ tasks: z.array(taskPlan).min(1).max(1024) });
-const submit = goalRecordSchema.omit({ status: true, createdAt: true, updatedAt: true }).extend({ goalId: z.uuid().optional() });
+export const plan = goalKey.extend({ tasks: z.array(taskPlan).min(1).max(1024) });
+export const submit = goalRecordSchema.omit({ status: true, createdAt: true, updatedAt: true }).extend({ goalId: z.uuid().optional() });
 export const leaseKey = attemptRecordSchema.pick({ attemptId: true, leaseId: true, epoch: true });
 export const heartbeat = z.strictObject({ attempts: z.array(leaseKey).max(64).default([]) });
 export const push = leaseKey.extend(milestoneSchema.pick({
@@ -28,7 +28,7 @@ export const completion = leaseKey.extend({
 export const verifyEpoch = z.strictObject({
   leaseToken: z.unknown(), approvedHeadSha: commitSchema.optional(), actionDigest: sha256Schema.optional(),
 });
-const resolveInput = z.strictObject({
+export const resolveInput = z.strictObject({
   escalationId: z.uuid(), resolution: resolutionSchema.omit({ epoch: true }), maxAttempts: z.int().min(1).max(20).optional(),
 });
 
