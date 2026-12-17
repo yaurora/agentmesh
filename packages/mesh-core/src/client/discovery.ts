@@ -1,5 +1,5 @@
 import { isIP } from "node:net";
-import { TaskAccess } from "./credentials.js";
+import type { CredentialMode } from "./credentials.js";
 import { callMcp } from "../mcp/client.js";
 import { exchange, type A2ARequest } from "../a2a/client.js";
 import { invalidResponse, MeshError } from "./errors.js";
@@ -112,19 +112,17 @@ export class AgentMeshClient {
     return evidence.roles;
   }
 
-  async callMcp(peer: string, service: string, name: string, args: Record<string, unknown>, onDispatch?: () => void) {
+  async callMcp(peer: string, service: string, name: string, args: Record<string, unknown>, onDispatch?: () => void,
+                credentialMode?: CredentialMode) {
     const status = this.status();
     if (!status.ready) throw status.error ?? new MeshError("UNREADY", "Wait for mesh discovery.");
     const options = await connect(this.#config);
     await request(options, "/readyz", AbortSignal.timeout(5000));
-    if (!("meshTaskId" in args)) return callMcp(options, peer, service, name, args);
-    const access = new TaskAccess(peer, "mcp", service, name);
-    try {
-      const scoped = await access.authorize(options, `/mesh/${peer}/mcp/${service}`);
-      return await callMcp(scoped, peer, service, name, args, onDispatch);
-    } finally {
-      await access.revoke();
+    if (credentialMode === "stock-v04" && args.senderPeerId !== status.localPeerId) {
+      throw new MeshError("FORBIDDEN", "Stock MCP requires a locally signed anchor request.", 403);
     }
+    const mode = credentialMode === undefined && "meshTaskId" in args ? "peer-bound-tar" : credentialMode;
+    return callMcp(options, peer, service, name, args, mode ? onDispatch : undefined, mode);
   }
 
   /** Launch hooks only need readiness and identity, regardless of catalog size. */

@@ -2,6 +2,8 @@ import { request as http, type IncomingMessage } from "node:http";
 import { request as https, type RequestOptions } from "node:https";
 import { httpError, invalidResponse, MeshError } from "./errors.js";
 
+export type CredentialMode = "peer-bound-tar" | "stock-v04";
+
 const lifetime = 300;
 const biscuit = "urn:agentmesh:params:oauth:token-type:biscuit";
 
@@ -39,17 +41,21 @@ async function post(options: RequestOptions, path: string, form: Record<string, 
   }
 }
 
-// Require the node's peer-bound TAR extension as well as the local route check.
+// Only explicit stock callers may omit peer binding. Both modes enforce the local route.
 // Keep the token only for this RPC or stream, never in the durable task record.
 export class TaskAccess {
   #active: { value: string; until: number; options: RequestOptions } | undefined;
   constructor(private readonly peer: string, private readonly protocol: "mcp" | "a2a",
-              private readonly service: string, private readonly tool?: string) {
+              private readonly service: string, private readonly tool?: string,
+              private readonly mode: CredentialMode = "peer-bound-tar") {
+    if (mode !== "peer-bound-tar" && mode !== "stock-v04") invalidResponse();
+    if (tool !== undefined && (typeof tool !== "string" || !/^[\w-][\w.-]{0,127}$/.test(tool))) invalidResponse();
     if (!/^[\w-]+$/.test(peer) || !/^[\w-][\w.-]*$/.test(service)) invalidResponse();
   }
 
   async authorize(options: RequestOptions, path: string): Promise<RequestOptions> {
     const root = `/mesh/${this.peer}/${this.protocol}/${this.service}`;
+    if (/\.\.|[\\#\x00-\x1f\x7f]|%(?:2e|2f|5c)/i.test(path)) invalidResponse();
     if (path !== root && !path.startsWith(root + "/") && !path.startsWith(root + "?")) invalidResponse();
     if (!this.#active || this.#active.until <= Date.now()) {
       await this.revoke();
@@ -57,13 +63,16 @@ export class TaskAccess {
       const token = await post(options, "/oauth/token", {
         grant_type: "urn:ietf:params:oauth:grant-type:token-exchange", seal: "true",
         options: JSON.stringify({
-          name: "agentmesh-task", target_peer_id: this.peer, expire_time: new Date(start + lifetime * 1000).toISOString(),
+          name: "agentmesh-task",
+          ...(this.mode === "peer-bound-tar" ? { target_peer_id: this.peer } : {}),
+          expire_time: new Date(start + lifetime * 1000).toISOString(),
           rules: [{ allowed_services: [this.protocol + "://" + this.service],
             operation: this.tool ? { allowed_tools: [this.tool] } : { allowed_methods: ["GET", "POST"] } }],
         }),
       });
       if (!token) invalidResponse();
-      if (token.peer !== this.peer) {
+      if (Buffer.from(token.value, "base64").toString("base64") !== token.value) invalidResponse();
+      if ((this.mode === "peer-bound-tar" || token.peer !== undefined) && token.peer !== this.peer) {
         await post(options, "/oauth/revoke", { token: token.value });
         throw new MeshError("INVALID_TOKEN", "The node did not confirm the target peer. Check peer-bound task credential support.");
       }

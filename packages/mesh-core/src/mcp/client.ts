@@ -1,9 +1,31 @@
+import { verifyAnchorEnvelope } from "../anchor/envelope.js";
+import { TaskAccess, type CredentialMode } from "../client/credentials.js";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
 import { httpError, invalidResponse, MeshError } from "../client/errors.js";
 import { object } from "./inspection.js";
 
-export async function callMcp(options: RequestOptions, peer: string, service: string, name: string, args: Record<string, unknown>, onDispatch?: () => void) {
+export async function callMcp(options: RequestOptions, peer: string, service: string, name: string, args: Record<string, unknown>, onDispatch?: () => void,
+                              credentialMode?: CredentialMode) {
+  if (credentialMode === undefined) return invokeMcp(options, peer, service, name, args, onDispatch);
+  if (credentialMode !== "peer-bound-tar" && credentialMode !== "stock-v04") invalidResponse();
+  if (credentialMode === "stock-v04") {
+    if ("meshTaskId" in args || typeof args.senderPublicKey !== "string") {
+      throw new MeshError("FORBIDDEN", "Stock MCP requires a signed anchor request.", 403);
+    }
+    // Check outbound integrity and dispatch the parsed snapshot. The receiver enforces its own pin.
+    args = verifyAnchorEnvelope(args, { expectedSenderPublicKey: args.senderPublicKey, expectedTargetPeerId: peer });
+  }
+  const access = new TaskAccess(peer, "mcp", service, name, credentialMode);
+  try {
+    const scoped = await access.authorize(options, `/mesh/${peer}/mcp/${service}`);
+    return await invokeMcp(scoped, peer, service, name, args, onDispatch);
+  } finally {
+    await access.revoke();
+  }
+}
+
+async function invokeMcp(options: RequestOptions, peer: string, service: string, name: string, args: Record<string, unknown>, onDispatch?: () => void) {
   if (!/^[\w-]+$/.test(peer) || !/^[\w-][\w.-]*$/.test(service)) invalidResponse();
   const path = `/mesh/${peer}/mcp/${service}`;
   const send = options.socketPath ? httpRequest : httpsRequest;

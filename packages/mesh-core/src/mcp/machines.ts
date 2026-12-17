@@ -33,7 +33,7 @@ const removedRecordSchema = z.strictObject({
 
 const persistedSchema = z.strictObject({
   machines: z.array(machineRecordSchema).max(256),
-  removed: z.array(removedRecordSchema).max(512),
+  removed: z.array(removedRecordSchema.extend({ cleared: z.boolean().optional() })).max(512),
 });
 
 const introRequestSchema = z.strictObject({
@@ -58,12 +58,17 @@ const introReplySchema = z.strictObject({
   nonce: z.uuid(),
   ok: z.boolean(),
   serverId: serverIdSchema.optional(),
-  removed: z.array(z.strictObject({ peerId: peerIdSchema, removedAt: z.number().int().nonnegative(), by: peerIdSchema })).optional(),
+  removed: z.array(z.strictObject({ peerId: peerIdSchema, removedAt: z.number().int().nonnegative(), by: peerIdSchema })).max(512).optional(),
 });
 
 export type MeshMachineRecord = z.infer<typeof machineRecordSchema>;
 export type RemovedMachineRecord = z.infer<typeof removedRecordSchema>;
 export type IntroMethod = z.infer<typeof methodSchema>;
+type Membership = {
+  machines: Map<string, MeshMachineRecord>;
+  tombstones: Map<string, RemovedMachineRecord & { cleared?: boolean | undefined }>;
+};
+
 export interface IntroNotification {
   local: string;
   peerId: string;
@@ -93,8 +98,8 @@ function deny(message = "Peer is not an admitted mesh machine."): never {
  * Exchanges only verified peer/server identities over mTLS challenges — never credentials.
  */
 export class MeshMachines implements PeerAccess {
-  private readonly machines = new Map<string, MeshMachineRecord>();
-  private readonly tombstones = new Map<string, RemovedMachineRecord>();
+  private machines: Membership["machines"] = new Map();
+  private tombstones: Membership["tombstones"] = new Map();
   private readonly pendingNotifications = new Map<string, IntroNotification>();
   private readonly outgoingNotifications = new Map<string, string>();
   private readonly notificationListeners = new Set<(note: IntroNotification) => void>();
@@ -155,13 +160,30 @@ export class MeshMachines implements PeerAccess {
     return snapshot.peers;
   }
 
-  private persist(mutate: () => void) {
+  private requireNotRemoved(local: string, peerId: string) {
+    const removal = this.tombstones.get(key(local, peerId));
+    if (removal && !removal.cleared) deny("Machine was explicitly removed.");
+  }
+
+  /** Local operator action only. A new introduction is still required. */
+  async clearRemoval(local: string, peerId: string) {
+    this.requireLocal(local);
+    const id = key(local, peerIdSchema.parse(peerId));
+    await this.persist(({ tombstones }) => {
+      // Allow a fresh introduction, but suppress legacy grants until it commits.
+      const removal = tombstones.get(id);
+      if (removal) tombstones.set(id, { ...removal, cleared: true });
+    });
+  }
+
+  private persist(mutate: (draft: Membership) => void) {
     const next = this.writes.then(async () => {
       if (this.stopped) deny("Mesh machine store is closed.");
-      mutate();
+      const draft = { machines: new Map(this.machines), tombstones: new Map(this.tombstones) };
+      mutate(draft);
       const payload = persistedSchema.parse({
-        machines: [...this.machines.values()],
-        removed: [...this.tombstones.values()],
+        machines: [...draft.machines.values()],
+        removed: [...draft.tombstones.values()],
       });
       const temp = `${this.path}.${randomUUID()}`;
       try {
@@ -171,6 +193,13 @@ export class MeshMachines implements PeerAccess {
         await rename(temp, this.path);
       } finally {
         await rm(temp, { force: true });
+      }
+      this.machines = draft.machines;
+      this.tombstones = draft.tombstones;
+      for (const [id, removal] of this.tombstones) {
+        if (removal.cleared) continue;
+        this.pendingNotifications.delete(id);
+        this.outgoingNotifications.delete(id);
       }
       this.notifyChange();
     });
@@ -186,7 +215,8 @@ export class MeshMachines implements PeerAccess {
 
   removed(local: string): RemovedMachineRecord[] {
     return [...this.tombstones.values()]
-      .filter(r => r.local === local)
+      .filter(r => r.local === local && !r.cleared)
+      .map(({ local, peerId, removedAt, by }) => ({ local, peerId, removedAt, by }))
       .sort((a, b) => b.removedAt - a.removedAt);
   }
 
@@ -238,6 +268,7 @@ export class MeshMachines implements PeerAccess {
     const service = serviceSchema.parse(input.service ?? this.service);
     const method = methodSchema.parse(input.method ?? "registry");
     if (peerId === local) deny("Cannot introduce a host to itself.");
+    this.requireNotRemoved(local, peerId);
     const peers = this.requireLocal(local);
     await this.client.refresh().catch(() => {});
     const discovered = this.client.snapshot({ type: "mcp" }).peers.find(
@@ -267,13 +298,14 @@ export class MeshMachines implements PeerAccess {
       introducedBy: method,
       verifiedAt: now,
     });
-    await this.persist(() => {
-      this.tombstones.delete(key(local, peerId));
-      this.machines.set(key(local, peerId), record);
+    await this.persist(draft => {
+      this.requireNotRemoved(local, peerId);
+      draft.tombstones.delete(key(local, peerId));
+      draft.machines.set(key(local, peerId), record);
       if (reply.removed) {
         for (const r of reply.removed) {
           if (r.peerId !== peerId && r.peerId !== local) {
-            this.applyTombstone(local, r.peerId, r.removedAt, r.by);
+            this.applyTombstone(draft, local, r.peerId, r.removedAt, r.by);
           }
         }
       }
@@ -294,6 +326,7 @@ export class MeshMachines implements PeerAccess {
     const serverId = serverIdSchema.parse(input.serverId);
     if (peerId === local) deny("Cannot introduce a host to itself.");
     this.requireLocal(local);
+    this.requireNotRemoved(local, peerId);
     const nonce = randomUUID();
     const requestId = randomUUID();
     this.outgoingNotifications.set(key(local, peerId), requestId);
@@ -329,6 +362,7 @@ export class MeshMachines implements PeerAccess {
     const pending = this.pendingNotifications.get(key(local, peerId));
     if (!pending || pending.requestId !== requestId) deny("No matching pending introduction notification.");
     this.requireLocal(local);
+    this.requireNotRemoved(local, peerId);
     const nonce = randomUUID();
     const reply = introReplySchema.parse(await this.client.callMcp(peerId, pending.service, "mesh_machine_intro", {
       operation: "accept-intro",
@@ -338,17 +372,18 @@ export class MeshMachines implements PeerAccess {
     if (!reply.ok || reply.from !== peerId || reply.to !== local || reply.nonce !== nonce) {
       deny("Peer did not confirm notification introduction.");
     }
-    this.pendingNotifications.delete(key(local, peerId));
     const now = Date.now();
     const record: MeshMachineRecord = machineRecordSchema.parse({
       local, peerId, ...(pending.serverId ? { serverId: pending.serverId } : {}),
       name: pending.name, service: pending.service,
       introducedAt: now, introducedBy: "notification", verifiedAt: now,
     });
-    await this.persist(() => {
-      this.tombstones.delete(key(local, peerId));
-      this.machines.set(key(local, peerId), record);
+    await this.persist(draft => {
+      this.requireNotRemoved(local, peerId);
+      draft.tombstones.delete(key(local, peerId));
+      draft.machines.set(key(local, peerId), record);
     });
+    if (this.pendingNotifications.get(key(local, peerId)) === pending) this.pendingNotifications.delete(key(local, peerId));
     return record;
   }
 
@@ -367,10 +402,8 @@ export class MeshMachines implements PeerAccess {
     const tombstone: RemovedMachineRecord = removedRecordSchema.parse({
       local, peerId, removedAt: now, by: local,
     });
-    await this.persist(() => {
-      this.machines.delete(key(local, peerId));
-      this.pendingNotifications.delete(key(local, peerId));
-      this.tombstones.set(key(local, peerId), tombstone);
+    await this.persist(draft => {
+      this.applyTombstone(draft, local, peerId, now, local);
     });
 
     // Propagate removal best-effort to the removed peer and every other reachable mesh machine.
@@ -390,13 +423,12 @@ export class MeshMachines implements PeerAccess {
     return tombstone;
   }
 
-  private applyTombstone(local: string, peerId: string, removedAt: number, by: string) {
+  private applyTombstone(draft: Membership, local: string, peerId: string, removedAt: number, by: string) {
     const id = key(local, peerId);
-    const prior = this.tombstones.get(id);
+    const prior = draft.tombstones.get(id);
     if (prior && prior.removedAt >= removedAt) return;
-    this.machines.delete(id);
-    this.pendingNotifications.delete(id);
-    this.tombstones.set(id, removedRecordSchema.parse({ local, peerId, removedAt, by }));
+    draft.machines.delete(id);
+    draft.tombstones.set(id, removedRecordSchema.parse({ local, peerId, removedAt, by }));
   }
 
   /** Inbound MCP handler for mesh_machine_intro on the authenticated bridge. */
@@ -406,6 +438,7 @@ export class MeshMachines implements PeerAccess {
     const local = this.localPeer();
     if (!local || local !== msg.to) deny();
 
+    this.requireNotRemoved(local, caller);
     const localTombstones = this.removed(local).map(({ peerId, removedAt, by }) => ({ peerId, removedAt, by }));
 
     if (msg.operation === "challenge") {
@@ -440,17 +473,18 @@ export class MeshMachines implements PeerAccess {
 
     if (msg.operation === "accept-intro") {
       if (!msg.requestId || this.outgoingNotifications.get(key(local, caller)) !== msg.requestId) deny();
-      this.outgoingNotifications.delete(key(local, caller));
       const now = Date.now();
       const record: MeshMachineRecord = machineRecordSchema.parse({
         local, peerId: caller, ...(msg.serverId ? { serverId: msg.serverId } : {}),
         name: this.peerLabel(local, caller, msg.name), service: msg.sourceService,
         introducedAt: now, introducedBy: "notification", verifiedAt: now,
       });
-      await this.persist(() => {
-        this.tombstones.delete(key(local, caller));
-        this.machines.set(key(local, caller), record);
+      await this.persist(draft => {
+        this.requireNotRemoved(local, caller);
+        draft.tombstones.delete(key(local, caller));
+        draft.machines.set(key(local, caller), record);
       });
+      if (this.outgoingNotifications.get(key(local, caller)) === msg.requestId) this.outgoingNotifications.delete(key(local, caller));
       return introReplySchema.parse({
         from: local, to: caller, service: msg.service, sourceService: msg.sourceService,
         nonce: msg.nonce, ok: true,
@@ -462,8 +496,8 @@ export class MeshMachines implements PeerAccess {
       // Only an admitted mesh machine may propagate removal (including self-revocation to the removed peer).
       if (!this.admits(caller)) deny();
       const targetToRemove = msg.removedPeerId === local ? caller : msg.removedPeerId;
-      await this.persist(() => {
-        this.applyTombstone(local, targetToRemove, msg.removedAt!, caller);
+      await this.persist(draft => {
+        this.applyTombstone(draft, local, targetToRemove, msg.removedAt!, caller);
       });
       return introReplySchema.parse({
         from: local, to: caller, service: msg.service, sourceService: msg.sourceService,
