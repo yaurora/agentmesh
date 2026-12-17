@@ -99,6 +99,9 @@ export class AnchorRpcClient {
   registerWorker(input: z.input<typeof register>, requestId?: string) {
     return this.call("anchor_register_worker", input, z.strictObject({ peerId: anchorPeerIdSchema, registeredAt: count }), requestId);
   }
+  readmitWorker(input: z.input<typeof register>, requestId?: string) {
+    return this.call("anchor_readmit_worker", input, z.strictObject({ peerId: anchorPeerIdSchema, readmittedAt: count }), requestId);
+  }
   removeWorker(input: z.input<typeof remove>, requestId?: string) {
     return this.call("anchor_remove_worker", input, z.strictObject({ peerId: anchorPeerIdSchema, by: anchorPeerIdSchema, removedAt: count }), requestId);
   }
