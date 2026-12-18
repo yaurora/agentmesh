@@ -5,7 +5,7 @@ const unavailable = z.object({
   ready: z.literal(false),
   error: z.object({ code: z.string(), message: z.string(), status: z.number().int().optional() }),
 });
-const ready = z.object({ ready: z.literal(true), localPeerId: z.string() });
+const ready = z.object({ ready: z.literal(true), localPeerId: z.string(), runtime: z.literal("private").optional() });
 
 export const statusRpc = defineRpc({
   name: "mesh.status",

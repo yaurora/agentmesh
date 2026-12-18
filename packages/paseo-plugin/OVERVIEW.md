@@ -14,9 +14,15 @@ Checkpoint recovery is off by default. A portable mapping allows source files to
 
 ## Setup
 
-Use Paseo 0.21.3 or later and an enrolled agentmesh-node on each machine. The Delivery Anchor uses stock Agent Mesh v0.4.0. Legacy MCP and A2A task delegation requires the peer binding extension on both nodes. An incompatible token exchange stops delegation. Keep remote services and pairing off until both nodes have passed the identity and bearer checks. Check the generated service definitions against the node configuration and run Doctor. Keep the bridge token file private.
+Install Agent Mesh in Paseo 0.21.3 or later. On an Apple Silicon Mac with no existing node configuration, the plugin automatically downloads and verifies the Google AgentMesh v0.4.0 runtime. It starts a private network on this computer and keeps its identity across plugin reloads. **LOCAL ONLY** means the local node is ready and no remote work has been enabled. Two separate private networks do not automatically connect.
 
-At startup the plugin stores local state, opens a loopback bridge on 127.0.0.1:6780 by default and monitors node connectivity. It adds mesh tools and discovery instructions to eligible agent sessions. Installing the plugin does not enroll the node or share a project.
+The plugin adds mesh tools and discovery instructions to eligible agent sessions. Installation grants no project access and publishes no remote execution service. Use **Settings → Run checks** to see the connection state.
+
+### Existing networks and other platforms
+
+Existing node settings take precedence. The plugin leaves external processes and credentials under their current owner’s control. If the existing network is unavailable, the plugin reports the problem and keeps the selected network. Other platforms still require an enrolled external node.
+
+The Delivery Anchor uses stock Agent Mesh v0.4.0. Legacy MCP and A2A task delegation requires the peer binding extension on both nodes. An incompatible token exchange stops delegation. External integrations use a loopback bridge on 127.0.0.1:6780 by default. Keep its token private and leave remote services and pairing off until both nodes have passed the identity and bearer checks.
 
 On macOS and Linux the default connection uses an owner-only Unix socket. Windows uses loopback mutual TLS with a trusted CA, client certificate, private key and api-token file. Restrict those files to the daemon account. The node and plugin must use matching ports.
 
@@ -34,4 +40,4 @@ In Machines, select another machine and choose **Connect**. Pick **Ask before ea
 
 **Run tasks without asking** starts Codex with Full Access in shared projects. Full Access removes per-tool prompts, and its commands can reach files outside that project and the network. Either owner can lower the level, change their shared projects or disconnect at any time. Raising the level needs a new connection. Disconnecting blocks new tasks. Stop existing workers separately.
 
-Joining the mesh is still a separate step that your mesh administrator completes.
+Connecting machines requires membership in the same mesh and approval for the work they will share.

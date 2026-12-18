@@ -160,6 +160,11 @@ test("the screen distinguishes startup, failure and zero matches across host swi
   await press(view, "Overview");
   await expectText(t, view, /No other machines/);
   assert.doesNotMatch(visible(view), /Check mesh policy/);
+  data = { ready: true, runtime: "private", localPeerId: "four", peers: [] };
+  await host.render(screen, { ...props(true), host: { id: "four", label: "Fourth" } });
+  await press(view, "Overview");
+  await expectText(t, view, /LOCAL ONLY/);
+  assert.match(visible(view), /Private network ready/);
 });
 
 test("a saved native registration can be removed without trust or contacting the peer", async t => {

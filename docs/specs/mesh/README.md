@@ -1,6 +1,6 @@
 # Modular Specifications (`MS01`–`MS10`)
 
-Target modular specification suite for the `agentmesh` autonomous delivery network over `google/agentmesh` (`v0.4.0+`) and [ADR-0012](../../adr/0012-delivery-anchor-and-autonomous-failover.md). It decomposes [PRD FR-8.3](../../product/prd.md#fr-8-setup-config-generation--diagnostics), [PRD FR-9](../../product/prd.md#fr-9--teams-and-continuity-across-machines-post-release), and [PRD FR-10](../../product/prd.md#fr-10--persistent-agent-teams-across-one-owners-machines-target-plane-3-strategy) into ten actionable engineering modules.
+Target modular specification suite for the `agentmesh` autonomous delivery network over `google/agentmesh` (`v0.4.0+`) and [ADR-0012](../../adr/0012-delivery-anchor-and-autonomous-failover.md). It decomposes [PRD FR-8.3](../../product/prd.md#fr-8-setup-config-generation--diagnostics), [PRD FR-9](../../product/prd.md#fr-9--teams-and-continuity-across-machines-post-release), and [PRD FR-10](../../product/prd.md#fr-10--persistent-agent-teams-across-one-owners-machines-target-plane-3-strategy) into ten actionable engineering modules (`69` cases).
 
 > [!NOTE]
 > **Target vs. current evidence (`f7c3711` / `2026-12-18`):**
@@ -10,10 +10,10 @@ Target modular specification suite for the `agentmesh` autonomous delivery netwo
 
 | Module | Owns | PRD Clauses | Cases | Implementation Status (`f7c3711` / `2026-12-18`) |
 | :--- | :--- | :--- | :--- | :--- |
-| [01-runtime](01-runtime.md) | Plugin acquisition, verified runtime, host identity, owned lifecycle | `FR-5.5`, `FR-8.3` | `MS01-01`..`MS01-06` | Git preview checked, owned runtime automation target |
-| [02-discovery-enrollment](02-discovery-enrollment.md) | Pre-mesh hosts vs. catalog discovery, seeded policy, invites | `FR-1.3`, `FR-8.3` | `MS02-01`..`MS02-06` | Loopback `P0` tested, UI ordinary-PC bootstrap target |
+| [01-runtime](01-runtime.md) | Plugin acquisition, verified runtime, host identity, owned lifecycle | `FR-5.5`, `FR-8.3` | `MS01-01`..`MS01-06` | Isolated macOS `arm64` `0.21.3` self-start verified ([design.md §4.7](../../architecture/design.md#47-first-use-zero-terminal-onboarding--p0-first-boundaries-target)), external defaults isolated, preview `3fd2627` & other platforms external |
+| [02-discovery-enrollment](02-discovery-enrollment.md) | Pre-mesh hosts vs. catalog discovery, auto local network, invites | `FR-1.3`, `FR-8.3` | `MS02-01`..`MS02-06` | Local catalog-only loopback hub checked ([design.md §4.7](../../architecture/design.md#47-first-use-zero-terminal-onboarding--p0-first-boundaries-target)), local rotation recovery checked, remote enrollment and pairing open |
 | [03-pairing-access](03-pairing-access.md) | Five trust checks, ADR-0009 relation, consent & revocations | `FR-6`, `FR-7.2`, `FR-7.3`, `FR-10.1` | `MS03-01`..`MS03-08` | Nonce/peer local binding present, 5-gate target |
-| [04-connections](04-connections.md) | CP vs. router reachability, roaming, backup routers | `FR-7.1`, `FR-8.3`, `§5` | `MS04-01`..`MS04-06` | Separate-NAT `#77` & roaming core present, UI target |
+| [04-connections](04-connections.md) | CP vs. router reachability, roaming, backup routers, missed-rotation recovery | `FR-7.1`, `FR-8.3`, `§5` | `MS04-01`..`MS04-07` | Local router attachment checked, `#77` & roaming core present, local rotation recovery checked, combined roaming and rotation (`MS04-07`) open |
 | [05-capabilities-placement](05-capabilities-placement.md) | Capability ranking, native providers, receiving-side recheck | `FR-10.2`, `FR-10.4`, `FR-10.6` | `MS05-01`..`MS05-06` | Local team ranking exists, full live selection target |
 | [06-project-execution](06-project-execution.md) | Team/repo scope, hierarchy, pinned plan, worktree & dispatch dedup | `FR-4.2`, `FR-9.6`, `FR-10.3`, `FR-10.5` | `MS06-01`..`MS06-07` | Core hierarchy & worktrees exist, dedup/lock target |
 | [07-checkpoints-replication](07-checkpoints-replication.md) | Causal records, Git bundles, chunks, 5 durability stages | `FR-9.2`, `FR-9.7`, `FR-10.5` | `MS07-01`..`MS07-07` | Mirror, `<512 KiB` chunks, `2026-12-18` [loopback M2 restore](../../architecture/design.md#47-first-use-zero-terminal-onboarding--p0-first-boundaries-target) & `ClassAHandoff` loopback run (simulated fixed witnesses, physical loss untested) |
@@ -47,6 +47,6 @@ Target modular specification suite for the `agentmesh` autonomous delivery netwo
 ## Verification & Evidence Boundaries
 
 - **Automated single-host proofs (`P1`–`P3`):** Validate runtime ownership, seeded policy, five trust checks, multi-chunk bundle verification, lease-expiry stops, cross-host Class B records, and Cockpit recovery flows in deterministic local harnesses.
-- **Two-Mac clean-machine UI gate (`P4`):** Exercises `01`–`06`, `09`–`10`, and 2-node safe progress bounds from two clean Macs with only Paseo installed and zero terminal maintenance.
+- **Two-Mac clean-machine gate (`P4`):** Exercises `01`–`06`, `09`–`10`, `MS04-07` missed-rotation recovery, and 2-node safe progress bounds from two clean Macs with only Paseo installed (`P0`/two-Mac gates open, distinct from externally provisioned `3fd2627` preview and other platforms).
 - **Post-`P4` Step 2D (`V2`–`V7` / `P6`):** Validates bounded autonomous repair loops, 5-kind escalations, and `#55` Cockpit UI on live two-Mac topologies.
 - **Decisive whole-host loss gate (separate):** Exercises simultaneous loss of creator, enrollment/control, sole original router, original Anchor, and milestone store across independent surviving peers (`08`) and is mandatory before claiming decentralized survivability.

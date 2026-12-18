@@ -9,10 +9,11 @@ import { join } from "node:path";
 
 // Like Paseo, bundle local modules and supply SDK/runtime modules at the boundary.
 const require = createRequire(import.meta.url);
-export function entry(file, modules, platform = process.platform) {
+export function entry(file, modules, platform = process.platform, arch = process.arch) {
   const result = buildSync({
     entryPoints: ["packages/paseo-plugin/" + file],
-    define: { "process.platform": JSON.stringify(platform) },
+    define: { "process.platform": JSON.stringify(platform), "process.arch": JSON.stringify(arch) },
+    external: Object.keys(modules).filter(id => id.startsWith("./")).map(id => "*" + id.slice(1)),
     bundle: true, packages: "external", platform: "node", format: "cjs",
     jsx: "automatic", write: false, logLevel: "silent",
   });
@@ -77,21 +78,24 @@ export async function serverHost(t, dataDir, options = {}) {
       ? { status: "ready", revision: String(++revision), values: result.data }
       : { status: "invalid", revision: String(++revision), error: "Invalid settings" };
   }
-  if (!dataDir) {
+  // null models a clean installation without an environment override.
+  if (dataDir === undefined) {
     dataDir = await mkdtemp(join(tmpdir(), "mesh-host-"));
     t.after(() => rm(dataDir, { recursive: true, force: true }));
   }
   const contribute = entry("index.server.ts", {
     "@getpaseo/plugin/server": { ...require("@getpaseo/plugin/server"), execCommand: options.execCommand ?? denied },
     "@getpaseo/client": { createPaseoClient: options.createPaseoClient ?? denied },
-  }, options.platform);
+    ...options.modules,
+  }, options.platform, options.arch);
   const alerts = [];
   const hooks = new Map();
   const rpcs = new Map();
   const previous = process.env.AGENTMESH_DATA_DIR;
   const previousHome = process.env.PASEO_HOME;
   process.env.PASEO_HOME = home;
-  process.env.AGENTMESH_DATA_DIR = dataDir;
+  if (dataDir === null) delete process.env.AGENTMESH_DATA_DIR;
+  else process.env.AGENTMESH_DATA_DIR = dataDir;
   try {
     cleanup = contribute({
       notifications: { async send(input) {
