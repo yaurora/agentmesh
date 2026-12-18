@@ -1,39 +1,68 @@
 import {
-  useAgent, useRpc, useSettings, useSubscription, useWorkspace,
+  useAgent, useRpc, useSubscription, useWorkspace,
   type PluginComposerPillItemProps, type PluginComposerPillPopoverProps,
   type PluginSurfaceProps, type PluginWorkspacePanelProps,
 } from "@getpaseo/plugin/client";
 import { AgentChat, ComposerPill, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { Teams } from "./teams";
-import { actionRpc, events, type Run, type Task } from "../shared/events";
-import { meshSettings } from "../shared/settings";
+import { Conversation, type Decision } from "./conversation";
+import { actionRpc, events, type Work, type Run, type Task } from "../shared/events";
 import { respondPermissionRpc } from "../shared/tasks";
+
+type ScopedTask = Task & { scope: string };
 
 export function useTasks(hostId: string) {
   const [snapshot, set] = useState<{
-    hostId: string; tasks: Task[]; runs: Run[]; streamId?: string; revision?: number;
+    hostId: string; disconnected?: boolean; retired: string[]; coordination: Work[]; tasks: ScopedTask[]; runs: Run[]; streamId?: string; revision?: number;
   }>();
-  const { status } = useSubscription(events, {}, ({ tasks, runs, streamId, revision }) => set(previous => {
-    if (previous?.hostId === hostId && previous.streamId === streamId &&
-        previous.revision !== undefined && revision !== undefined && revision <= previous.revision) return previous;
-    return { hostId, tasks, runs: runs ?? [], streamId, revision };
+  const { status } = useSubscription(events, {}, ({ tasks, runs, coordination, streamId, revision }) => set(previous => {
+    const prior = previous?.hostId === hostId ? previous : undefined;
+    if (prior?.streamId && (!streamId || revision === undefined || prior.retired.includes(streamId))) return previous;
+    if (prior && prior.streamId === streamId && prior.revision !== undefined &&
+        (revision === undefined || revision <= prior.revision)) return previous;
+    const retired = prior?.streamId && prior.streamId !== streamId ? [...prior.retired, prior.streamId] : prior?.retired ?? [];
+    const unsafe = new Set<string>();
+    const owners = new Map<string, Run>();
+    for (const run of runs ?? []) for (const task of run.tasks) {
+      if (task.meshTaskId) owners.set(task.meshTaskId, run);
+      if (task.stale && task.meshTaskId) unsafe.add(task.meshTaskId);
+      for (const attempt of task.attempts) if (attempt.meshTaskId !== task.meshTaskId) unsafe.add(attempt.meshTaskId);
+    }
+    const scoped = tasks.filter(t => !unsafe.has(t.meshTaskId)).map(task => {
+      const run = owners.get(task.meshTaskId);
+      const scope = JSON.stringify([hostId, streamId, run?.id, run?.revision, run?.lead, task.meshTaskId, task.peerId]);
+      return { ...task, scope };
+    });
+    return { hostId, retired, tasks: scoped,
+      coordination: coordination ?? [], runs: runs ?? [], streamId, revision };
   }));
-  return { status, runs: snapshot?.hostId === hostId ? snapshot.runs : [], tasks: snapshot?.hostId === hostId && status === "live" ? snapshot.tasks : [] };
+  useEffect(() => {
+    if (status === "error" || status === "closed") set(value => value && { ...value, disconnected: true });
+  }, [status]);
+  const current = snapshot?.hostId === hostId ? snapshot : undefined;
+  const live = status === "live" && current && !current.disconnected;
+  return { status: status === "live" && !live ? "connecting" : status,
+    coordination: live ? current.coordination : [], runs: current?.runs ?? [], tasks: live ? current.tasks : [] };
 }
 
 function active(task: Task) {
   return ["submitted", "working", "input_required"].includes(task.state);
 }
 
-type CardProps = PluginSurfaceProps & { task: Task; workspaceId?: string };
+type CardProps = PluginSurfaceProps & { task: ScopedTask; workspaceId?: string };
 
-export function TaskCard({ task, theme, navigation, workspaceId, layout }: CardProps) {
+export function TaskCard(props: CardProps) {
+  return <CurrentTask key={props.task.scope} {...props} />;
+}
+
+function CurrentTask({ task, theme, navigation, workspaceId, layout }: CardProps) {
   const { meshTaskId, pendingPermission: permission, git, agentId } = task;
   const agentWorkspace = useAgent(agentId ?? "", agent => agent.workspaceId);
   const [chat, setChat] = useState(false);
+  const [decision, recordDecision] = useState<Decision>();
   const action = useRpc(actionRpc);
   const respond = useRpc(respondPermissionRpc);
   const operation = useMutation({
@@ -42,6 +71,7 @@ export function TaskCard({ task, theme, navigation, workspaceId, layout }: CardP
       if (!permission) throw new Error();
       const response = await respond({ meshTaskId, permissionId: permission.permissionId, decision: kind });
       if (!response.ok) throw new Error();
+      recordDecision({ decision: kind, kind: permission.kind, at: new Date().toISOString() });
       return [];
     },
   });
@@ -59,6 +89,7 @@ export function TaskCard({ task, theme, navigation, workspaceId, layout }: CardP
   );
   const outbound = task.direction === "outbound";
   const controls = outbound && task.state !== "submitted";
+  const conversation = controls && task.protocol === "mcp" && !!task.assignmentRevision;
   return (
     <View style={{ padding: layout.compact ? 12 : 16, borderWidth: 1, borderColor: colors.border, gap: 9,
       backgroundColor: colors.surface1, borderRadius: 12 }}>
@@ -67,6 +98,10 @@ export function TaskCard({ task, theme, navigation, workspaceId, layout }: CardP
         <Text style={{ ...small, color }}>{task.state.replace("_", " ")}</Text>
       </View>
       <Text style={small}>{task.direction} · {task.protocol.toUpperCase()} · {meshTaskId.slice(0, 10)}</Text>
+      {task.ownership && <Text style={{ color: colors.statusWarning }}>
+        {task.ownership === "waiting" ? "Waiting for coordinator" : task.ownership === "drift"
+          ? "Review scope drift" : "Waiting for stop confirmation"}
+      </Text>}
       {git && <Text selectable style={small}>
         {[git.branch, git.headSha?.slice(0, 8), git.dirty === undefined ? null : git.dirty ? "Modified" : "Clean", git.diffStat].filter(Boolean).join(" · ")}
       </Text>}
@@ -80,40 +115,44 @@ export function TaskCard({ task, theme, navigation, workspaceId, layout }: CardP
           {button("Deny", () => operation.mutate("deny"), true)}
         </View>}
       </View>}
+      {conversation && <Conversation task={task} scope={task.scope} theme={theme} decision={decision} />}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        {controls && task.protocol === "mcp" && button("Activity", () => operation.mutate("activity"))}
+        {controls && task.protocol === "mcp" && !conversation && button("Activity", () => operation.mutate("activity"))}
         {controls && active(task) && button("Cancel", () => operation.mutate("cancel"), true)}
-        {agentId && (typeof AgentChat === "function" ? button(chat ? "Hide chat" : "Show chat", () => setChat(!chat))
+        {!outbound && agentId && (typeof AgentChat === "function" ? button(chat ? "Hide chat" : "Show chat", () => setChat(!chat))
           : navigation && button("Open agent", () => navigation.openAgent({ agentId })))}
       </View>
       {operation.isError && <Text style={{ ...small, color: colors.statusDanger }}>Action failed. Check task state and mesh access.</Text>}
       {operation.variables === "activity" && operation.data?.length === 0 && <Text style={small}>No activity yet.</Text>}
       {operation.data?.map((line, i) => <Text key={i} selectable style={small}>{line}</Text>)}
-      {chat && agentId && typeof AgentChat === "function" && <View style={{ height: 360 }}>
+      {!outbound && chat && agentId && typeof AgentChat === "function" && <View style={{ height: 360 }}>
         <AgentChat agentId={agentId} composer={false} />
       </View>}
     </View>
   );
 }
 
-export function Tasks(props: PluginSurfaceProps & { workspaceId?: string; agentId?: string }) {
+export function Tasks(props: PluginSurfaceProps & { workspaceId?: string; agentId?: string; openInTeams?: (params: Record<string, string>) => void }) {
   const { status, tasks, runs } = useTasks(props.host.id);
   const { colors, fontSize } = props.theme;
   const filtered = tasks.filter(t => (!props.agentId || t.agentId === props.agentId) &&
     (!props.workspaceId || !t.workspaceId || t.workspaceId === props.workspaceId));
   const visibleRuns = runs.filter(r => !props.workspaceId || r.workspaceId === props.workspaceId);
   const showTeams = (!props.agentId || props.workspaceId) && visibleRuns.length > 0;
+  const assigned = new Set(visibleRuns.flatMap(run => run.tasks.map(task => task.meshTaskId)));
+  const standalone = showTeams ? filtered.filter(t => !assigned.has(t.meshTaskId)) : filtered;
   return <View style={{ gap: 10 }}>
     {showTeams && <Teams key={props.host.id} {...props} stale={status !== "live"} runs={visibleRuns}
       renderTask={id => {
         const task = filtered.find(t => t.meshTaskId === id);
         return task && <TaskCard key={id} {...props} task={task} />;
       }} />}
-    <Text accessibilityRole="header" style={{ fontSize: fontSize?.xl ?? 20, color: colors.foreground, fontWeight: "600" }}>Tasks</Text>
-    {!filtered.length && <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 }}>
+    {(!showTeams || standalone.length > 0) && <Text accessibilityRole="header"
+      style={{ fontSize: fontSize?.xl ?? 20, color: colors.foreground, fontWeight: "600" }}>{showTeams ? "Other tasks" : "Tasks"}</Text>}
+    {!showTeams && !filtered.length && <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 }}>
       {status === "live" ? "No tasks yet." : status === "connecting" ? "Connecting…" : "Task updates unavailable."}
     </Text>}
-    {filtered.map(task => <TaskCard key={task.meshTaskId} {...props} task={task} />)}
+    {standalone.map(task => <TaskCard key={task.meshTaskId} {...props} task={task} />)}
   </View>;
 }
 
@@ -122,7 +161,7 @@ export function TaskPanel(props: PluginWorkspacePanelProps) {
   return <ScrollView style={{ flex: 1, backgroundColor: props.theme.colors.surface0 }}
     contentContainerStyle={{ gap: 12, padding: props.layout.compact ? 12 : 20 }}>
     <Text style={{ color: props.theme.colors.foregroundMuted, fontSize: props.theme.fontSize?.sm ?? 12 }}>{name}</Text>
-    <Tasks {...props} />
+    <Tasks {...props} openInTeams={params => props.openScreen({ screenId: "mesh", params })} />
   </ScrollView>;
 }
 
@@ -136,11 +175,8 @@ function TaskPopover(props: PluginComposerPillPopoverProps) {
 
 export function TaskPill(props: PluginComposerPillItemProps) {
   const { tasks } = useTasks(props.host.id);
-  const wrap = useAgent(props.agentId, agent => agent.metadata["agentmesh.wrap"] === true);
-  const settings = useSettings(meshSettings);
-  const wrapped = wrap || (settings.status === "ready" && "enableGatewayWrap" in settings.values && settings.values.enableGatewayWrap);
   const count = tasks.filter(task => task.agentId === props.agentId && active(task)).length;
-  if (!count && !wrapped) return null;
-  const label = [count ? `${count} remote task${count === 1 ? "" : "s"}` : "", wrapped ? "Gateway wrap" : ""].filter(Boolean).join(" · ");
+  if (!count) return null;
+  const label = `${count} remote task${count === 1 ? "" : "s"}`;
   return <ComposerPill icon="Network" label={label} onPress={() => props.openPopover(TaskPopover)} />;
 }

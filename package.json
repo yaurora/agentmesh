@@ -1,6 +1,6 @@
 {
   "name": "@agentmesh/paseo",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Discover mesh peers and delegate work to allowed Paseo projects.",
   "files": [
     "OVERVIEW.md",
@@ -15,7 +15,6 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/yaurora/agentmesh.git",
-    "directory": "packages/paseo-plugin"
+    "url": "git+https://github.com/yaurora/agentmesh.git"
   }
 }
