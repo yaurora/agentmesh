@@ -1,15 +1,19 @@
 import { useState } from "react";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 import { usePaseo, useRpc, useSettings, useSubscription, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import {
   ScrollView, SettingsAction, SettingsCard, SettingsInput, SettingsRow, SettingsSection,
   SettingsSelect, SettingsSwitch, copyText, useToast,
 } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { configRpc, doctorRpc, meshSettings, rolesRpc, type MeshSettings } from "../shared/settings";
+import {
+  DEFAULT_ALLOWED_VERIFICATION_BINARIES, configRpc, doctorRpc, isAllowedVerificationBinaryName,
+  meshSettings, rolesRpc, type MeshSettings,
+} from "../shared/settings";
+import { anchorIdentityRpc } from "../shared/anchor";
 import { events } from "../shared/events";
 import { peersRpc } from "../shared/discovery";
-import { CoordinationRules, MultiChoice, RecoveryRules, options, withSaved } from "./choices";
+import { CoordinationRules, MultiChoice, RecoveryRules, options, withSaved, type Option } from "./choices";
 
 export function MeshSettingsScreen(props: PluginSurfaceProps) {
   return <Editor key={props.host.id} {...props} />;
@@ -35,13 +39,167 @@ export function Diagnostics() {
   </SettingsCard>;
 }
 
+type AnchorConfig = NonNullable<MeshSettings["anchor"]>;
+
+const PUBLIC_KEY_RE = /^[A-Za-z0-9_-]{59}$/;
+const ANCHOR_REPO_ID_RE = /^[a-z0-9_-][a-z0-9_.-]*(?:\/[a-z0-9_-][a-z0-9_.-]*)*$/;
+const PROJECT_ID_RE = /^[A-Za-z0-9_-]+$/;
+
+function defaultAnchorConfig(): AnchorConfig {
+  return {
+    enabled: true,
+    peerId: null,
+    serviceName: "anchor",
+    publicKey: null,
+    credentialMode: "stock-v04",
+    role: "cockpit",
+    heartbeatMs: 30_000,
+    milestoneIntervalMs: 180_000,
+    maxConcurrentAttempts: 2,
+    maxConcurrentVerifications: 2,
+    allowedVerificationBinaries: [...DEFAULT_ALLOWED_VERIFICATION_BINARIES],
+    repoMap: {},
+  };
+}
+
+const FORBIDDEN_REPO_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
+
+function hasForbiddenRepoSegment(value: string): boolean {
+  return value.split("/").some(segment => FORBIDDEN_REPO_SEGMENTS.has(segment.toLowerCase()));
+}
+
+function isValidAnchorRepoId(value: string): boolean {
+  return value.length >= 1 && value.length <= 256 &&
+    !hasForbiddenRepoSegment(value) &&
+    ANCHOR_REPO_ID_RE.test(value) && !value.includes("..") && !value.endsWith(".git");
+}
+
+function AnchorRepoMapEditor({
+  repoMap,
+  projects,
+  disabled,
+  onChange,
+}: {
+  repoMap: Record<string, string>;
+  projects: Option[];
+  disabled: boolean;
+  onChange: (nextMap: Record<string, string>, hasInvalidKey: boolean) => void;
+}) {
+  const [rows, setRows] = useState(() =>
+    Object.entries(repoMap).map(([repoId, projectId], index) => ({ id: index + 1, repoId, projectId })),
+  );
+  const [nextId, setNextId] = useState(() => Object.keys(repoMap).length + 1);
+
+  const commitRows = (nextRows: Array<{ id: number; repoId: string; projectId: string }>) => {
+    setRows(nextRows);
+    const seen = new Set<string>();
+    let hasInvalidKey = nextRows.length > 256;
+    const entries: Array<[string, string]> = [];
+    for (const row of nextRows) {
+      if (row.repoId && hasForbiddenRepoSegment(row.repoId)) {
+        hasInvalidKey = true;
+        continue;
+      }
+      if (row.repoId) {
+        if (seen.has(row.repoId)) hasInvalidKey = true;
+        seen.add(row.repoId);
+      }
+      entries.push([row.repoId, row.projectId]);
+    }
+    const nextMap = Object.fromEntries(entries);
+    onChange(nextMap, hasInvalidKey);
+  };
+
+  const updateRow = (id: number, patch: Partial<{ repoId: string; projectId: string }>) => {
+    commitRows(rows.map(row => (row.id === id ? { ...row, ...patch } : row)));
+  };
+
+  const removeRow = (id: number) => {
+    commitRows(rows.filter(row => row.id !== id));
+  };
+
+  const addRow = () => {
+    const id = nextId;
+    setNextId(id + 1);
+    commitRows([...rows, { id, repoId: "", projectId: "" }]);
+  };
+
+  return (
+    <View style={{ gap: 8 }}>
+      <SettingsRow
+        label="Repository map"
+        hint="Map each Anchor repository ID to a local Paseo allowedProjectId."
+      />
+      {rows.map(row => {
+        const forbidden = Boolean(row.repoId) && hasForbiddenRepoSegment(row.repoId);
+        const duplicate = Boolean(row.repoId) && rows.filter(other => other.repoId === row.repoId).length > 1;
+        const repoError = forbidden
+          ? "Reserved key name is not allowed."
+          : duplicate
+            ? "Duplicate repository ID."
+            : !isValidAnchorRepoId(row.repoId)
+              ? "Use a valid Anchor repository ID (lowercase segments separated by /)."
+              : null;
+        const projectError = !PROJECT_ID_RE.test(row.projectId)
+          ? "Choose or enter a valid project ID."
+          : null;
+        return (
+          <View key={row.id} style={{ gap: 6 }}>
+            <SettingsInput
+              label="Anchor repository ID"
+              initialValue={row.repoId}
+              placeholder="org/repo"
+              disabled={disabled}
+              error={repoError}
+              onChangeText={value => updateRow(row.id, { repoId: value.trim() })}
+            />
+            {projects.length > 0 ? (
+              <SettingsSelect
+                label="Mapped local project"
+                value={row.projectId}
+                disabled={disabled}
+                options={[{ label: "Choose project", value: "" }, ...withSaved(projects, [row.projectId])]}
+                error={projectError}
+                onValueChange={projectId => updateRow(row.id, { projectId })}
+              />
+            ) : (
+              <SettingsInput
+                label="Mapped local project ID"
+                initialValue={row.projectId}
+                placeholder="project-id"
+                disabled={disabled}
+                error={projectError}
+                onChangeText={value => updateRow(row.id, { projectId: value.trim() })}
+              />
+            )}
+            <SettingsAction
+              label="Repository mapping"
+              actionLabel="Remove mapping"
+              disabled={disabled}
+              onPress={() => removeRow(row.id)}
+            />
+          </View>
+        );
+      })}
+      <SettingsAction
+        label="Add repository mapping"
+        actionLabel="Add mapping"
+        disabled={disabled || rows.length >= 256}
+        onPress={addRow}
+      />
+    </View>
+  );
+}
+
 type Draft = { revision: string; values: MeshSettings };
 function Editor({ host, layout, theme }: PluginSurfaceProps) {
   const settings = useSettings(meshSettings);
   const generate = useRpc(configRpc);
+  const readIdentity = useRpc(anchorIdentityRpc);
   const toast = useToast();
   const [draft, edit] = useState<Draft>();
   const [error, setError] = useState("");
+  const [repoMapInvalid, setRepoMapInvalid] = useState(false);
   const [advanced, expand] = useState(false);
   const [integrations, showIntegrations] = useState(false);
   const [recovery, showRecovery] = useState(false);
@@ -65,6 +223,17 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
     queryFn: async () => options((await api.providers.listModels(provider)).models?.filter(m => m.isSelectable !== false).map(m => m.id) ?? []) });
   const discovery = useQuery({ queryKey: [...key, "peers"], queryFn: () => discover({}), retry: false,
     enabled: !!(draft?.values.coordination || (settings.status === "ready" && settings.values.coordination)) || recovery || (settings.status === "ready" && (draft?.values ?? settings.values).pairing.mode !== "off") });
+  const identity = useQuery({
+    queryKey: [...key, "anchor-identity"],
+    queryFn: () => readIdentity({}),
+    retry: false,
+  });
+  const identityPublicKey = typeof identity.data?.publicKey === "string" && PUBLIC_KEY_RE.test(identity.data.publicKey)
+    ? identity.data.publicKey
+    : null;
+  const identityPeerId = typeof identity.data?.peerId === "string" && identity.data.peerId.length > 0
+    ? identity.data.peerId
+    : null;
   const peers = options(discovery.data?.ready && !discovery.isError ? discovery.data.peers.map(p => p.peerId) : []);
   const roles = useQuery({ queryKey: [...key, "roles", source], enabled: !!source && peers.some(p => p.value === source),
     queryFn: () => verify({ peerId: source }), retry: false, gcTime: 0 });
@@ -87,11 +256,18 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
   const parsed = meshSettings.schema.safeParse(values);
   const issues = parsed.error?.issues ?? [];
   const invalid = (name: string) => issues.some(issue => issue.path[0] === name);
+  const anchorInvalid = (field: string) => issues.some(issue => issue.path[0] === "anchor" && issue.path[1] === field);
+  const anchor = values.anchor;
+  const changeAnchor = (patch: Partial<AnchorConfig>) => {
+    const base = anchor ?? defaultAnchorConfig();
+    change({ anchor: { ...base, ...patch } });
+  };
   const save = async () => {
-    if (!parsed.success) return;
+    if (!parsed.success || repoMapInvalid) return;
     if (await settings.save(parsed.data, revision)) {
       edit(undefined);
       setError("");
+      setRepoMapInvalid(false);
     } else setError("Save failed. Your draft is still here. Check the revision before saving again.");
   };
   const input = (label: string, name: keyof MeshSettings, placeholder?: string) => {
@@ -107,6 +283,7 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
     if (stale) return "Settings changed elsewhere. Your draft has been kept.";
     if (invalid("coordination")) return "Choose an authority and unique worker project mappings.";
     if (invalid("recovery")) return "Complete each recovery rule.";
+    if (invalid("anchor") || repoMapInvalid) return "Review the Delivery Anchor settings.";
     if (!parsed.success) return "Review the highlighted settings before saving.";
     return error || null;
   };
@@ -178,6 +355,177 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
           onValueChange={pushToSharedRemote => change({ pushToSharedRemote })} />
       </SettingsCard>
     </SettingsSection>
+    <SettingsSection title="Delivery Anchor" key={"anchor-" + revision + reset}>
+      <SettingsCard>
+        {identityPublicKey ? (
+          <>
+            {identityPeerId ? (
+              <SettingsAction
+                label="Local Peer ID"
+                hint={identityPeerId}
+                actionLabel="Copy Peer ID"
+                onPress={async () => {
+                  try {
+                    await copyText(identityPeerId);
+                    toast.show("Local Peer ID copied", { variant: "success" });
+                  } catch {
+                    toast.error("Could not copy the Local Peer ID.");
+                  }
+                }}
+              />
+            ) : (
+              <SettingsRow
+                label="Local Peer ID"
+                hint="Available once local mesh discovery is online."
+              />
+            )}
+            <SettingsAction
+              label="Local Anchor Public Key"
+              hint={identityPublicKey}
+              actionLabel="Copy Public Key"
+              onPress={async () => {
+                try {
+                  await copyText(identityPublicKey);
+                  toast.show("Local Anchor Public Key copied", { variant: "success" });
+                } catch {
+                  toast.error("Could not copy the Local Anchor Public Key.");
+                }
+              }}
+            />
+          </>
+        ) : (
+          <SettingsRow
+            label="Local Anchor Identity"
+            hint="Not generated yet. Local installation identity appears once initialized on this host."
+          />
+        )}
+        <SettingsSwitch
+          label="Enable Delivery Anchor"
+          hint="Connect this host as a Cockpit or Worker node to an Always-On Delivery Anchor."
+          value={Boolean(anchor?.enabled)}
+          disabled={settings.saving}
+          onValueChange={enabled => {
+            if (enabled) {
+              change({ anchor: anchor ? { ...anchor, enabled: true } : defaultAnchorConfig() });
+            } else if (anchor) {
+              change({ anchor: { ...anchor, enabled: false } });
+            }
+          }}
+        />
+        {anchor && (
+          <>
+            <SettingsSelect
+              label="Role"
+              value={anchor.role}
+              disabled={settings.saving}
+              options={[
+                { label: "Cockpit (operator control plane)", value: "cockpit" },
+                { label: "Worker (execution & verification)", value: "worker" },
+              ]}
+              onValueChange={role => changeAnchor({ role })}
+            />
+            <SettingsInput
+              label="Anchor Peer ID"
+              initialValue={anchor.peerId ?? ""}
+              placeholder="Peer ID of the Delivery Anchor"
+              disabled={settings.saving}
+              error={anchorInvalid("peerId") ? "Enter a valid Anchor Peer ID." : null}
+              onChangeText={value => changeAnchor({ peerId: value.trim() || null })}
+            />
+            <SettingsInput
+              label="Anchor Public Key"
+              initialValue={anchor.publicKey ?? ""}
+              placeholder="59-character Ed25519 public key"
+              disabled={settings.saving}
+              error={anchorInvalid("publicKey") ? "Enter a 59-character Ed25519 public key." : null}
+              onChangeText={value => changeAnchor({ publicKey: value.trim() || null })}
+            />
+            <SettingsInput
+              label="Anchor Service Name"
+              initialValue={anchor.serviceName}
+              placeholder="anchor"
+              disabled={settings.saving}
+              error={anchorInvalid("serviceName") ? "Use a valid service name without spaces." : null}
+              onChangeText={value => changeAnchor({ serviceName: value.trim() })}
+            />
+            <SettingsSelect
+              label="Credential Mode"
+              value={anchor.credentialMode}
+              disabled={settings.saving}
+              options={[
+                { label: "Stock v0.4.0", value: "stock-v04" },
+                { label: "Peer-bound TAR", value: "peer-bound-tar" },
+              ]}
+              onValueChange={credentialMode => changeAnchor({ credentialMode })}
+            />
+            <SettingsInput
+              label="Heartbeat interval (ms)"
+              initialValue={String(anchor.heartbeatMs)}
+              disabled={settings.saving}
+              error={anchorInvalid("heartbeatMs") ? "Enter a whole number from 5000 to 60000." : null}
+              onChangeText={value => {
+                const trimmed = value.trim();
+                changeAnchor({ heartbeatMs: /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN });
+              }}
+            />
+            <SettingsInput
+              label="Milestone interval (ms)"
+              initialValue={String(anchor.milestoneIntervalMs)}
+              disabled={settings.saving}
+              error={anchorInvalid("milestoneIntervalMs") ? "Enter a whole number from 30000 to 900000." : null}
+              onChangeText={value => {
+                const trimmed = value.trim();
+                changeAnchor({ milestoneIntervalMs: /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN });
+              }}
+            />
+            <SettingsInput
+              label="Max concurrent attempts"
+              initialValue={String(anchor.maxConcurrentAttempts)}
+              disabled={settings.saving}
+              error={anchorInvalid("maxConcurrentAttempts") ? "Enter a whole number from 1 to 8." : null}
+              onChangeText={value => {
+                const trimmed = value.trim();
+                changeAnchor({ maxConcurrentAttempts: /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN });
+              }}
+            />
+            <SettingsInput
+              label="Max concurrent verifications"
+              initialValue={String(anchor.maxConcurrentVerifications)}
+              disabled={settings.saving}
+              error={anchorInvalid("maxConcurrentVerifications") ? "Enter a whole number from 0 to 8." : null}
+              onChangeText={value => {
+                const trimmed = value.trim();
+                changeAnchor({ maxConcurrentVerifications: /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN });
+              }}
+            />
+            <MultiChoice
+              label="Allowed verification binaries"
+              hint="Bare executable names allowed for verification command checks."
+              items={options([...DEFAULT_ALLOWED_VERIFICATION_BINARIES, ...anchor.allowedVerificationBinaries])}
+              selected={anchor.allowedVerificationBinaries}
+              custom={isAllowedVerificationBinaryName}
+              customError="Enter an allowed bare executable name (shells and script extensions are blocked)."
+              onChange={allowedVerificationBinaries => changeAnchor({ allowedVerificationBinaries })}
+            />
+            {anchorInvalid("allowedVerificationBinaries") && (
+              <SettingsRow
+                label="Verification binaries"
+                error="One or more verification binary names are disallowed."
+              />
+            )}
+            <AnchorRepoMapEditor
+              repoMap={anchor.repoMap}
+              projects={projects.data ?? []}
+              disabled={settings.saving}
+              onChange={(repoMap, hasInvalidKey) => {
+                setRepoMapInvalid(hasInvalidKey);
+                changeAnchor({ repoMap });
+              }}
+            />
+          </>
+        )}
+      </SettingsCard>
+    </SettingsSection>
     <SettingsCard>
       <SettingsAction label="Integrations" actionLabel={integrations ? "Hide" : "Show"} onPress={() => showIntegrations(!integrations)} />
       {integrations && <>
@@ -221,10 +569,10 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
         }} />
     </SettingsCard>}
     <SettingsCard>
-      <SettingsAction label="Host settings" actionLabel="Save" disabled={!draft || stale || settings.saving || !parsed.success}
+      <SettingsAction label="Host settings" actionLabel="Save" disabled={!draft || stale || settings.saving || !parsed.success || repoMapInvalid}
         error={saveError()} onPress={save} />
       {draft && <SettingsAction label="Discard draft" actionLabel="Reload" onPress={() => {
-        edit(undefined); remount(reset + 1); setError(""); void settings.reload();
+        edit(undefined); remount(reset + 1); setError(""); setRepoMapInvalid(false); void settings.reload();
       }} />}
     </SettingsCard>
   </ScrollView>;

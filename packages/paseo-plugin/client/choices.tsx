@@ -11,9 +11,9 @@ export function withSaved(items: Option[], values: string[]) {
     .map(item => ({ ...item, label: item.label + " (saved)" }))];
 }
 
-export function MultiChoice({ label, items, selected, onChange, custom, hint }: {
+export function MultiChoice({ label, items, selected, onChange, custom, customError, hint }: {
   label: string; items: Option[]; selected: string[]; onChange: (values: string[]) => void;
-  custom?: RegExp; hint: string;
+  custom?: RegExp | ((value: string) => boolean); customError?: string; hint: string;
 }) {
   const [open, expand] = useState(false);
   const [search, filter] = useState("");
@@ -21,6 +21,7 @@ export function MultiChoice({ label, items, selected, onChange, custom, hint }: 
   const term = search.trim();
   const visible = choices.filter(item => [item.label, item.value].some(s => s.toLowerCase().includes(term.toLowerCase())));
   const summary = choices.filter(item => selected.includes(item.value)).map(item => item.label);
+  const customValid = !custom ? false : typeof custom === "function" ? custom(term) : custom.test(term);
   return <>
     <SettingsAction label={label} actionLabel={open ? "Done" : "Choose"} hint={summary.length ? summary.join(", ") : hint}
       onPress={() => { filter(""); expand(!open); }} />
@@ -31,8 +32,9 @@ export function MultiChoice({ label, items, selected, onChange, custom, hint }: 
         hint={item.label === item.value ? undefined : item.value} value={selected.includes(item.value)}
         onValueChange={enabled => onChange(enabled ? [...selected, item.value] : selected.filter(id => id !== item.value))} />)}
       {custom && term && !choices.some(item => item.value === term)
-        ? <SettingsAction label={term} actionLabel="Add" disabled={!custom.test(term)}
-          error={custom.test(term) ? null : "Enter one valid name at a time."} onPress={() => onChange([...selected, term])} />
+        ? <SettingsAction label={term} actionLabel="Add" disabled={!customValid}
+          error={customValid ? null : (customError ?? "Enter one valid name at a time.")}
+          onPress={() => { if (!customValid) return; onChange([...selected, term]); }} />
         : !visible.length && <SettingsRow label="No matches" />}
     </>}
   </>;

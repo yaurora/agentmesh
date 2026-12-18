@@ -143,9 +143,11 @@ test("the screen distinguishes startup, failure and zero matches across host swi
   const host = clientHost(t, async () => data);
   const screen = host.screens.get("mesh").Component;
   const view = await host.render(screen, props(false));
+  await press(view, "Overview");
   await expectText(t, view, /starting/i);
   data = { ready: false, peers: [], error: { code: "FORBIDDEN", status: 403, message: "Check mesh policy." } };
   await host.render(screen, { ...props(true), host: { id: "two", label: "Second" } });
+  await press(view, "Overview");
   await expectText(t, view, /Check mesh policy/);
   assert.match(visible(view), /FORBIDDEN/);
   assert.match(visible(view), /403/);
@@ -155,6 +157,7 @@ test("the screen distinguishes startup, failure and zero matches across host swi
   assert.match(visible(view), /Discovery unavailable/);
   data = { ready: true, localPeerId: "three", peers: [] };
   await host.render(screen, { ...props(true), host: { id: "three", label: "Third" } });
+  await press(view, "Overview");
   await expectText(t, view, /No other machines/);
   assert.doesNotMatch(visible(view), /Check mesh policy/);
 });
@@ -218,6 +221,8 @@ test("editing the roster and deleting an earlier role preserves the review depen
   const edit = (label, text, index = 0) => act(async () => {
     view.root.findAllByType("TextInput").filter(item => item.props.accessibilityLabel === label)[index].props.onChangeText(text);
   });
+  await press(view, "Overview");
+  await expectText(t, view, /ONLINE/);
   await expectText(t, view, /Online/);
   await press(view, "Teams");
   await press(view, "Create team run");
@@ -271,6 +276,8 @@ for (const compact of [true,false]) test("goal preview, edits and cancel never d
   const edit = (label, text) => act(async () => {
     view.root.findAllByType("TextInput").find(item => item.props.accessibilityLabel === label).props.onChangeText(text);
   });
+  await press(view, "Overview");
+  await expectText(t, view, /ONLINE/);
   await expectText(t, view, /Online/);
   await press(view, "Plan from a goal");
   await edit("Team goal", "Guard retries");

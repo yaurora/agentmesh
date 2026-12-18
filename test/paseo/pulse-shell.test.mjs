@@ -28,7 +28,8 @@ const lightTheme = {
 
 async function mountMesh(t, { status = "live", compact = false, theme = darkTheme, peers = [], runs = [], tasks = [] } = {}) {
   const client = new query.QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  let Screen, push;
+  let Screen;
+  const push = new Map();
   const noop = () => () => {};
   const dispose = entry("index.client.tsx", {
     "@tanstack/react-query": query,
@@ -43,7 +44,7 @@ async function mountMesh(t, { status = "live", compact = false, theme = darkThem
     },
     "@getpaseo/plugin/client": {
       useSubscription(contract, _, onEvent) {
-        push = payload => onEvent(contract.event.parse(payload));
+        push.set(contract.name, payload => onEvent(contract.event.parse(payload)));
         return { status };
       },
       useRpc: contract => async input => {
@@ -70,11 +71,20 @@ async function mountMesh(t, { status = "live", compact = false, theme = darkThem
     })));
   });
   if (runs.length || tasks.length) {
-    await act(async () => push({ tasks, runs }));
+    await act(async () => push.get("mesh.events")({ tasks, runs }));
   }
   const text = () => root.root.findAllByType("Text").map(n => n.children.join("")).join(" ");
   const buttons = () => root.root.findAllByType("Pressable");
-  return { root, text, buttons };
+  const overview = () => act(async () => buttons().find(b => b.props.accessibilityLabel === "Overview").props.onPress());
+  const pushAnchor = payload => act(async () => push.get("mesh.anchor.events")(payload));
+  return { root, text, buttons, overview, pushAnchor };
+}
+
+function assertTextStyles(ui) {
+  for (const node of ui.root.root.findAllByType("Text")) {
+    assert.ok(node.props.style?.color, "Every Text must set a theme color");
+    assert.equal(typeof node.props.style?.fontSize, "number", "Every Text must set a numeric fontSize");
+  }
 }
 
 test("Pulse Mesh shell renders KPI metrics, themed text, and desktop/mobile navigation across dark and light themes", async t => {
@@ -85,12 +95,12 @@ test("Pulse Mesh shell renders KPI metrics, themed text, and desktop/mobile navi
     assert.match(ui.text(), /Teams/);
     assert.match(ui.text(), /Machines/);
     assert.match(ui.text(), /Settings/);
+    assert.match(ui.text(), /Cockpit/);
+    assertTextStyles(ui);
+    await ui.overview();
     assert.match(ui.text(), /Mesh hosts/i);
     assert.match(ui.text(), /Off-host backup/i);
-    for (const node of ui.root.root.findAllByType("Text")) {
-      assert.ok(node.props.style?.color, "Every Text must set a theme color");
-      assert.equal(typeof node.props.style?.fontSize, "number", "Every Text must set a numeric fontSize");
-    }
+    assertTextStyles(ui);
   }
 });
 
@@ -106,7 +116,28 @@ test("Pulse Mesh shell enforces fail-closed stale lock when disconnected", async
   });
   assert.match(ui.text(), /Disconnected|Last confirmed/i);
   assert.match(ui.text(), /locked/i);
-  const mutating = ui.buttons().filter(b =>
-    ["Allow", "Deny", "Plan from a goal", "Dispatch Goal", "Cancel"].includes(b.props.accessibilityLabel) && !b.props.disabled);
-  assert.equal(mutating.length, 0, "Stale view must not expose enabled mutating controls");
+  const submitGoal = () => ui.buttons().find(b => b.props.accessibilityLabel === "Submit Goal");
+  assert.equal(submitGoal(), undefined, "Unknown role must not expose Submit Goal");
+  const assertWritesLocked = () => {
+    const writes = ["Allow", "Deny", "Plan from a goal", "Dispatch Goal", "Cancel", "Submit Goal",
+      "Cancel Goal", "Register Worker", "Remove", "Readmit", "Readmit Worker"];
+    const enabled = ui.buttons().filter(b => writes.includes(b.props.accessibilityLabel) && !b.props.disabled);
+    assert.equal(enabled.length, 0, "Stale view must not expose enabled mutating controls");
+  };
+  assertWritesLocked();
+
+  await ui.pushAnchor({
+    streamId: crypto.randomUUID(), revision: 1, anchorStatus: "ready", role: "cockpit",
+    goals: [], openEscalations: [], activeWorkerAttempts: [], activeVerifications: [], recentFailovers: [],
+  });
+  assert.match(ui.text(), /Disconnected|Last confirmed/i);
+  assert.match(ui.text(), /locked/i);
+  assert.match(ui.text(), /Anchor subscription disconnected/i);
+  assert.equal(submitGoal().props.disabled, true);
+  assertWritesLocked();
+
+  await ui.overview();
+  assert.match(ui.text(), /Disconnected|Last confirmed/i);
+  assert.match(ui.text(), /locked/i);
+  assertWritesLocked();
 });
