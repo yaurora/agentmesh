@@ -617,7 +617,10 @@ export async function runStep2dVerifier(o) {
       assignment(goal, task);
       check(headSha === task.candidateHeadSha && goal.verification.checks.length === 1);
       if (mode === "zombie-fence") {
-        await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+        await new Promise(resolve => {
+          signal.addEventListener("abort", resolve, { once: true });
+          emit(o, "verification_running");
+        });
         throw new Error("Stopped");
       }
       check(mode === "normal");

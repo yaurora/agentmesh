@@ -165,7 +165,8 @@ for (const [scenario, failures, rounds] of [
       const zombie = await runStep2dVerifier({ ...verifier, mode: "zombie-fence", heartbeatMs: 400,
         log(row) {
           log(row);
-          if (row.event === "verification_claimed") expire = true;
+          // The claim precedes bundle download. Fence only after the zombie is waiting for abort.
+          if (row.event === "verification_running") expire = true;
         } });
       expire = false;
       assert.equal(zombie.stopped, "epoch_fenced");
