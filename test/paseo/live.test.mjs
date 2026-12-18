@@ -30,6 +30,7 @@ function install(t, authorityStatus, peers = []) {
       useAgent: (id, select) => select({ id, title: "Review", workspaceId: "workspace1", metadata: {} }),
       useSettings: () => ({ status: "ready", values: {} }),
       useSubscription(contract, input, onEvent) {
+        if (contract.name === "mesh.anchor.events") return { status };
         assert.equal(contract.name, "mesh.events");
         push = (tasks, runs, version) => onEvent(contract.event.parse({ tasks, runs, ...version }));
         return { status };
@@ -214,6 +215,7 @@ for (const compact of [true,false]) test("coordination shows the blocker and req
     session: "requester", blockedBy: ["first"], state: "blocked" };
   await ui.send([], [], { coordination: [owner,waiting] });
   const press = label => act(async () => view.root.findAllByType("Pressable").find(n => n.props.accessibilityLabel === label).props.onPress());
+  await press("Overview");
   assert.match(text(view), /Review overlap/);
   await press("Review overlap");
   assert.match(text(view), /owner/);
@@ -392,6 +394,7 @@ test("a stale worker cannot approve a pending request but an independently saved
 test("Overview and workspace panel resolve the same run and decision", async t => {
   const ui = install(t);
   const dashboard = await ui.show("mesh");
+  await press(dashboard, "Overview");
   await ui.send([task], [decisionRun]);
   await press(dashboard, "Open assignment · Guard retries");
   assert.match(text(dashboard), /Confirmed · pi/);

@@ -13,12 +13,14 @@ import { MeshSettingsScreen } from "./settings";
 import { RunEditor, type Target } from "./run-editor";
 import { coverage } from "./graph";
 import { AccentCard, KpiTile, MicroLabel, ProgressBar, PulseButton, PulseShell, StaleLockBanner, StatusPill } from "./pulse";
+import { CockpitScreen } from "./cockpit";
+import { isUuid } from "./uuid";
 import { peersRpc } from "../shared/discovery";
 import { introduceMachineRpc } from "../shared/machines";
 import { registerAppHost } from "./intro";
 import { linksRpc } from "../shared/trust";
 
-const tabs = ["Overview", "Teams", "Machines", "Settings"] as const;
+const tabs = ["Cockpit", "Overview", "Teams", "Machines", "Settings"] as const;
 type Tab = typeof tabs[number];
 
 export function MeshScreen(props: PluginScreenProps) {
@@ -30,7 +32,11 @@ function Dashboard(props: PluginScreenProps) {
   const route = props.params;
   const linked = !!(route?.runId && route.taskId && route.meshTaskId);
   const routedPeer = route?.view === "machines" && typeof route.peerId === "string" ? route.peerId : undefined;
-  const [tab, switchTo] = useState<Tab>(linked ? "Teams" : routedPeer ? "Machines" : "Overview");
+  const routedGoal = isUuid(route?.goalId) ? route.goalId : undefined;
+  const routedEscalation = isUuid(route?.escalationId) ? route.escalationId : undefined;
+  const [tab, switchTo] = useState<Tab>(
+    route?.view === "cockpit" || routedGoal ? "Cockpit" : linked ? "Teams" : routedPeer ? "Machines" : "Cockpit",
+  );
   const [focusPeer, focusOn] = useState(routedPeer);
   const [details, expand] = useState(false);
   const [guide, showGuide] = useState(false);
@@ -149,8 +155,10 @@ function Dashboard(props: PluginScreenProps) {
     </ScrollView>}
     {tab === "Settings" ? <MeshSettingsScreen {...props} /> : tab === "Teams" && editor ? null :
     <ScrollView key={tab} style={{ flex: 1 }} contentContainerStyle={{ padding, gap: 14 }}>
-      {disconnected && <StaleLockBanner theme={theme} lastConfirmed={lastConfirmed} onRetry={() => void refetch()} />}
-      {!disconnected && staleStream && <Text style={detail}>Reconnecting · showing last confirmed team status</Text>}
+      {disconnected && tab !== "Cockpit" && <StaleLockBanner theme={theme} lastConfirmed={lastConfirmed} onRetry={() => void refetch()} />}
+      {!disconnected && staleStream && tab !== "Cockpit" && <Text style={detail}>Reconnecting · showing last confirmed team status</Text>}
+
+      {tab === "Cockpit" && <CockpitScreen {...props} initialGoalId={routedGoal} initialEscalationId={routedEscalation} openSettings={() => switchTo("Settings")} />}
 
       {tab === "Overview" && <>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>

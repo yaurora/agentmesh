@@ -183,6 +183,7 @@ export function BottomSheet({ open, title, onClose, theme, children }: {
 }
 
 const tabIcons: Record<string, string> = {
+  Cockpit: "Activity",
   Overview: "LayoutDashboard",
   Teams: "GitBranch",
   Machines: "Server",

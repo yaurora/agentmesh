@@ -157,6 +157,7 @@ test("an incoming request is one tap from Overview, preselects matching reposito
     assert.fail(name);
   });
   const { visible, press, find } = ui;
+  await press("Overview");
   await t.waitFor(async () => {
     await act(async () => { await new Promise(resolve => setImmediate(resolve)); });
     assert.match(visible(), /Studio wants to connect/);

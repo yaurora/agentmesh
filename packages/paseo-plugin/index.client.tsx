@@ -3,6 +3,7 @@ import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { MeshSettingsScreen } from "./client/settings";
 import { TaskPanel, TaskPill } from "./client/tasks";
 import { MeshScreen } from "./client/mesh-screen";
+import { isUuid } from "./client/uuid";
 
 function MeshItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
   return (
@@ -21,13 +22,24 @@ export default function contribute(client: PluginClientContext) {
   const panel = client.addWorkspacePanel({ id: "mesh-tasks", title: "Mesh tasks", icon: "Network", Component: TaskPanel });
   const pill = client.addComposerPillItem({ id: "mesh-status", title: "Mesh status", Component: TaskPill });
   const taps = client.onNotificationOpen(({ event, navigation, openScreen }) => {
-    const { agentId, runId, taskId, meshTaskId } = event.data ?? {};
+    const { goalId, escalationId, agentId, runId, taskId, meshTaskId, view, peerId, introRequestId } = event.data ?? {};
+    if (isUuid(goalId)) {
+      const validEscalationId = isUuid(escalationId) ? escalationId : undefined;
+      openScreen({
+        screenId: "mesh",
+        params: {
+          view: "cockpit",
+          goalId,
+          ...(validEscalationId ? { escalationId: validEscalationId } : {}),
+        },
+      });
+      return;
+    }
     if (typeof runId === "string" && typeof taskId === "string" && typeof meshTaskId === "string" &&
         [runId, taskId, meshTaskId].every(id => /^[\w-][\w.-]{0,127}$/.test(id))) {
       openScreen({ screenId: "mesh", params: { runId, taskId, meshTaskId } });
       return;
     }
-    const { view, peerId, introRequestId } = event.data ?? {};
     if (view === "machines" && typeof peerId === "string" && /^[\w-]{1,128}$/.test(peerId)) {
       const params: Record<string, string> = { view, peerId };
       if (typeof introRequestId === "string" && /^[\w-]{1,128}$/.test(introRequestId)) params.introRequestId = introRequestId;
