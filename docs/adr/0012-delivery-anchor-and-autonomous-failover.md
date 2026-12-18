@@ -2,7 +2,7 @@
 
 **Accepted · 2026-12-17 · Phase 1 (`44a2300`, `16` Anchor tools) live two-Mac Step 1D verified; Phase 2 (`#82`–`#84`, D1–D4) confirmed design target with Step 2A (`#82`) in progress (not yet implemented or live-verified); Phase 3 remains target architecture.**
 
-Supersedes [ADR-0011](0011-hub-free-paseo-collaboration.md); concretely realizes [ADR-0005](0005-exclusive-coordinator-succession.md); refines boundaries for [ADR-0007](0007-distributed-team-state.md), [ADR-0008](0008-persistent-agent-teams.md), and [ADR-0009](0009-app-introduced-machines.md).
+Supersedes [ADR-0011](0011-hub-free-paseo-collaboration.md); concretely realizes [ADR-0005](0005-exclusive-coordinator-succession.md); refines boundaries for [ADR-0007](0007-distributed-team-state.md), [ADR-0008](0008-persistent-agent-teams.md), and [ADR-0009](0009-app-introduced-machines.md). Amended by [Addendum (2026-12-18)](#addendum-default-temporary-first-use-network-2026-12-18) for decentralized host survivability and low-cost ordinary-computer bootstrap without weakening ADR-0012 continuity, epochs/leases, Class B fencing, or consent rules.
 
 ## Context
 
@@ -60,6 +60,15 @@ Remove the mandatory custom-Go-binary barrier (`patches/agentmesh-node-peer-bind
 
 This compatibility mode selectively reuses the Ed25519 signed envelope (`packages/mesh-core/src/transport/envelope.ts`), durable `(sender, requestId)` deduplication (`packages/mesh-core/src/transport/receiver.ts`), and removal tombstone (`packages/mesh-core/src/transport/machines.ts`) patterns preserved on local branch `archive/hub-free-spike`.
 
+### Addendum: Default Temporary First-Use Network (2026-12-18)
+
+Target goal (decentralization target not yet solved or implemented), keeping target distinct from observed runs: `44a2300` Step 1D verified an independent Anchor surviving worker crashes, and a stock four-peer loopback lab probe showed a pre-attached second router and Anchor surviving loss of the producer node and `agentmesh-one` (Epoch 2 restored Milestone 2 — loopback only, followed sequentially after completion by HTTP `502` on a pinned operator read when closing the only Anchor and its node; no evidence of full whole-host takeover).
+
+Default first use bootstraps a temporary network on an ordinary computer from the UI (no new paid service, mandated provider, public network, or dedicated server requirement). This lowers initial operating cost without permitting a single point of failure, while leaving protocol choices open and ADR-0012 continuity, epochs/leases, no-split-brain rules, credentials, and consent protections intact:
+
+- Decentralized survivability target ([PRD FR-8.3](../product/prd.md#fr-8-setup-config-generation--diagnostics)): no irreplaceable physical host, including when the creator, enrollment/control, sole original router, original Anchor, and milestone store disappear together. A single logical decision per protected action does not require a fixed single authority machine. Authorized surviving peers with confirmed data and decision capability must continue automatically from the last confirmed milestone without user reconfiguration; returning stale owners cannot overwrite newer state; partitions cannot auto-authorize both sides; no unilateral election.
+- Authority outage and safe progress boundaries: distinguish 2-node local bounds, current single Anchor/mirror outage blocking authoritative takeover, and eventual full availability with sufficient independent survivors across whole-host loss. Whenever authority is unavailable, unaffected work stops at lease expiry, reassignment, artifact promotion, and Class B writes stay blocked, and activation never promises autonomous failover while authority is unavailable.
+
 ## Consequences & Implementation Boundary
 
 ### Current Status (`44a2300` / Step 1D) vs. Target Scope (Phases 2–3)
@@ -70,6 +79,6 @@ This compatibility mode selectively reuses the Ed25519 signed envelope (`package
 
 ### Operational Trade-offs
 
-- **Anchor availability dependency:** Reserving an always-on Anchor co-located with `agentmesh-one` eliminates single-laptop coordination failure; if the Anchor itself is unreachable, Class B external mutations fail closed while existing local Class A workers continue within their active epoch without issuing external side effects.
+- **Anchor availability dependency:** Co-locating an Anchor with `agentmesh-one` moves that single point of failure from the laptop to the Anchor host rather than eliminating it; if the sole Anchor and its node go offline, authoritative reads, reassignment, and publication fail closed (observed returning HTTP `502` on a pinned operator read even while attached to a surviving router), Class B external mutations stay fenced, and unaffected local Class A work can run only until lease expiry without issuing external side effects.
 - **Bounded work loss on sudden power loss:** Uncommitted work produced after the last off-device milestone push (`refs/agentmesh/<run>/<task>/<attempt>`) may require re-execution by the replacement attempt, while verified milestone commits and artifacts remain recoverable off-device.
 - **Preserved gates:** Existing M0–M3, `#17`, `#40`, and `#55` historical evidence and release gates remain distinct from Phase 1–3 Delivery Anchor verification.

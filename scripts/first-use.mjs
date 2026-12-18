@@ -2,13 +2,14 @@
 // Darwin arm64, local only. node scripts/first-use.mjs /absolute/path/to/runtime.tgz
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { get } from "node:http";
 import { join, isAbsolute } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { AgentMeshClient, AnchorRpcClient, InstallationIdentity, startAnchorServer } from "../packages/mesh-core/dist/src/index.js";
+import { MeshError, AgentMeshClient, AnchorRpcClient, InstallationIdentity, startAnchorServer } from "../packages/mesh-core/dist/src/index.js";
 import { generateAnchorNodeConfig } from "../packages/mesh-anchor/dist/src/config.js";
+import { runS3Cockpit } from "./step1d-chaos.mjs";
 import { initStep2dRepo, runStep2dScenario, runStep2dWorker, runStep2dVerifier } from "./step2d-chaos.mjs";
 
 const sha = "e0f599ce0a39cba810b71718ae722f9818c27676b193576e28f33bf1962656cf";
@@ -74,9 +75,10 @@ async function lab(archive) {
   check(createHash("sha256").update(bytes).digest("hex") === sha);
   root = await mkdtemp("/tmp/am-lab-");
   await writeFile(join(root, "runtime.tgz"), bytes);
-  await run("/usr/bin/tar", ["-xzf", "runtime.tgz", "agentmesh-one", "agentmesh-node"]);
+  await run("/usr/bin/tar", ["-xzf", "runtime.tgz", "agentmesh-one", "agentmesh-node", "agentmesh-router"]);
   const one = join(root, "agentmesh-one"), node = join(root, "agentmesh-node");
-  for (const bin of [one, node]) check((await run(bin, ["--version"])).endsWith(" version v0.4.0"));
+  const router = join(root, "agentmesh-router");
+  for (const bin of [one, node, router]) check((await run(bin, ["--version"])).endsWith(" version v0.4.0"));
   report.stock = "v0.4.0";
   phase = "control_plane";
   const data = join(root, "one");
@@ -98,6 +100,18 @@ async function lab(archive) {
   });
   const url = "http://127.0.0.1:" + await until(server, () => Number(port));
   report.controlPlane = true;
+  async function mint(role) {
+    const token = join(root, role + "-join");
+    const minted = await run(one, ["token", "create", "--data-dir", data, "--server", url,
+      "--role", "mesh:role:" + role, "--max-usages", "1", "--ttl-hours", "1"]);
+    const secret = minted.match(/^Token:\s+(\S+)$/m)?.[1];
+    check(secret);
+    await writeFile(token, secret, { mode: 0o600, flag: "wx" });
+    return token;
+  }
+  phase = "independent_router";
+  const relay = launch(router, ["--control-plane", url, "--bootstrap-token-path", await mint("router"),
+    "--allow-loopback", "--listen", "/ip4/127.0.0.1/tcp/0"]);
   async function start(dir, config) {
     const child = launch(node, ["run", "--data-dir", dir, "--allow-loopback", "--bind-addr", "",
       "--listen", "/ip4/127.0.0.1/tcp/0", ...(config ? ["--config", config] : [])]);
@@ -111,12 +125,7 @@ async function lab(archive) {
     phase = "mint";
     const nodeDir = join(root, role), identityDir = join(root, role + "-id");
     await mkdir(nodeDir);
-    const token = join(root, "join");
-    const minted = await run(one, ["token", "create", "--data-dir", data, "--server", url,
-      "--max-usages", "1", "--ttl-hours", "1"]);
-    const secret = minted.match(/^Token:\s+(\S+)$/m)?.[1];
-    check(secret);
-    await writeFile(token, secret, { mode: 0o600, flag: "wx" });
+    const token = await mint("node");
     phase = "join";
     try {
       await run(node, ["join", url, "--data-dir", nodeDir, "--allow-loopback", "--bootstrap-token-path", token]);
@@ -155,6 +164,8 @@ async function lab(archive) {
   phase = "signed_goal";
   const repoDir = join(root, "repo");
   const { baseCommit } = await initStep2dRepo({ repoDir });
+  const standbyDir = join(root, "standby");
+  await cp(repoDir, standbyDir, { recursive: true }); // Independent objects, before any candidate exists.
   const submitted = Promise.withResolvers();
   const opts = p => ({ nodeDir: p.nodeDir, identityDir: p.identityDir, anchorPeer: host.peer,
     anchorKey: host.key, repoDir, workDir: join(root, "work"), pollMs: 1000, timeoutMs: 60000,
@@ -189,6 +200,118 @@ async function lab(archive) {
     report.unauthorizedDenied = true;
   }
   check(report.unauthorizedDenied);
+
+  const loss = report.ownerLoss = { ok: false, milestones: 0, restored: false };
+  const survivors = [{ ...host, child: restarted.child }, op, verifier];
+  async function attachments() {
+    return Promise.all(survivors.map(async p => (await query(p.nodeDir, "/debug/mesh-info"))?.attached_routers ?? []));
+  }
+  phase = "dual_attachment";
+  const routers = await until(relay, async () => {
+    const rows = await attachments();
+    return new Set(rows[0]).size === 2 && rows.every(row => rows[0].every(id => row.includes(id))) && rows[0];
+  });
+  loss.dualAttached = true;
+  phase = "owner_goal";
+  const planned = Promise.withResolvers();
+  const cockpit = runS3Cockpit({ ...opts(op), repoId: "lab/owner", baseCommit,
+    workerA: worker.peer + "=" + worker.key, workerB: verifier.peer + "=" + verifier.key,
+    leaseTtlMs: 30000, leaseGraceMs: 1000, timeoutMs: 70000,
+    log(row) {
+      if (row.event === "goal_submitted") planned.resolve(row);
+      if (row.event === "failover_epoch_observed") loss.observedEpoch = row.epoch;
+    }
+  }).catch(() => { loss.operatorError = true; });
+  const goal = await Promise.race([planned.promise, cockpit]);
+  check(goal?.event === "goal_submitted");
+  let checkpoint;
+  async function attempt(p, dir, mode) {
+    // S3 polls indefinitely for work. Bound each worker in its own disposable process.
+    const args = [join(import.meta.dirname, "step1d-chaos.mjs"), "s3-worker",
+      "--node-dir", p.nodeDir, "--identity-dir", p.identityDir, "--anchor-peer", host.peer,
+      "--anchor-key", host.key, "--repo-dir", dir, "--work-dir", join(root, mode), "--mode", mode];
+    if (mode === "producer") args.push("--exit-after-milestones", "2");
+    const result = await promisify(execFile)(process.execPath, args, {
+      ...options(), signal: abort.signal, timeout: mode === "producer" ? 15000 : 50000
+    }).catch(error => error);
+    if (result.killed) loss.timedOut = true;
+    for (const line of result.stdout.trim().split("\n").filter(Boolean)) {
+      const row = JSON.parse(line);
+      check(row.goalId === goal.goalId && row.taskId === goal.taskId && row.epoch === (mode === "producer" ? 1 : 2));
+      if (row.event === "milestone_pushed" && mode === "producer") {
+        check(row.milestone === ++loss.milestones);
+        checkpoint = row.commit;
+      }
+      if (row.event === "milestone_restored") loss.restored = Boolean(checkpoint && checkpoint === row.commit);
+      if (row.event === "attempt_completed") loss.completed = true;
+    }
+    check(!(result instanceof Error));
+  }
+  phase = "owner_checkpoints";
+  await attempt(worker, repoDir, "producer");
+  check(loss.milestones === 2 && checkpoint);
+  phase = "creator_loss";
+  const victims = [worker.child, server];
+  for (const child of victims) check(children.has(child) && child.kill("SIGKILL"));
+  await Promise.all(victims.map(child => child.done));
+  check(victims.every(child => child.signalCode === "SIGKILL"));
+  loss.creatorKilled = true;
+  let accepted, survivingRouter;
+  phase = "standby_resume";
+  try {
+    await attempt(verifier, standbyDir, "resumer");
+    check(loss.restored && loss.completed);
+    phase = "owner_acceptance";
+    accepted = await cockpit;
+    check(accepted?.ok && accepted.epoch === 2 && accepted.acceptedRef && accepted.acceptedHeadSha);
+    loss.acceptedEpoch = accepted.epoch;
+  } finally {
+    const rows = await attachments();
+    survivingRouter = rows[0][0];
+    loss.survivingRouter = children.has(relay) && survivors.every(p => children.has(p.child)) &&
+      rows.every(row => row.length === 1 && row[0] === rows[0][0] && routers.includes(row[0]));
+  }
+  check(loss.survivingRouter);
+  phase = "accepted_goal_read";
+  const reader = new AgentMeshClient({ dataDir: op.nodeDir });
+  await reader.refresh();
+  const operator = new AnchorRpcClient({ client: reader, identity: await InstallationIdentity.open(op.identityDir),
+    anchorPeerId: host.peer, anchorPublicKey: host.key, serviceName: "anchor", credentialMode: "stock-v04" });
+  const readGoal = () => operator.getGoalState({ goalId: goal.goalId });
+  const state = await readGoal();
+  const task = state.tasks.find(t => t.taskId === goal.taskId);
+  check(state.goal.goalId === goal.goalId && state.goal.status === "completed" &&
+    task?.acceptedRef === accepted.acceptedRef && task.acceptedHeadSha === accepted.acceptedHeadSha);
+  loss.anchorSurvived = true;
+  loss.acceptedGoalReadable = true;
+  loss.ok = true;
+
+  // The same authenticated route cannot replace the sole authority for confirmed progress.
+  phase = "anchor_loss";
+  const gap = report.anchorLoss = { expectedAvailabilityGap: true, observed: false };
+  await anchor.close();
+  anchor = undefined;
+  await stop(restarted.child);
+  check([...victims, restarted.child].every(child => !children.has(child)));
+  phase = "anchor_unavailable_read";
+  try {
+    await readGoal();
+    gap.confirmedGoalReadable = true;
+  } catch (error) {
+    if (!(error instanceof MeshError)) throw error;
+    gap.code = error.code;
+    gap.status = error.status;
+    if (error.code !== "UNREACHABLE" &&
+        !(error.code === "HTTP_ERROR" && [502, 503, 504].includes(error.status))) throw error;
+    gap.confirmedGoalReadable = false;
+  }
+  check(gap.confirmedGoalReadable === false);
+  phase = "survivor_attachment";
+  const attached = (await query(op.nodeDir, "/debug/mesh-info"))?.attached_routers;
+  gap.routerAttached = children.has(relay) && children.has(op.child) &&
+    attached?.length === 1 && attached[0] === survivingRouter;
+  check(gap.routerAttached);
+  gap.observed = true;
 }
 
 process.umask(0o077);
