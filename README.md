@@ -6,7 +6,9 @@ The [product redesign](docs/specs/mesh-team-redesign.md) starts with one goal an
 
 **Continuity today.** The [two-Mac test](docs/architecture/design.md#step-1d-live-two-mac-chaos-evidence-2026-12-17) demonstrated automatic worker takeover while the Delivery Anchor remained online. The current Anchor holds the authoritative task record and Git milestones. Losing its host blocks automatic reassignment. The [decentralization goal](docs/adr/0012-delivery-anchor-and-autonomous-failover.md) includes losing the machine that created the network and stored progress.
 
-The [local recovery experiment](docs/architecture/design.md#47-first-use-zero-terminal-onboarding--p0-first-boundaries-target) saves a signed checkpoint on a second peer before the outage. That peer can restore the code, evidence and next step into an empty repository while the Anchor is offline. Restoration grants no execution or publication rights. All four peers run on one Mac.
+The [local recovery experiment](docs/architecture/design.md#47-first-use-zero-terminal-onboarding--p0-first-boundaries-target) separates restoring progress from taking ownership. A second peer can restore a signed checkpoint while the Anchor is offline. A restore receipt alone grants no execution or publication rights.
+
+The mid-run experiment protects one isolated coding task. Each milestone automatically goes to a designated replica. If the producer and Anchor disappear, a preauthorized successor can continue once the lease and grace period have elapsed. It needs the latest confirmed checkpoint, a trusted route, current eligibility and a majority decision. The four peers and the simulated decision stores run on one Mac. The replica must survive. The installed plugin still depends on its Anchor.
 
 > **Development status** — The workspace includes discovery, MCP and A2A delegation, task tracking, permission forwarding, native pairing and standalone packaging. Local contract tests use simulated hosts. [Two Macs on one LAN](docs/architecture/design.md#two-mac-relay-validation) passed the #3 transport and Paseo prompt checks via a router relay. [Release checks (#17)](docs/architecture/design.md#two-mac-release-checks-for-17) confirmed live delegation, remote permission denial, wakeups, A2A and native relay pairing. Direct Tailscale pairing, human visual sign-off, separate-NAT validation and live Windows ACL checks remain open.
 >
@@ -49,7 +51,7 @@ npm run typecheck
 npm test
 ```
 
-On Apple Silicon macOS, run the optional recovery experiment after the build with `node scripts/first-use.mjs /absolute/path/to/agentmesh_Darwin_arm64.tar.gz`. It checks the pinned stock v0.4.0 archive digest before extraction, uses disposable peers and removes its lab directory on exit. Inspect `ownerLoss` for takeover with the Anchor online, `anchorLoss` for the failed online read and `replica` for offline restoration.
+On Apple Silicon macOS, run the optional recovery experiment after the build with `node scripts/first-use.mjs /absolute/path/to/agentmesh_Darwin_arm64.tar.gz`. It checks the pinned stock v0.4.0 archive digest before extraction, uses disposable peers and removes its lab directory on exit. Inspect `ownerLoss` for takeover with the Anchor online, `anchorLoss` for the failed online read, `replica` for offline restoration and `midRun` for continuation after losing the Anchor during a task.
 
 `npm run build` emits the core package. Create an `AgentMeshClient` with `{ dataDir }` for the platform default or `{ dataDir, transport: "tcp", port: 8080 }` for loopback mTLS. Use `await client.refresh()` for one refresh or `client.start()` and `client.stop()` for polling. Read `client.snapshot()` synchronously. A ready snapshot includes local identity and peer labels on both transports.
 

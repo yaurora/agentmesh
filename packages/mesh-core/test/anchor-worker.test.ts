@@ -2,15 +2,16 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { readdirSync, readFileSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import {
-  AgentMeshClient, AnchorGitMirror, AnchorRpcClient, AnchorWorkerClient, assertClassAExecution,
-  createPortableCheckpoint, restorePortableCheckpoint, verifyCheckpointReceipt,
+  AgentMeshClient, ClassAHandoff, type AnchorWorkerOptions, AnchorGitMirror, AnchorRpcClient, AnchorWorkerClient, assertClassAExecution,
+  DeliveryAnchor, verifyAnchorReply, createPortableCheckpoint, restorePortableCheckpoint, verifyCheckpointReceipt,
   checkWriteScope, ClassBEffectGuard, computeClassBActionDigest, InstallationIdentity,
   MAX_ANCHOR_CHUNK_BYTES, MeshError, restoreMilestoneBundle, signAnchorEnvelope, startAnchorServer,
   type AnchorWorkerHost, type WorkerClientEvent,
@@ -138,7 +139,7 @@ async function fixture(t: TestContext) {
   }
 
   const pins = { expectedAnchorPeerId: "anchor", expectedAnchorPublicKey: anchor.publicKey };
-  async function worker(node: typeof a, opts: { now?: () => number; maxTransferBytes?: number; maxConcurrentAttempts?: number } = {}) {
+  async function worker(node: typeof a, opts: { now?: () => number; maxTransferBytes?: number; maxConcurrentAttempts?: number; replication?: NonNullable<AnchorWorkerOptions["replication"]> } = {}) {
     // Each worker has a separate clone containing just the original base.
     const repo = join(root, node.peer + "-repo");
     await git(root, "clone", "--no-local", source, repo);
@@ -166,7 +167,7 @@ async function fixture(t: TestContext) {
     await worker.pollOnce();
     return { worker, host, stopped, events, resumed, repo, first: worker.activeAttempts()[0]! };
   }
-  return { root, dataDir, dispose, op, a, b, now, plan, worker, pins, baseCommit, repoId, advance(ms: number) { clock += ms; } };
+  return { root, dataDir, anchor, dispose, op, a, b, now, plan, worker, pins, baseCommit, repoId, advance(ms: number) { clock += ms; } };
 }
 
 async function edit(cwd: string, name: string, content = name) {
@@ -563,4 +564,316 @@ test("a first milestone exceeding the expanded-content cap reports milestone_ove
   assert.ok(events.some(event => event.type === "milestone_oversize"));
   assert.equal(f.a.stats.calls.includes("anchor_put_artifact_chunk"), false);
   await worker.abandonAttempt(first.agentId, "closed", { flushMilestone: false });
+});
+
+async function handoffFixture(t: TestContext) {
+  const f = await fixture(t);
+  const ids = await f.plan();
+  const offline = new Set<string>();
+  let failure: "expiry" | "quorum" | undefined;
+  let receiverClockOffset = 0;
+  const failTransfer = (kind: typeof failure) => { failure = kind; };
+  const participant = (node: typeof f.a) => ({
+    peerId: node.peer, publicKey: node.options.identity.publicKey, domain: "host-" + node.peer,
+  });
+  const config = {
+    ...ids, dataDir: join(f.root, "replica"),
+    anchor: { peerId: "anchor", publicKey: f.anchor.publicKey, domain: "host-anchor" },
+    receiver: participant(f.op), producer: participant(f.a), successor: participant(f.b),
+    repoId: f.repoId, baseCommit: f.baseCommit, writeScope: ["src"], now: () => f.now() + receiverClockOffset,
+    voters: ["one", "two", "three"].map(domain => ({ domain, dir: join(f.root, domain) })),
+    available: (domain: string) => !offline.has(domain) &&
+      !(failure === "quorum" && readdirSync(join(f.root, "replica")).length > 1),
+  };
+  return { f, config, offline, failTransfer, beforeCapture() {
+    if (failure === "expiry") receiverClockOffset = 120_000;
+  } };
+}
+
+async function managed(t: TestContext, selfReceive = false) {
+  const { f, config, offline, failTransfer, beforeCapture } = await handoffFixture(t);
+  const handoff = await ClassAHandoff.provision(config);
+  await handoff.manage(f.anchor);
+  const replication = handoff.replication({ identity: f.a.options.identity, receiverIdentity: f.op.options.identity,
+    operator: selfReceive ? f.a.rpc : f.op.rpc,
+    context: async ({ task }) => {
+      beforeCapture();
+      return { taskSummary: "Run " + task.latestMilestone!.seq, decisions: [], checks: [],
+        nextStep: "Implement next change", artifacts: [] };
+    },
+  });
+  const { worker, first, events } = await f.worker(f.a, { replication, maxConcurrentAttempts: 1 });
+  async function push(name: string) {
+    await edit(first.cwd, name);
+    return (await worker.onTurnSettled(first.agentId))!;
+  }
+  return { ...f, config, offline, handoff, worker, first, push, events, failTransfer };
+}
+
+test("managed Class A replicates each milestone via signed blobs and keeps confirmed lineage on reopen", async t => {
+  const f = await managed(t);
+  assert.equal(await f.handoff.latest(), null);
+  const one = await f.push("one");
+  const receipt = (await f.handoff.latest())!;
+  assert.equal(receipt.headSha, one.headSha);
+  assert.equal(receipt.parent, null);
+  const two = await f.push("two");
+  const latest = (await (await ClassAHandoff.open(f.config)).latest())!;
+  assert.equal(latest.headSha, two.headSha);
+  assert.equal(latest.parent?.revision, receipt.revision);
+  assert.equal(latest.seq, 2);
+  assert.equal(latest.stage, "recoverable");
+  assert.equal(f.op.stats.calls.filter(op => op === "anchor_get_artifact_chunk").length, 2);
+  assert.equal(f.a.stats.calls.filter(op => op === "anchor_put_artifact_chunk").length, 4);
+  f.op.stats.offline = true;
+  await assert.rejects(f.push("three"));
+  assert.equal(await f.handoff.latest(), null);
+});
+
+test("managed Class A loses both original disks mid-run and dispatches one eligible successor on a majority", async t => {
+  const f = await managed(t);
+  const first = await f.push("one");
+  const old = (await f.handoff.latest())!;
+  const m = await f.push("two");
+  const originalDeadline = await f.handoff.deadline();
+  f.advance(12_000);
+  await f.worker.tickHeartbeat();
+  await f.anchor.close();
+  await Promise.all([f.dataDir, f.first.cwd, f.root + "/source", f.root + "/a-repo"].map(dir => rm(dir, { recursive: true })));
+  f.offline.add("one");
+  const survivor = await ClassAHandoff.open(f.config);
+  const receipt = (await survivor.latest())!;
+  const { graceUntil, leaseExpiresAt } = await survivor.deadline();
+  assert.equal(leaseExpiresAt, originalDeadline.leaseExpiresAt + 12_000);
+  assert.notEqual(first.headSha, m.headSha);
+  let calls = 0;
+  const ready = { network: true, eligible: true, pendingEffects: false };
+  const input: Parameters<typeof survivor.continueOnce>[0] = {
+    workDir: join(f.root, "private"), identity: f.b.options.identity, epoch: 1, revision: receipt.revision, ready: async () => ready,
+    async run({ cwd, manifest, epoch }) {
+      calls++;
+      assert.equal(epoch, 2);
+      assert.equal(await git(cwd, "rev-parse", "HEAD"), m.headSha);
+      assert.equal(manifest.taskSummary, "Run 2");
+      assert.equal(await readFile(join(cwd, "src/one"), "utf8"), "one");
+      await edit(cwd, "three");
+      await git(cwd, "add", "src/three");
+      await git(cwd, "commit", "-m", "continue");
+    },
+  };
+  f.advance(graceUntil - f.now() - 1);
+  await assert.rejects(survivor.continueOnce(input));
+  f.advance(1);
+  await assert.rejects(survivor.continueOnce({ ...input, epoch: 0 }), { code: "EPOCH_FENCED", status: 409 });
+  await assert.rejects(survivor.continueOnce({ ...input, revision: old.revision }));
+  await assert.rejects(survivor.continueOnce({ ...input, identity: f.a.options.identity }));
+  f.offline.add("two");
+  await assert.rejects(survivor.continueOnce(input), { code: "UNREADY" });
+  f.offline.clear();
+  for (const missing of [{ network: false }, { eligible: false }, { pendingEffects: true }]) {
+    await assert.rejects(survivor.continueOnce({ ...input, ready: async () => ({ ...ready, ...missing }) }));
+  }
+  assert.equal(calls, 0);
+  f.offline.add("one");
+  const rival = await ClassAHandoff.open(f.config);
+  const outcomes = await Promise.allSettled([survivor.continueOnce(input), rival.continueOnce(input)]);
+  const winners = outcomes.filter(r => r.status === "fulfilled");
+  assert.equal(winners.length, 1);
+  assert.equal(calls, 1);
+  const result = winners[0]!.value;
+  assert.equal(result.epoch, 2);
+  assert.ok(result.cwd.startsWith(join(input.workDir, ".continuation-")));
+  assert.equal(await git(result.cwd, "rev-parse", "HEAD^"), m.headSha);
+  assert.equal(result.headSha, await git(result.cwd, "rev-parse", "HEAD"));
+  assert.equal(result.revision, receipt.revision);
+  assert.equal("leaseToken" in result, false);
+  await assert.rejects((await ClassAHandoff.open(f.config)).continueOnce(input), { code: "EPOCH_FENCED", status: 409 });
+});
+
+test("managed Class A checks quorum before cached lease replies, cancellation and publication", async t => {
+  const f = await managed(t);
+  const m = await f.push("one");
+  const { attemptId, leaseId, epoch } = f.first.attempt;
+  const attempts = [{ attemptId, leaseId, epoch }];
+  const request = randomUUID();
+  await f.a.rpc.workerHeartbeat({ attempts }, request);
+  f.offline.add("one");
+  f.offline.add("two");
+  await assert.rejects(f.a.rpc.workerHeartbeat({ attempts }, request), { code: "UNREADY" });
+  await assert.rejects(f.op.rpc.cancelGoal({ goalId: f.config.goalId }), { code: "UNREADY" });
+  await assert.rejects(f.a.rpc.pushMilestone({ ...attempts[0]!, baseSha: m.baseSha,
+    headSha: m.headSha, bundleDigest: m.bundleDigest }), { code: "UNREADY" });
+  f.offline.clear();
+  assert.equal((await f.handoff.latest())?.seq, 1);
+  await assert.rejects(f.worker.completeAttempt(f.first.agentId, { outcome: "completed", verified: true }),
+    { code: "FORBIDDEN" });
+  await f.op.rpc.cancelGoal({ goalId: f.config.goalId });
+  assert.equal(await f.handoff.latest(), null);
+  await assert.rejects(f.a.rpc.workerHeartbeat({ attempts }, request), { code: "EPOCH_FENCED", status: 409 });
+});
+
+test("managed Class A restarts fenced, including the old watchdog and a replayed signed heartbeat", async t => {
+  const f = await managed(t);
+  const m = await f.push("one");
+  const { attemptId, leaseId, epoch } = f.first.attempt;
+  const attempts = [{ attemptId, leaseId, epoch }];
+  const requestId = randomUUID();
+  await f.a.rpc.workerHeartbeat({ attempts }, requestId);
+  const receipt = (await f.handoff.latest())!;
+  const { graceUntil } = await f.handoff.deadline();
+  await f.anchor.close();
+  const config = { anchorPeerId: "anchor", dataDir: f.dataDir, operators: new Map([["op", f.config.receiver.publicKey]]) };
+  await assert.rejects(DeliveryAnchor.open(config), { code: "FORBIDDEN" });
+  const handoff = await ClassAHandoff.open(f.config);
+  f.advance(graceUntil - f.now());
+  const run = async ({ cwd }: { cwd: string }) => {
+    await edit(cwd, "two");
+    await git(cwd, "add", ".");
+    await git(cwd, "commit", "-m", "resume");
+  };
+  const grant = { workDir: join(f.root, "private"), identity: f.b.options.identity, revision: receipt.revision, epoch, run,
+    ready: async () => ({ network: true, pendingEffects: false, eligible: true }) };
+  const wire = join(f.config.dataDir, receipt.revision, "portable.json");
+  const saved = await readFile(wire);
+  const stale = JSON.parse(saved.toString("utf8"));
+  stale.manifest.nextStep = "not authorized";
+  await writeFile(wire, JSON.stringify(stale));
+  await assert.rejects(handoff.continueOnce(grant));
+  await writeFile(wire, saved);
+  await handoff.continueOnce(grant);
+  const old = await DeliveryAnchor.open({ ...config, handoff: await ClassAHandoff.open(f.config) });
+  try {
+    await assert.rejects(old.tickWatchdog(), { code: "EPOCH_FENCED", status: 409 });
+    for (const [operation, payload] of [
+      ["anchor_worker_heartbeat", { attempts }], ["anchor_claim_work", {}],
+      ["anchor_push_milestone", { ...attempts[0], headSha: m.headSha, baseSha: m.baseSha, bundleDigest: m.bundleDigest }],
+    ] as const) {
+      const request = signAnchorEnvelope(f.a.options.identity, { senderPeerId: "a", targetPeerId: "anchor",
+        anchorPeerId: "anchor", operation, requestId, payload, now: f.now() });
+      const reply = verifyAnchorReply(await old.handleRequest("a", request), { expectedRequestId: requestId,
+        expectedSenderPublicKey: f.anchor.publicKey, expectedSenderPeerId: "anchor", expectedTargetPeerId: "a", now: f.now() });
+      assert.equal(reply.ok, false);
+      assert.deepEqual(reply.payload, { code: "EPOCH_FENCED", status: 409 });
+    }
+  } finally { await old.stop(); }
+});
+
+test("managed Class A cannot acknowledge its own transfer using a worker RPC in the operator slot", async t => {
+  const f = await managed(t, true);
+  await assert.rejects(f.push("one"), { code: "FORBIDDEN" });
+  assert.equal(await f.handoff.latest(), null);
+  assert.equal(f.events.some(event => event.type === "milestone"), false);
+  assert.equal(f.worker.activeAttempts().length, 0);
+});
+
+test("managed Class A refuses an unguarded restart with a missing or pre-management ledger", async t => {
+  const f = await managed(t);
+  await f.anchor.close();
+  const path = join(f.dataDir, "ledger.json");
+  const config = { anchorPeerId: "anchor", dataDir: f.dataDir, operators: new Map([["op", f.config.receiver.publicKey]]) };
+  const ledger = JSON.parse(await readFile(path, "utf8"));
+  delete ledger.handoffId;
+  await writeFile(path, JSON.stringify(ledger));
+  await assert.rejects(DeliveryAnchor.open(config));
+  await unlink(path);
+  await assert.rejects(DeliveryAnchor.open(config));
+});
+
+test("managed Class A keeps failed or published continuation output out of private storage and forbids replay", async t => {
+  const f = await managed(t);
+  await f.push("one");
+  const receipt = (await f.handoff.latest())!;
+  await f.anchor.close();
+  f.advance((await f.handoff.deadline()).graceUntil - f.now());
+  const workDir = join(f.root, "private");
+  let calls = 0;
+  const input = {
+    workDir, identity: f.b.options.identity, epoch: 1, revision: receipt.revision,
+    ready: async () => ({ network: true, eligible: true, pendingEffects: false }),
+    async run({ cwd }: { cwd: string }) {
+      calls++;
+      await edit(cwd, "two");
+      await git(cwd, "add", ".");
+      await git(cwd, "commit", "-m", "private candidate");
+      await git(cwd, "update-ref", "refs/agentmesh/accepted/claim", "HEAD");
+    },
+  };
+  const link = join(f.root, "alias");
+  await symlink(f.config.dataDir, link, "dir");
+  for (const dir of [f.config.dataDir, join(link, "child"), f.root, f.config.voters[0]!.dir]) {
+    await assert.rejects(f.handoff.continueOnce({ ...input, workDir: dir }));
+  }
+  assert.equal(calls, 0);
+  await assert.rejects(f.handoff.continueOnce(input), { code: "FORBIDDEN" });
+  assert.equal(calls, 1);
+  assert.deepEqual(await readdir(workDir), []);
+  await assert.rejects(f.handoff.continueOnce(input), { code: "EPOCH_FENCED", status: 409 });
+});
+
+test("managed Class A cleans only the new replica on expiry or receipt quorum failure", async t => {
+  for (const failure of ["expiry", "quorum"] as const) {
+    const f = await managed(t);
+    await f.push("one");
+    const prior = (await f.handoff.latest())!;
+    const file = join(f.config.dataDir, prior.revision, "portable.json");
+    const saved = await readFile(file);
+    f.failTransfer(failure);
+    await assert.rejects(f.push("two"));
+    assert.deepEqual(await readdir(f.config.dataDir), [prior.revision]);
+    assert.deepEqual(await readFile(file), saved);
+    assert.equal(f.events.filter(e => e.type === "milestone").length, 1);
+  }
+});
+
+test("managed Class A rejects cached grants at request expiry and keeps clean conflicts out of pending", async t => {
+  const f = await managed(t);
+  await f.anchor.close();
+  const old = await DeliveryAnchor.open({ dataDir: f.dataDir, anchorPeerId: "anchor", handoff: f.handoff,
+    operators: new Map([["op", f.config.receiver.publicKey]]) });
+  try {
+    const { attemptId, epoch, leaseId } = f.first.attempt;
+    const requestId = randomUUID();
+    const issuedAt = f.now();
+    const heartbeat = async (at: number, attempts = [{ attemptId, epoch, leaseId }]) => {
+      const envelope = signAnchorEnvelope(f.a.options.identity, { senderPeerId: "a", targetPeerId: "anchor",
+        operation: "anchor_worker_heartbeat", payload: { attempts }, requestId, now: issuedAt, ttlMs: 300_000 });
+      return old.handleRequest("a", envelope, undefined, at);
+    };
+    assert.equal((await heartbeat(f.now())).ok, true);
+    const { leaseExpiresAt } = await f.handoff.deadline();
+    assert.deepEqual((await heartbeat(leaseExpiresAt)).payload, { code: "EPOCH_FENCED", status: 409 });
+    assert.deepEqual((await heartbeat(f.now(), [])).payload, { code: "CONFLICT", status: 409 });
+    assert.equal((await f.handoff.deadline()).leaseExpiresAt, leaseExpiresAt);
+    const prior = f.now();
+    f.advance(120_000);
+    assert.deepEqual((await heartbeat(prior)).payload, { code: "EPOCH_FENCED", status: 409 });
+  } finally { await old.stop(); }
+});
+
+test("managed Class A binds locally before voter writes and blocks issuance after failed publication", async t => {
+  const { f, config } = await handoffFixture(t);
+  await f.anchor.close();
+  const settings = { dataDir: f.dataDir, anchorPeerId: "anchor", operators: new Map([["op", config.receiver.publicKey]]) };
+  const anchor = await DeliveryAnchor.open(settings);
+  let inject = true;
+  const handoff = await ClassAHandoff.provision({ ...config, available: domain => {
+    // Drop two writes only once the durable local binding is visible.
+    if (!inject || domain === "one") return true;
+    return !JSON.parse(readFileSync(join(f.dataDir, "ledger.json"), "utf8")).handoffId;
+  } });
+  const claim = () => anchor.handleRequest("a", signAnchorEnvelope(f.a.options.identity, {
+    senderPeerId: "a", targetPeerId: "anchor", operation: "anchor_claim_work", payload: {}, now: f.now(),
+  }));
+  try {
+    const wrong = await ClassAHandoff.provision({ ...config, taskId: randomUUID(),
+      voters: config.voters.map(v => ({ ...v, dir: v.dir + "-wrong" })) });
+    await assert.rejects(wrong.manage(anchor), { code: "FORBIDDEN" });
+    assert.equal(await anchor.tickWatchdog(), 0);
+    await assert.rejects(handoff.manage(anchor), { code: "UNREADY" });
+    inject = false;
+    assert.deepEqual((await claim()).payload, { code: "UNREADY", status: 503 });
+    await assert.rejects(anchor.tickWatchdog(), { code: "UNREADY" });
+  } finally { await anchor.stop(); }
+  await assert.rejects(DeliveryAnchor.open(settings), { code: "FORBIDDEN" });
+  await assert.rejects(DeliveryAnchor.open({ ...settings, handoff: await ClassAHandoff.open(config) }), { code: "UNREADY" });
 });

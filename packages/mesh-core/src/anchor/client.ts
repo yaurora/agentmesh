@@ -78,6 +78,16 @@ export class AnchorRpcClient {
     this.now = options.now ?? Date.now;
   }
 
+  /** @internal Bind both endpoints before using this connection for an independent replica. */
+  assertRoute(local: { peerId: string; publicKey: string }, anchor: { peerId: string; publicKey: string }) {
+    const status = this.client.status();
+    if (!status.ready) throw new MeshError("UNREADY", "Wait for mesh discovery.", 503);
+    if (this.identity.publicKey !== local.publicKey || status.localPeerId !== local.peerId ||
+        this.anchorPeerId !== anchor.peerId || this.anchorPublicKey !== anchor.publicKey) {
+      throw new MeshError("FORBIDDEN", "Unexpected checkpoint route.", 403);
+    }
+  }
+
   private async call<T>(operation: string, payload: unknown, schema: z.ZodType<T>, requestId?: string,
     lease?: { epoch: number; leaseId: string }): Promise<T> {
     const status = this.client.status();

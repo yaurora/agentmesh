@@ -40,6 +40,7 @@ export interface AnchorWorkerOptions {
   expectedAnchorPeerId: string;
   workerPeerId: string;
   host: AnchorWorkerHost;
+  replication?: (worker: WorkerAttempt, rpc: AnchorRpcClient) => Promise<void>;
   pollIntervalMs?: number;
   heartbeatIntervalMs?: number;
   milestoneIntervalMs?: number;
@@ -74,7 +75,7 @@ export class AnchorWorkerClient {
   private readonly active = new Map<string, Running>();
   private readonly listeners = new Set<(event: WorkerClientEvent) => void>();
   private readonly timers: NodeJS.Timeout[] = [];
-  private readonly options: Required<AnchorWorkerOptions>;
+  private readonly options: Required<Omit<AnchorWorkerOptions, "replication">> & Pick<AnchorWorkerOptions, "replication">;
   private polling: Promise<void> | undefined;
   private beating: Promise<void> | undefined;
   private closing: Promise<void> | undefined;
@@ -337,6 +338,16 @@ export class AnchorWorkerClient {
         attempt.milestoneSeq = milestone.seq;
         attempt.latestHeadSha = headSha;
         attempt.latestBundleDigest = digest;
+        if (this.options.replication) {
+          try {
+            const { queue, deadline, abandoning, ...snapshot } = state;
+            await this.options.replication(structuredClone(snapshot), this.options.rpc);
+            await this.live(state);
+          } catch (error) {
+            await this.halt(state, isFenced(error) ? "epoch_fenced" : "canceled");
+            throw error;
+          }
+        }
         this.emit("milestone", state);
         return milestone;
       } catch (error) {

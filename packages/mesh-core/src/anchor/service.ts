@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ClassAHandoff } from "./handoff.js";
 import { MeshError } from "../client/errors.js";
 import { DurableDedupStore, MAX_DEDUP_RESULT_BYTES } from "./dedup.js";
 import {
@@ -56,6 +57,7 @@ export interface DeliveryAnchorConfig {
   anchorPeerId: string;
   operators: ReadonlyMap<string, string>;
   storage?: AnchorStorage;
+  handoff?: ClassAHandoff;
 }
 
 function failure(error: unknown) {
@@ -68,6 +70,8 @@ export class DeliveryAnchor {
   private queue = Promise.resolve();
   private timer?: NodeJS.Timeout;
   private stopped = false;
+  // Undefined is unmanaged. Null means binding started but majority publication did not finish.
+  private handoff?: ClassAHandoff | null;
   private watchdogFailed = false;
 
   private constructor(
@@ -92,12 +96,30 @@ export class DeliveryAnchor {
     try {
       const workers = await AnchorWorkerRegistry.open(dataDir);
       for (const peer of operators.keys()) if (workers.get(peer)) deny();
-      return new DeliveryAnchor(anchorPeerId, operators, await InstallationIdentity.open(dataDir), storage,
+      const anchor = new DeliveryAnchor(anchorPeerId, operators, await InstallationIdentity.open(dataDir), storage,
         await DurableDedupStore.open(dataDir), workers, await AnchorGitMirror.open(dataDir));
+      if ((await storage.load()).handoffId) {
+        if (!config.handoff) deny();
+        await anchor.manageClassA(config.handoff);
+      } else if (config.handoff) deny();
+      return anchor;
     } catch (error) {
       await storage.stop();
       throw error;
     }
+  }
+
+  manageClassA(handoff: ClassAHandoff) {
+    return this.serialize(async () => {
+      if (this.handoff !== undefined) conflict();
+      await handoff.attach(this.storage, this.anchorPeerId, this.publicKey, this.operators, this.workers,
+        () => { this.handoff = null; });
+      this.handoff = handoff;
+    });
+  }
+
+  private requireBinding() {
+    if (this.handoff === null) throw new MeshError("UNREADY", "Managed authority binding incomplete.", 503);
   }
 
   private serialize<T>(fn: () => Promise<T>) {
@@ -127,21 +149,27 @@ export class DeliveryAnchor {
   tickWatchdog(now?: number) {
     return this.serialize(async () => {
       const at = z.int().nonnegative().parse(now ?? Date.now());
+      this.requireBinding();
       await this.mirror.expireStaging(at);
       const snapshot = await this.storage.load();
       const expired = snapshot.attempts.filter(a => a.status === "running" &&
         (!this.workers.get(a.workerPeerId) || at >= a.leaseExpiresAt + goalOf(snapshot, a.goalId).guardrails.leaseGraceMs));
-      if (expired.length) {
+      const expire = async (reserve?: () => Promise<void>) => {
         for (const a of expired) {
           await this.storage.appendAudit({ event: this.workers.get(a.workerPeerId) ? "lease_expired" : "fenced",
             at, goalId: a.goalId, taskId: a.taskId, attemptId: a.attemptId, epoch: a.epoch });
         }
+        await reserve?.();
         await this.storage.mutate(state => {
           for (const old of expired) {
             const attempt = state.attempts.find(a => a.attemptId === old.attemptId)!;
             fence(state, attempt, this.workers.get(attempt.workerPeerId) ? "lease_expired" : "fenced", at);
           }
         });
+      };
+      if (expired.length) {
+        if (this.handoff) await this.handoff.guard(this.storage, "watchdog", "", at, expire);
+        else await expire();
       }
       this.watchdogFailed = false;
       return expired.length;
@@ -164,8 +192,7 @@ export class DeliveryAnchor {
       const reply = (result: { ok: boolean; payload: unknown }) => signAnchorReply(this.identity, {
         requestId, senderPeerId: this.anchorPeerId, targetPeerId: verifiedXPeerId, now: now ?? Date.now(), ...result,
       });
-      try {
-        if (this.watchdogFailed) throw new MeshError("UNREADY", "Watchdog unavailable.", 503);
+      const run = async (reserve?: () => Promise<void>) => {
         if (reads.includes(operation)) return reply({ ok: true, payload: await this.read(request, at) });
         // Recheck participation even for a retry that could hit the durable reply cache.
         if (operation === "anchor_put_artifact_chunk") {
@@ -176,10 +203,21 @@ export class DeliveryAnchor {
         const result = await this.dedup.execute(request, async () => {
           try {
             await this.storage.appendAudit({ at, event: "mutation", requestId });
+            await reserve?.();
             return { ok: true, payload: await this.mutate(request, at) };
-          } catch (error) { return failure(error); }
+          } catch (error) {
+            // An uncertain managed write must not clear its durable pending reservation.
+            if (reserve && !(error instanceof z.ZodError || (error instanceof MeshError &&
+                ["CONFLICT", "EPOCH_FENCED", "FORBIDDEN", "UNAUTHORIZED"].includes(error.code)))) throw error;
+            return failure(error);
+          }
         }, at);
         return reply(result);
+      };
+      try {
+        this.requireBinding();
+        if (this.watchdogFailed) throw new MeshError("UNREADY", "Watchdog unavailable.", 503);
+        return await (this.handoff ? this.handoff.guard(this.storage, operation, verifiedXPeerId, at, run) : run());
       } catch (error) { return reply(failure(error)); }
     });
   }

@@ -78,7 +78,7 @@ export async function startAnchorServer(config: DeliveryAnchorConfig & { port: n
     await once(server, "listening");
     const address = server.address();
     if (!address || typeof address === "string") throw new MeshError("UNREADY", "Loopback binding failed.", 503);
-    return { address, publicKey: anchor.publicKey, async close() {
+    return { address, publicKey: anchor.publicKey, manageClassA: anchor.manageClassA.bind(anchor), async close() {
       if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
       await anchor.stop();
     } };

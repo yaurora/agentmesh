@@ -332,7 +332,7 @@ export async function runS3Worker(o) {
       }
     },
   };
-  const worker = new AnchorWorkerClient({ rpc, host, now: o.now, workerPeerId: local, expectedAnchorPeerId: anchorPeerId,
+  const worker = new AnchorWorkerClient({ rpc, host, now: o.now, replication: o.replication, workerPeerId: local, expectedAnchorPeerId: anchorPeerId,
     expectedAnchorPublicKey: anchorPublicKey, maxConcurrentAttempts: 1 });
   try {
     while (!worker.activeAttempts().length) {

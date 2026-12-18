@@ -21,7 +21,7 @@ const chunkBytes = DEFAULT_ARTIFACT_CHUNK_BYTES;
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const positive = z.int().positive();
 const domain = z.string().regex(/^[a-z0-9_-]{1,128}$/);
-const participant = z.strictObject({ peerId: anchorPeerIdSchema, publicKey: publicKeySchema, domain });
+export const participant = z.strictObject({ peerId: anchorPeerIdSchema, publicKey: publicKeySchema, domain });
 const position = z.strictObject({ attemptId: z.uuid(), epoch: positive, seq: positive, headSha: commitSchema });
 const parent = position.extend({ revision: sha256Schema }).nullable();
 const binding = position.extend({
@@ -47,7 +47,7 @@ const chunks = z.array(artifactChunkSchema.extend({
 const portable = z.strictObject({
   manifest: manifestSchema, revision: sha256Schema, signature, bundle: chunks, artifacts: z.array(chunks).max(64),
 });
-const receiptSchema = pins.extend({ stage: z.literal("recoverable"), signature });
+export const receiptSchema = pins.extend({ stage: z.literal("recoverable"), signature });
 export type PortableCheckpoint = z.infer<typeof portable>;
 export type CheckpointPins = z.infer<typeof pins>;
 export type CheckpointReceipt = z.infer<typeof receiptSchema>;
@@ -175,10 +175,22 @@ export async function restorePortableCheckpoint(input: {
   dataDir: string; identity: InstallationIdentity; expected: CheckpointPins; checkpoint: unknown;
 }) {
   const expected = independentPins(input.expected);
+  if (input.identity.publicKey !== expected.receiver.publicKey) reject();
+  const restored = await checkoutPortableCheckpoint({ dataDir: input.dataDir, expected, checkpoint: input.checkpoint });
+  const fields = { ...expected, stage: "recoverable" as const };
+  const receipt = { ...fields, signature: signPayload(input.identity, receiptTag, fields) };
+  return { ...restored, receipt };
+}
+
+/** @internal Verify and restore without exercising the receiver's signing authority. */
+export async function checkoutPortableCheckpoint(input: {
+  dataDir: string; expected: CheckpointPins; checkpoint: unknown;
+}) {
+  const expected = independentPins(input.expected);
   const copy = portable.parse(input.checkpoint);
   const { manifest, revision } = copy;
   const { receiver, anchorDomain, revision: expectedRevision, ...target } = expected;
-  if (input.identity.publicKey !== receiver.publicKey || revision !== expectedRevision || revision !== payloadDigest(manifest) ||
+  if (revision !== expectedRevision || revision !== payloadDigest(manifest) ||
       !verifySignedPayload(target.producer.publicKey, checkpointTag, manifest, copy.signature) ||
       canonicalJson(binding.strip().parse(manifest)) !== canonicalJson(target) ||
       copy.artifacts.length !== manifest.artifacts.length) reject();
@@ -225,9 +237,7 @@ export async function restorePortableCheckpoint(input: {
       }
       throw new MeshError("PERMISSIONS", "Cannot publish checkpoint.", 403);
     }
-    const fields = { ...expected, stage: "recoverable" as const };
-    const receipt = { ...fields, signature: signPayload(input.identity, receiptTag, fields) };
-    return { cwd, ref, manifest, artifacts, receipt };
+    return { cwd, ref, manifest, artifacts };
   } finally {
     await rm(stage, { recursive: true, force: true });
   }
