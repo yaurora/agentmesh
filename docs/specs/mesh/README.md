@@ -1,0 +1,52 @@
+# Modular Specifications (`MS01`–`MS10`)
+
+Target modular specification suite for the `agentmesh` autonomous delivery network over `google/agentmesh` (`v0.4.0+`) and [ADR-0012](../../adr/0012-delivery-anchor-and-autonomous-failover.md). It decomposes [PRD FR-8.3](../../product/prd.md#fr-8-setup-config-generation--diagnostics), [PRD FR-9](../../product/prd.md#fr-9--teams-and-continuity-across-machines-post-release), and [PRD FR-10](../../product/prd.md#fr-10--persistent-agent-teams-across-one-owners-machines-target-plane-3-strategy) into ten actionable engineering modules.
+
+> [!NOTE]
+> **Target vs. current evidence (`f7c3711`):**
+> Named records inside `MS01`–`MS10` illustrate required domain information only and are not approved wire schemas or existing APIs. Scenarios are labeled `positive` or `negative` as acceptance cases, not verified test results. Existing local unit tests (such as `packages/` Seam 1/2 suites) and the legacy 56-criterion BDD inventory do not verify these target `MS` contracts. Prior `44a2300` Step 1D checks verified an independent Anchor across worker crashes, while `2026-12-18` `P0` loopback lab runs verified digest-pinned install, loopback onboarding, and post-completion HTTP `502` on sole-Anchor removal. Multi-host whole-host loss takeover and offline candidate branches remain unimplemented target architecture.
+
+## End-to-End Module Map
+
+| Module | Owns | PRD Clauses | Cases | Implementation Status (`f7c3711`) |
+| :--- | :--- | :--- | :--- | :--- |
+| [01-runtime](01-runtime.md) | Plugin acquisition, verified runtime, host identity, owned lifecycle | `FR-5.5`, `FR-8.3` | `MS01-01`..`MS01-06` | Git preview checked, owned runtime automation target |
+| [02-discovery-enrollment](02-discovery-enrollment.md) | Pre-mesh hosts vs. catalog discovery, seeded policy, invites | `FR-1.3`, `FR-8.3` | `MS02-01`..`MS02-06` | Loopback `P0` tested, UI ordinary-PC bootstrap target |
+| [03-pairing-access](03-pairing-access.md) | Five trust checks, ADR-0009 relation, consent & revocations | `FR-6`, `FR-7.2`, `FR-7.3`, `FR-10.1` | `MS03-01`..`MS03-08` | Nonce/peer local binding present, 5-gate target |
+| [04-connections](04-connections.md) | CP vs. router reachability, roaming, backup routers | `FR-7.1`, `FR-8.3`, `§5` | `MS04-01`..`MS04-06` | Separate-NAT `#77` & roaming core present, UI target |
+| [05-capabilities-placement](05-capabilities-placement.md) | Capability ranking, native providers, receiving-side recheck | `FR-10.2`, `FR-10.4`, `FR-10.6` | `MS05-01`..`MS05-06` | Local team ranking exists, full live selection target |
+| [06-project-execution](06-project-execution.md) | Team/repo scope, hierarchy, pinned plan, worktree & dispatch dedup | `FR-4.2`, `FR-9.6`, `FR-10.3`, `FR-10.5` | `MS06-01`..`MS06-07` | Core hierarchy & worktrees exist, dedup/lock target |
+| [07-checkpoints-replication](07-checkpoints-replication.md) | Causal records, Git bundles, chunks, 5 durability stages | `FR-9.2`, `FR-9.7`, `FR-10.5` | `MS07-01`..`MS07-07` | Mirror & `<512 KiB` chunks exist, cross-domain target |
+| [08-failover-rejoin](08-failover-rejoin.md) | Movable authority, lease-expiry stop, offline candidates, whole-host loss | `FR-8.3`, `FR-9.3` | `MS08-01`..`MS08-08` | Fixed Anchor failover exists, movable/offline targets open |
+| [09-verification-delivery](09-verification-delivery.md) | Independent verification, bounded repair, cross-host Class B fencing | `FR-7.3`, `FR-9.4` | `MS09-01`..`MS09-07` | Local `#82`–`#83` guard exists, cross-host & egress target |
+| [10-cockpit](10-cockpit.md) | Five-tab Cockpit, wide/compact layouts, `1`/`2`/`3+` lifecycles | `FR-5.3`, `FR-9.5` | `MS10-01`..`MS10-07` | Local `#84` UI exists, `#55` & first-use UI signoff open |
+
+## Canonical Context & Reconciled Specs
+
+- **Architecture & Decisions:** [Architecture Design](../../architecture/design.md) · [ADR-0012](../../adr/0012-delivery-anchor-and-autonomous-failover.md) · [ADR-0005](../../adr/0005-exclusive-coordinator-succession.md) · [ADR-0007](../../adr/0007-distributed-team-state.md) · [ADR-0008](../../adr/0008-persistent-agent-teams.md) · [ADR-0009](../../adr/0009-app-introduced-machines.md) · [ADR-0010](../../adr/0010-machine-native-providers.md)
+- **Acceptance & Roadmap:** [Acceptance Index](../acceptance.md) · [PRD P0-First Roadmap](../../product/prd.md#revised-p0-first-delivery-roadmap-target)
+- **Plane 3 & Legacy Companion Specs:** [Agent Teams](../agent-teams.md) · [Mesh Team Redesign](../mesh-team-redesign.md) · [Interrupted Task Recovery](../interrupted-task-recovery.md) · [Distributed Team State](../distributed-team-state.md) · [Cross-Session Coordination](../cross-session-coordination.md) · [Live Agent Team Graph](../live-agent-team-graph.md)
+
+## Cross-Module Failure Scenarios
+
+1. **Creator, control plane, original router, Anchor, and store lost together mid-run (`04`, `07`, `08`, `09`, `10`):**
+   - Protected active worker stops strictly at lease expiry (`08`).
+   - Authorized surviving hosts continue automatically from the last confirmed milestone only when four conditions hold simultaneously: validated `recoverable` data across two physical failure domains (`07`), trusted reachable network with current peer evidence (`04`), valid movable logical authority (`08`), and an eligible placed worker (`05`).
+   - If any condition fails (such as a two-host split or sole-Anchor outage), takeover blocks fail closed, Cockpit surfaces the exact missing condition, and Class B writes stay blocked.
+2. **Router drop or IP roam during active work (`04`, `08`, `10`):**
+   - While an authenticated router with current discovery evidence remains attached, Wi-Fi/hotspot/VPN address changes refresh dial endpoints without dropping the run (`04`).
+   - If zero live authenticated routers remain, `/mesh/` routing fails with `503` service unavailable (`04`). This differs from the observed sole-Anchor post-completion outage, where a pinned operator read returned HTTP `502` even while attached to a surviving router (`08`).
+   - Pre-authorized offline candidate work (planned future capability, not implemented) stays strictly isolated on a local candidate branch with zero shared writes or ownership claims (`08`).
+3. **Partition, revocation, and stale writer return (`03`, `06`, `07`, `08`):**
+   - Revocations may arrive stale across partitions, apply before any candidate replay or resumption, and quarantine outputs from removed peers (`03`).
+   - Returning stale workers are fenced by monotonic epochs (`08`). Both offline and active candidate branches stay visible for explicit reauthorization and independent verification (`07`, `09`).
+4. **Class B external mutation under host loss (`09`, `10`):**
+   - Local host guards do not survive host loss. Target behavior requires protected durable storage across host failure for operation intent, epoch, operation ID, payload digest, and explicit approval before any external mutation, coupled with receiver or `egress://` fencing and zero ambient worker write keys (`09`).
+   - Unknown external outcomes block automatic replay across host loss and block blind operator retry until external receipt reconciliation completes.
+
+## Verification & Evidence Boundaries
+
+- **Automated single-host proofs (`P1`–`P3`):** Validate runtime ownership, seeded policy, five trust checks, multi-chunk bundle verification, lease-expiry stops, cross-host Class B records, and Cockpit recovery flows in deterministic local harnesses.
+- **Two-Mac clean-machine UI gate (`P4`):** Exercises `01`–`06`, `09`–`10`, and 2-node safe progress bounds from two clean Macs with only Paseo installed and zero terminal maintenance.
+- **Post-`P4` Step 2D (`V2`–`V7` / `P6`):** Validates bounded autonomous repair loops, 5-kind escalations, and `#55` Cockpit UI on live two-Mac topologies.
+- **Decisive whole-host loss gate (separate):** Exercises simultaneous loss of creator, enrollment/control, sole original router, original Anchor, and milestone store across independent surviving peers (`08`) and is mandatory before claiming decentralized survivability.

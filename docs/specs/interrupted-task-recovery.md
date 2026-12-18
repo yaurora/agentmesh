@@ -1,5 +1,7 @@
 # Recover interrupted agent tasks from verified checkpoints
 
+> **Scope Reconciliation (2026-12-18):** This specification covers the legacy `#19` assigning-host coordinator recovery workflow (including **Waiting for stop confirmation** prompts). Target Delivery Anchor checkpoints across two physical failure domains and movable continuity failover are specified in [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md), [`07-checkpoints-replication.md`](mesh/07-checkpoints-replication.md), and [`08-failover-rejoin.md`](mesh/08-failover-rejoin.md).
+
 ## Problem Statement
 
 When my laptop wakes up, Agent Mesh can collect a result that arrived while I was away. When the worker itself stops halfway through a change, I need to know what survived, whether the first agent can still write, and how to finish safely. Sending the original prompt again can lose edits, repeat a migration, double-charge a service or leave two agents changing the same project. If the only copy lives on the failed machine, moving to another machine may be impossible.

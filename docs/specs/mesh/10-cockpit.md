@@ -1,0 +1,49 @@
+# 10 — Cockpit & Lifecycle Views (`MS10`)
+
+[Modular Map](README.md) · [PRD §4 FR-5.3](../../product/prd.md#fr-5-paseo-plugin-integration--cross-platform-ui) · [PRD §4 FR-9.5](../../product/prd.md#fr-9--teams-and-continuity-across-machines-post-release)
+
+## Responsibilities
+
+- Render the five core Cockpit navigation tabs (`Cockpit`, `Overview`, `Teams`, `Machines`, `Settings`) responsively across wide desktop screens and compact mobile screens using portable React Native primitives.
+- Show every run's live trajectory, current durability state (`saved`, `synced`, `recoverable`, `verified`, `delivered`), plain-language failure/pause reason, and concrete actionable next step (recovery guidance on runtime, policy, router, lease, or verification blockers).
+- Keep Cockpit strictly free of secret material (tokens, private keys, `.env` secrets, raw internal IPs).
+- Preserve remote delivery progress, inbox items, and pending reviews transparently when Paseo Desktop or Mobile closes and reopens.
+- Communicate honest host-topology expectations across `1`-node, `2`-node, and `3+`-node deployments without overpromising unavailable failover or locking a consensus protocol in UI text.
+
+## Actors, Inputs & Resulting Information
+
+- **Actors:** Operator (Desktop/Web/Mobile), Cockpit State Presenter.
+- **Inputs:** Goal trajectory snapshots, durability stage states (`07`), router/roaming health (`04`), offline/active candidate branches (`08`), 5-kind escalation tickets (`09`), runtime/enrollment status (`01`–`03`).
+- **Conceptual Information Records** *(illustrative domain state only, not wire schemas or existing APIs)*:
+  - `CockpitSurfaceState`: active tab (`Cockpit`, `Overview`, `Teams`, `Machines`, `Settings`), layout breakpoint (`wide` vs. `compact`), sanitized run summaries, pending escalation badges.
+  - `ActionableDiagnosticCard`: human-readable status, plain cause reason, concrete UI recovery action (zero manual terminal hints), non-secret redacted detail reference.
+  - `CandidateComparisonView`: side-by-side active epoch branch vs. rejoined pre-authorized offline candidate branch (`08`) with verification status and explicit promotion/discard choices.
+
+## Happy Path
+
+1. Operator opens Paseo (`Cockpit` default tab) on desktop or mobile, confirms setup readiness or ordinary-PC bootstrap status without terminal commands, grants explicit project + execution consent, and submits a goal.
+2. As work advances across machines, Cockpit displays `saved` -> `synced` -> `recoverable` -> `verified` -> `delivered` progress, worker/verifier attribution (`different_peer` vs. `same_peer_fresh_worktree`), and multi-chunk verification evidence previews.
+3. Operator closes the Paseo app mid-run while remote/surviving peers continue authorized work, reopens Paseo later from desktop or mobile, and inspects the preserved run, five-kind Exception Inbox, and one-click recovery or Class B approval prompts.
+
+## Denial, Outage & Recovery
+
+- **Actionable failure recovery UI:** Every `MS01`–`MS09` block (digest mismatch, unseeded policy, zero routers `503`, sole-Anchor `502`, missing execution consent, `budget_exhausted`, `unknown_result_blocked`) renders plain-language status, cause, and concrete next step inside the UI.
+- **Topology honesty (`1`, `2`, `3+` hosts):**
+  - *`1` node:* Local task runs with local worktree checks, explicit `saved` state only, and visible warning that no cross-host recovery exists.
+  - *`2` nodes:* Supports distinct-peer verification (`09`) and Class A continuity when authoritative storage survives on the unaffected host, while warning truthfully that two-host partitions cannot prove exclusive autonomous takeover if the host holding creator/authority disappears.
+  - *`3+` independent nodes:* Enables cross-domain replication (`07`) and independent surviving-peer takeover when all four takeover prerequisites (`08`) hold, without advertising any fixed consensus protocol or implying unconditional availability when requirements fail.
+- **Zero secret surface:** Sanitized inspection renders digests, lengths, redacted refs, and public peer labels only.
+
+## Module Handoff
+
+Terminal human cockpit boundary covering visual control, escalation decisions, and candidate review over `MS01`–`MS09`.
+
+## Acceptance Cases
+
+- **`MS10-01` (`positive` — Five tabs adapt across wide and compact viewports):** `Cockpit`, `Overview`, `Teams`, `Machines`, and `Settings` render legible navigation, KPIs, trajectories, and evidence drawers on both desktop wide viewports and mobile compact viewports using portable primitives.
+- **`MS10-02` (`positive` — Every surfaced blocker displays status, reason, and next action):** Simulated failures across digest check, zero routers (`503`), missing execution consent, and verification budget limit each render human-readable status, plain failure cause, and direct UI recovery action with zero terminal instructions.
+- **`MS10-03` (`negative` — Raw secrets and internal host IPs never appear in Cockpit UI):** Inspected notifications, Settings cards, evidence drawers, and logs strip private keys, join tokens, `.env` secrets, prompt injection payloads, and raw non-documentation internal IPs.
+- **`MS10-04` (`positive` — Close and reopen preserves live run and inbox):** Operator closes Paseo during active multi-host work or pending escalations -> reopening Paseo restores exact goal trajectory, durability states, and unresolved escalations without dropping remote tasks.
+- **`MS10-05` (`positive` — Honest `1` / `2` / `3+` topology capabilities displayed):** UI shows exact recovery bounds across single-host (`saved` only), two-host (no split-partition auto-takeover), and multi-survivor setups without overclaiming unavailable failover.
+- **`MS10-06` (`negative` — `recoverable` copy cannot pose as `verified` or trigger `delivered` badge):** Run reaching cross-domain `recoverable` replication renders `recoverable` distinctly and forbids displaying `verified` or `delivered` until independent checks and delivery complete.
+- **`MS10-07` (`positive` — Rejoined offline candidate and active candidate both appear for review):** When future offline candidate execution finishes and reconnects after another worker progressed (`08`), Cockpit renders both branches clearly for explicit reauthorization, verification, and promotion choice.
