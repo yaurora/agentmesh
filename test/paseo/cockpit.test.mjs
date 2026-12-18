@@ -72,6 +72,7 @@ async function mount(t, { compact = false, snapshot = {}, state = {}, notificati
     "register-worker": { peerId: "new", registeredAt: 4 },
     "remove-worker": { peerId: "builder", by: "operator", removedAt: 4 },
     "readmit-worker": { peerId: "retired", readmittedAt: 4 },
+    "mesh.repair-node": { state: "unavailable" },
     identity: { peerId: "local", publicKey, anchorConfigured: true, anchorPeerId: "anchor", role: "cockpit" },
   };
   let Screen, Settings, notify, tree, route;
@@ -129,7 +130,10 @@ async function mount(t, { compact = false, snapshot = {}, state = {}, notificati
     else tree = create(view);
   });
   await render();
-  assert.deepEqual(calls, settings ? [["identity", {}]] : []);
+  assert.deepEqual(calls, settings ? [
+    ["mesh.repair-node", { action: "status" }],
+    ["identity", {}],
+  ] : []);
   const send = value => act(async () => subscriptions.get("mesh.anchor.events")(value));
   if (!settings) await send(payload);
   const all = type => tree.root.findAllByType(type);

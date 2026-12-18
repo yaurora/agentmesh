@@ -50,7 +50,7 @@ type CurrentClient = AgentMeshClient | Pending;
 function pending(client: Pending) {
   if (client === "EXTERNAL_PROFILE_UNVERIFIED" || client === "NODE_ADDRESS_MISMATCH") {
     const message = client === "NODE_ADDRESS_MISMATCH"
-      ? "The external node rejected a changed network address at startup. Its identity is unchanged. Agent Mesh will reconnect when the original network returns."
+      ? "The node rejected a changed network address. Its identity is unchanged. Check the original connection in Settings."
       : "The existing node could not be verified for this Paseo installation. Its network and identity are unchanged.";
     return { ready: false as const, error: { code: client, message } };
   }
