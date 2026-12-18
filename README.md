@@ -14,6 +14,8 @@ Use the [two-machine validation runbook](docs/runbooks/m0.md) for #3. The isolat
 
 ## Install Agent Mesh Bridge from Git
 
+**Git preview.** Discovery currently requires a separately enrolled node. The [first-use acceptance criteria](docs/specs/acceptance.md#first-use-zero-terminal-onboarding--p0-first-gates-target) require two clean Macs to complete their first authorized task entirely through the UI. That workflow is still under development.
+
 On a Paseo 0.21.3 or later host with plugins enabled, enter `https://github.com/yaurora/agentmesh.git` in the Git installer or run the following commands.
 
 ```sh
@@ -23,7 +25,7 @@ paseo plugin ls agentmesh
 
 The default `paseo-plugin` branch contains the standalone package. [GitHub Actions](.github/workflows/publish-paseo.yml) updates it after [release checks](docs/architecture/design.md#standalone-packaging) pass on `feat/delivery-network-v2`. On each host with a Git installation, run `paseo plugin update agentmesh --check` to check for a new revision, then `paseo plugin update agentmesh` to review and install it.
 
-A running plugin requires a separately enrolled node for discovery. Use **Mesh → Settings → Run checks** to verify the connection.
+Use **Mesh → Settings → Run checks** to verify the connection.
 
 ## Team runs in local builds
 
