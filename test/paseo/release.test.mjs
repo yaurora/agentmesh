@@ -14,6 +14,7 @@ test("standalone release packs all runtime entries without a workspace or lifecy
   const pkg = JSON.parse(read("package.json"));
   assert.equal(pkg.name, "@agentmesh/paseo");
   assert.equal(build.version, pkg.version);
+  assert.equal(read("README.md"), read("OVERVIEW.md"));
   assert.match(build.revision, /^[a-f0-9]{40}(-dirty)?$/);
   assert.equal(read("index.server.ts"), serverEntry(build));
   const installed = mkdtempSync(join(tmpdir(), "mesh-installed-"));
