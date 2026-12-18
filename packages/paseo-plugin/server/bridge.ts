@@ -1,7 +1,7 @@
 import {
   PeerLinks, MeshMachines, TeamStateReplica, ArtifactStore,
   type IntroNotification, type LinkChange, A2AClient, AgentMeshClient,
-  startPrivateMesh, startInspectionBridge, MeshTaskStore, TaskCoordinator, type MeshTaskRecord,
+  requireExternalNodeBinding, startPrivateMesh, startInspectionBridge, MeshTaskStore, TaskCoordinator, type MeshTaskRecord,
 } from "@agentmesh/core";
 import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/server";
 import { lstat } from "node:fs/promises";
@@ -10,7 +10,7 @@ import { isAbsolute, join } from "node:path";
 import { meshSettings, type MeshSettings } from "../shared/settings";
 import { RawMeshMcp } from "./raw-mcp";
 import { acquireRuntime } from "./managed-runtime";
-import { nodeDirectory } from "./discovery";
+import { lastAddressRejection, nodeDirectory } from "./discovery";
 import { PaseoRuntimeAdapter } from "./runtime";
 
 async function exists(path: string) {
@@ -26,10 +26,13 @@ export function registerBridge(server: PluginServerContext) {
   const dataDir = join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "plugins", "agentmesh");
   const defaultDir = nodeDirectory();
   const privateRoot = join(dataDir, "private");
-  const autoInstall = process.platform === "darwin" && process.arch === "arm64" && !process.env.AGENTMESH_DATA_DIR?.trim();
+  const legacyDir = process.platform === "darwin" ? join(homedir(), "Library", "Application Support", "agentmesh-paseo") : undefined;
+  const useDefaults = !process.env.AGENTMESH_DATA_DIR?.trim();
+  let selectedDir: string | undefined;
+  let rejectedAddress = false;
   let install: AbortController | undefined;
   let managed: Awaited<ReturnType<typeof startPrivateMesh>> | undefined;
-  type Failure = "BRIDGE_UNAVAILABLE" | "INSTALL_FAILED" | "PRIVATE_UNAVAILABLE";
+  type Failure = "BRIDGE_UNAVAILABLE" | "EXTERNAL_PROFILE_UNVERIFIED" | "INSTALL_FAILED" | "PRIVATE_UNAVAILABLE";
   let failure: Failure | undefined;
   const host = new PaseoRuntimeAdapter();
   const rawMcp = new RawMeshMcp();
@@ -58,6 +61,8 @@ export function registerBridge(server: PluginServerContext) {
   function update(state?: PluginSettingsState<typeof meshSettings.schema>) {
     const current = ++generation;
     failure = undefined;
+    selectedDir = undefined;
+    rejectedAddress = false;
     install?.abort();
     install = undefined;
     const retiring = managed;
@@ -96,11 +101,20 @@ export function registerBridge(server: PluginServerContext) {
       let dir = nodeDataDir ?? defaultDir;
       // Explicit settings always win. A default directory created after enrollment
       // must not silently replace a private identity. Core verifies the entire binding.
-      if (autoInstall && nodeTransport === "auto" && !nodeDataDir && !state.values.nodeConfigPath && !state.values.nodePath) {
+      if (legacyDir && useDefaults && nodeTransport === "auto" && !nodeDataDir && !state.values.nodeConfigPath && !state.values.nodePath) {
         const owned = await exists(join(privateRoot, "profile.json"));
-        const usePrivate = owned || !await exists(defaultDir);
+        const platformNode = !owned && await exists(defaultDir);
+        const previous = !owned && !platformNode && await exists(legacyDir);
         if (current !== generation) return;
-        if (usePrivate) {
+        if (previous) {
+          // A directory name alone never authorizes a connection. Only reuse a
+          // static binding to this Paseo home, without editing host settings.
+          stage = "EXTERNAL_PROFILE_UNVERIFIED";
+          await requireExternalNodeBinding(legacyDir, { ...state.values, tokenPath: join(dataDir, "bridge.token") });
+          if (current !== generation) return;
+          stage = "BRIDGE_UNAVAILABLE";
+          dir = legacyDir;
+        } else if (!platformNode && process.arch === "arm64") {
           install = new AbortController();
           const { signal } = install;
           stage = "INSTALL_FAILED";
@@ -119,6 +133,13 @@ export function registerBridge(server: PluginServerContext) {
         return host.dispose();
       }
       const tcp = nodeTransport === "tcp" || (nodeTransport === "auto" && process.platform === "win32");
+      const legacy = !tcp && dir === legacyDir;
+      if (legacy) {
+        const rejected = await lastAddressRejection(dir);
+        if (current !== generation) return;
+        rejectedAddress = rejected;
+      }
+      selectedDir = dir;
       client = new AgentMeshClient(tcp
         ? { dataDir: dir, transport: "tcp", port: nodePort }
         : { dataDir: dir, transport: "unix" });
@@ -169,7 +190,12 @@ export function registerBridge(server: PluginServerContext) {
       });
       if (current !== generation) return next?.close();
       bridge = next;
-      client.start(() => {
+      client.start(async () => {
+        if (legacy && current === generation) {
+          const rejected = client?.status().ready ? false : await lastAddressRejection(dir);
+          if (current !== generation) return;
+          rejectedAddress = rejected;
+        }
         if (current === generation) {
           for (const listener of listeners) listener();
           notifyState();
@@ -212,7 +238,7 @@ export function registerBridge(server: PluginServerContext) {
       return settingsLoaded.then(() => pending).catch(() => {});
     },
     get values() { return values; },
-    get nodeDir() { return values?.nodeDataDir ?? defaultDir; },
+    get nodeDir() { return selectedDir ?? values?.nodeDataDir ?? defaultDir; },
     get privateMode() { return !!install; },
     get privatePeer() { return managed?.peerId; },
     retrySetup() {
@@ -263,6 +289,7 @@ export function registerBridge(server: PluginServerContext) {
     },
     get client() { return client; },
     get discoveryClient() {
+      if (rejectedAddress && client?.status().error?.code === "UNREACHABLE") return "NODE_ADDRESS_MISMATCH" as const;
       if (managed && client) {
         const status = client.status();
         if (status.ready ? status.localPeerId !== managed.peerId : status.error?.code === "UNREACHABLE") {

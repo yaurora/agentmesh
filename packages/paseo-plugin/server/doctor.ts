@@ -62,7 +62,12 @@ export function registerSetup(server: PluginServerContext, runtime: ReturnType<t
       diagnoseNode(client, { ...values, tokenPath }, values.nodeConfigPath ?? join(runtime.nodeDir, "agentmesh-node.yaml")),
     ]);
     const connection = diagnostics.find(row => row.check === "Node connection");
-    if (connection?.detail.startsWith("UNREACHABLE")) connection.detail = "The selected external node is offline. Automatic reconnection is active. Your saved network and identity are unchanged.";
+    if (connection?.detail.startsWith("UNREACHABLE")) {
+      const status = discoveryStatus(runtime.discoveryClient);
+      connection.detail = !status.ready && status.error.code === "NODE_ADDRESS_MISMATCH"
+        ? status.error.message
+        : "The selected external node is offline. Automatic reconnection is active. Your saved network and identity are unchanged.";
+    }
     return { checks: [node, host, ...diagnostics, ...pairing] };
   });
 }

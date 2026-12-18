@@ -31,6 +31,7 @@
 - **Pre-enrollment readiness state:** Local health passes while `/readyz` may return `503` before enrollment completes. Enrollment (`02`) and live router attachment (`04`) must succeed before mesh discovery starts.
 - **Owned vs. external termination safety:** Before terminating or recovering any supervised process during self-healing, reload, disable, or uninstall, the supervisor verifies **both** the plugin ownership marker and the OS process start identity. Bare PID matches never authorize killing or taking over a process, preventing interference with a reused PID or an external service such as `com.google.agentmesh.node`.
 - **External runtime readiness:** Operator-registered external nodes stay blocked until health, ownership, permissions, and identity are explicitly verified.
+- **Upgrade on macOS.** Preserve explicit choices, a previously enrolled private identity and the platform default. Otherwise check the [dedicated legacy profile](../../architecture/design.md#persistent-two-mac-discovery) before creating a network. Block unverified bindings. If the old node rejected a changed control-plane address, report `NODE_ADDRESS_MISMATCH` and reconnect when the original node returns. The plugin has no authority to migrate the external database or replace its credentials.
 
 ## Module Handoff
 
