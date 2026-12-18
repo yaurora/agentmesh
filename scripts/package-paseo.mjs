@@ -16,6 +16,8 @@ const files = ["OVERVIEW.md", "paseo-plugin.json", "index.client.tsx", "client",
 if (existsSync(join(src, "assets"))) files.push("assets");
 for (const file of files) cpSync(join(src, file), join(out, file), { recursive: true });
 
+cpSync(join(out, "OVERVIEW.md"), join(out, "README.md"));
+
 // Keep runtime modules under server/. Paseo supplies its SDK and Zod at load time.
 const provided = ["@getpaseo/plugin", "@getpaseo/plugin/server", "zod"];
 const bundle = buildSync({
