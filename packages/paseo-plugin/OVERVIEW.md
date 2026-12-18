@@ -2,6 +2,8 @@ Agent Mesh Bridge connects Paseo to other machines enrolled in Google Agent Mesh
 
 ## How it works
 
+Mesh opens on Cockpit. The optional Delivery Anchor starts disabled. Once configured, Cockpit shows goals, worker activity, verification evidence and requests for operator review. This Git preview still needs live multi-machine and human visual acceptance for the new Cockpit workflows. The screenshots show discovery and task views.
+
 The plugin talks to the local mesh node. The node routes requests to a peer, where a loopback bridge checks a private bearer token and admits only machines its owner accepted. Each machine reaches only the projects shared with it. The remote Paseo daemon runs delegated work. Requests for permission return to the caller for review.
 
 The Mesh screen lists egress destinations for discovery only. Seeing a hostname grants no access.
@@ -12,13 +14,17 @@ Checkpoint recovery is off by default. A portable mapping allows source files to
 
 ## Setup
 
-Use Paseo 0.21.3 or later and an enrolled agentmesh-node on each machine. Task delegation requires the peer binding extension on the issuing and serving nodes. The repository includes the node patch and build instructions. An incompatible token exchange stops delegation. Check the generated service definitions against the node configuration and run Doctor. Keep the bridge token file private.
+Use Paseo 0.21.3 or later and an enrolled agentmesh-node on each machine. The Delivery Anchor uses stock Agent Mesh v0.4.0. Legacy MCP and A2A task delegation requires the peer binding extension on both nodes. An incompatible token exchange stops delegation. Keep remote services and pairing off until both nodes have passed the identity and bearer checks. Check the generated service definitions against the node configuration and run Doctor. Keep the bridge token file private.
+
+At startup the plugin stores local state, opens a loopback bridge on 127.0.0.1:6780 by default and monitors node connectivity. It adds mesh tools and discovery instructions to eligible agent sessions. Installing the plugin does not enroll the node or share a project.
 
 On macOS and Linux the default connection uses an owner-only Unix socket. Windows uses loopback mutual TLS with a trusted CA, client certificate, private key and api-token file. Restrict those files to the daemon account. The node and plugin must use matching ports.
 
 Raw MCP access and native host pairing are optional. Agents run on each machine's own signed-in providers. Pairing gives native access to the other Paseo host. Enable it only for trusted peers.
 
 ## Data and limits
+
+When Mesh opens, connected hosts in the same Paseo app can exchange peer and server IDs, host labels and service names for discovery. This exchange excludes credentials and pairing links.
 
 Prompts, tool results, task summaries, permission requests and Git information may travel to the selected peer and the configured agent providers. The daemon keeps task records locally. Never put credentials in prompts, service descriptions or project labels.
 

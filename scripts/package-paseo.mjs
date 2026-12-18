@@ -33,7 +33,7 @@ for (const output of Object.values(bundle.metafile.outputs)) {
 const write = (file, data) => writeFileSync(join(out, file), JSON.stringify(data, null, 2) + "\n");
 write("package.json", {
   name, version, description, files: [...files, "index.server.ts", "server", "npm-shrinkwrap.json"],
-  repository: { type: "git", url: "git+https://github.com/yaurora/agentmesh.git", directory: "packages/paseo-plugin" },
+  repository: { type: "git", url: "git+https://github.com/yaurora/agentmesh.git" },
 });
 write("npm-shrinkwrap.json", { name, version, lockfileVersion: 3, requires: true, packages: { "": { name, version } } });
 const build = { revision: sourceRevision(), version, sha256: artifactDigest(out, "index.server.ts") };
