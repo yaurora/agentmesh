@@ -16,6 +16,7 @@ Zero-trust multi-machine SDLC delivery network plugin for Paseo (with a reusable
 - `GLOSSARY.md` — Canonical domain terms for mesh machines, teams, team members, sessions, repositories, team state and execution authority.
 - `docs/runbooks/m0.md` — Two-machine #3 validation and evidence collection using `scripts/m0.mjs` and its local contract tests in `test/m0.test.mjs`.
 - `docs/runbooks/step1d-live-chaos.md` — Two-Mac + Cloudflare Tunnel + stock `v0.4.0` Step 1D validation using `scripts/step1d-chaos.mjs` and `test/step1d.test.mjs` (live two-Mac S1–S7 verified at `44a2300`; see [Step 1D evidence](docs/architecture/design.md#step-1d-live-two-mac-chaos-evidence-2026-12-17)).
+- `docs/runbooks/step2d-live-chaos.md` — Target Runbook (live two-Mac execution pending — not yet live-verified): Phase 2 Step 2D two-Mac + stock `v0.4.0` autonomous verification, bounded repair, and Cockpit UI (`#55`) acceptance using `scripts/step2d-chaos.mjs` and `test/step2d.test.mjs`.
 - `docs/agents/` — Engineering skill configuration (GitHub issue tracker, triage labels, domain doc rules).
 
 ## Workspace layout
