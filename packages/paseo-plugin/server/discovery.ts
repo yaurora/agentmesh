@@ -13,17 +13,25 @@ export function nodeDirectory(): string {
   return join(config, "agentmesh");
 }
 
+const externalOffline = "The selected external node is offline. Agent Mesh will reconnect automatically when it returns. Use Run checks in Settings for details.";
+
 function unavailable(cause: MeshError | null) {
   // Error.message isn't enumerable. Only expose the explicitly safe wire fields.
   if (!cause) return { code: "STARTING", message: "Mesh discovery is starting. Try again shortly." };
   const { code, message, status } = cause;
+  if (code === "UNREACHABLE") return { code, message: externalOffline };
   return status === undefined ? { code, message } : { code, message, status };
 }
 
-type Pending = undefined | null | "BRIDGE_UNAVAILABLE";
+type Pending = undefined | null | "BRIDGE_UNAVAILABLE" | "INSTALL_FAILED" | "PRIVATE_UNAVAILABLE";
 type CurrentClient = AgentMeshClient | Pending;
 
 function pending(client: Pending) {
+  if (client === "INSTALL_FAILED" || client === "PRIVATE_UNAVAILABLE") return { ready: false as const, error: {
+    code: client, message: client === "INSTALL_FAILED"
+      ? "Couldn’t download or verify Agent Mesh. Use Run checks in Settings to retry."
+      : "The private network couldn’t start safely. Your saved identity was preserved. Use Run checks in Settings to retry.",
+  } };
   if (client === "BRIDGE_UNAVAILABLE") return { ready: false as const, error: {
     code: client, message: "Check the task store, bridge.token permissions and bridge port, then reload the plugin.",
   } };
@@ -34,13 +42,13 @@ function pending(client: Pending) {
 }
 
 export function discoveryStatus(client: CurrentClient) {
-  if (!client || client === "BRIDGE_UNAVAILABLE") return pending(client);
+  if (!client || typeof client === "string") return pending(client);
   const status = client.status();
   return status.ready ? status : { ...status, error: unavailable(status.error) };
 }
 
 export function discovery(client: CurrentClient, filter: DiscoveryFilter) {
-  if (!client || client === "BRIDGE_UNAVAILABLE") return { ...pending(client), peers: [] as [] };
+  if (!client || typeof client === "string") return { ...pending(client), peers: [] as [] };
   const snapshot = client.snapshot(filter);
   return snapshot.ready ? snapshot : { ...snapshot, error: unavailable(snapshot.error) };
 }

@@ -10,7 +10,7 @@ import { TrustControls, TrustHistory, relationship, linkLabel, type Relationship
 import { Diagnostics } from "./settings";
 import { removeMachineRpc } from "../shared/machines";
 
-import { AccentCard, MicroLabel, PulseButton, StatusPill } from "./pulse";
+import { AccentCard, PulseButton } from "./pulse";
 
 export function machineName(peer: Peer) {
   return peer.labels.hostname || peer.labels.name || peer.labels.host || peer.peerId;
@@ -20,16 +20,9 @@ export function ConnectGuide({ theme }: PluginSurfaceProps) {
   const normal = { color: theme.colors.foreground, fontSize: theme.fontSize?.base ?? 14 };
   const muted = { color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 };
   return <AccentCard theme={theme} tone="accent">
-    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-      <MicroLabel theme={theme} tone="accent">Add another machine · ADR-0009 Auto-Sync</MicroLabel>
-      <StatusPill theme={theme} label="Zero trust prompts" tone="accent" />
-    </View>
     <Text style={{ ...normal, fontWeight: "700" }}>Add a machine</Text>
-    <Text style={muted}>Adding a host to your Paseo app is the only trust decision. Machines outside your app stay invisible.</Text>
-    <Text style={normal}>1. Add your second host (Mac Studio, Linux box, or laptop) to this Paseo app.</Text>
-    <Text style={normal}>2. Install and enable Agent Mesh on that host with agentmesh-node running.</Text>
-    <Text style={normal}>3. Both hosts introduce automatically in one sync cycle (never copying daemon passwords or relay keys). If the registry is unavailable, open the one-time introduction notification on the other host.</Text>
-    <Text style={muted}>If a machine does not appear, check local host health:</Text>
+    <Text style={normal}>Install Agent Mesh on each Paseo host. Machines can discover each other when they belong to the same mesh.</Text>
+    <Text style={muted}>A private network on this computer starts with one member. Installing the plugin on another host does not grant access to your projects.</Text>
     <Diagnostics />
   </AccentCard>;
 }

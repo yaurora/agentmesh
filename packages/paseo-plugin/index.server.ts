@@ -87,11 +87,13 @@ export default function contribute(server: PluginServerContext) {
   const stopAnchor = registerAnchor(hookedServer, runtime);
   server.handle(statusRpc, (_, { paseo }) => {
     runtime.host.capture(paseo);
-    return discoveryStatus(runtime.discoveryClient);
+    const result = discoveryStatus(runtime.discoveryClient);
+    return runtime.privateMode && result.ready ? { ...result, runtime: "private" as const } : result;
   });
   server.handle(peersRpc, (filter, { paseo }) => {
     runtime.host.capture(paseo);
-    return discovery(runtime.discoveryClient, filter);
+    const result = discovery(runtime.discoveryClient, filter);
+    return runtime.privateMode && result.ready ? { ...result, runtime: "private" as const } : result;
   });
   const tool = defineAgentTool({
     name: "mesh_discover_peers",

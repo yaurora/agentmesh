@@ -1,6 +1,7 @@
 import { diagnoseNode, generateNodeConfig, type Diagnostic } from "@agentmesh/core";
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import { join } from "node:path";
+import { discoveryStatus } from "./discovery";
 import { pairingChecks } from "./pairing";
 import { configRpc, doctorRpc, rolesRpc } from "../shared/settings";
 import type { registerBridge } from "./bridge";
@@ -9,7 +10,7 @@ async function binary(check: string, path: string | null): Promise<Diagnostic> {
   try {
     const { stdout } = await execCommand(path ?? check, ["--version"], { timeout: 5000 });
     if (check === "agentmesh-node") {
-      const build = /^agentmesh-node version (devel(?:-[a-f0-9]{12}(?:-dirty)?)?)$/.exec(stdout.trim());
+      const build = /^agentmesh-node version (devel(?:-[a-f0-9]{12}(?:-dirty)?)?|v\d+\.\d+\.\d+-\d{14}-[a-f0-9]{12}(?:\+dirty)?)$/.exec(stdout.trim());
       if (build?.[1]) return { check, ok: true, detail: build[1] };
     }
     const version = /\bv?(\d+)\.(\d+)\.(\d+)\b/.exec(stdout);
@@ -19,7 +20,7 @@ async function binary(check: string, path: string | null): Promise<Diagnostic> {
       (Number(minor) === 21 && Number(patch) >= 3);
     return { check, ok, detail: ok ? version[0] : `${version[0]} — upgrade Paseo to at least 0.21.3.` };
   } catch {
-    return { check, ok: false, detail: `Check the executable path and run ${check} --version.` };
+    return { check, ok: false, detail: `Couldn’t confirm the installed ${check} version on this host.` };
   }
 }
 
@@ -40,12 +41,28 @@ export function registerSetup(server: PluginServerContext, runtime: ReturnType<t
   server.handle(doctorRpc, async (_, { paseo }) => {
     runtime.host.capture(paseo);
     const { values, client } = runtime;
-    if (!values || !client) throw new Error("Check saved mesh settings.");
+    if (runtime.privateMode) {
+      await client?.refresh().catch(() => {});
+      const status = discoveryStatus(runtime.discoveryClient);
+      const ok = client === runtime.client && status.ready && status.localPeerId === runtime.privatePeer;
+      if (!ok && (status.ready || status.error.code !== "STARTING")) runtime.retrySetup();
+      return { checks: [
+        { check: "Private network", ok, detail: ok ? "Agent Mesh v0.4.0 · local only. No services published."
+          : status.ready ? "The local identity could not be verified." : status.error.message },
+        { check: "Node connection", ok, detail: ok ? "Local node and identity verified." : "Waiting for the private network." },
+      ] };
+    }
+    if (!values || !client) {
+      const state = discoveryStatus(runtime.discoveryClient);
+      return { checks: [{ check: "Node connection", ok: false, detail: state.ready ? "Checking the node…" : state.error.message }] };
+    }
     const [node, host, pairing, diagnostics] = await Promise.all([
       binary("agentmesh-node", values.nodePath), binary("paseo", values.paseoPath),
       pairingChecks(values),
-      diagnoseNode(client, { ...values, tokenPath }, values.nodeConfigPath ?? "agentmesh-node.yaml"),
+      diagnoseNode(client, { ...values, tokenPath }, values.nodeConfigPath ?? join(runtime.nodeDir, "agentmesh-node.yaml")),
     ]);
+    const connection = diagnostics.find(row => row.check === "Node connection");
+    if (connection?.detail.startsWith("UNREACHABLE")) connection.detail = "The selected external node is offline. Automatic reconnection is active. Your saved network and identity are unchanged.";
     return { checks: [node, host, ...diagnostics, ...pairing] };
   });
 }

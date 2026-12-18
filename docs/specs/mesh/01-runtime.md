@@ -4,10 +4,10 @@
 
 ## Responsibilities
 
-- Acquire and verify the `@agentmesh/paseo` plugin from trusted GitHub release provenance with zero manual terminal commands, path entry, or daemon scripts.
-- Acquire the pinned `google/agentmesh` (`v0.4.0+`) runtime archive and verify its release digest before extraction.
-- Prepare an **enrollment-capable** local runtime with restricted state permissions and durable per-host cryptographic identity, passing a local health check before enrollment (allowing pre-enrollment `/readyz` HTTP `503` until [enrollment](02-discovery-enrollment.md) and [router attachment](04-connections.md) complete).
-- Supervise only owned local services, preserve external nodes untouched, and enforce verified readiness before using external runtimes.
+- Acquire `@agentmesh/paseo` from trusted GitHub release provenance so users only install the plugin with no manual setup, path entry, service configuration, key work, daemon steps, or recovery.
+- Acquire the pinned `google/agentmesh` (`v0.4.0+`) runtime archive and verify pinned archive and executable digests before launch.
+- Automatically prepare and supervise an **enrollment-capable** owned local runtime with owner-only permissions, durable host identity, and no LAN IP pinning (local health active, `/readyz` allowed `503` until [02](02-discovery-enrollment.md) and [04](04-connections.md)), auto-recovering owned processes only.
+- Leave explicit external defaults and external services (`com.google.agentmesh.node` or manual daemons) untouched on failure with no automatic migration, replacement of trust records, or external takeover, and enforce verified readiness before using external runtimes.
 
 ## Actors, Inputs & Resulting Information
 
@@ -20,16 +20,16 @@
 
 ## Happy Path
 
-1. Operator installs `@agentmesh/paseo` from the trusted GitHub release channel inside Paseo Desktop/Mobile.
-2. Runtime supervisor checks the pinned `google/agentmesh` release asset digest in memory or staging before extracting binaries into the plugin-owned directory.
-3. On first launch, the supervisor loads or generates the durable per-host cryptographic key under owner-only permissions and starts an enrollment-capable local runtime verified via local health checks (deferring `/readyz == 200` and mesh identity publication until [02](02-discovery-enrollment.md) and [04](04-connections.md)).
-4. Update or rollback replaces only plugin binaries while preserving per-host identity, enrolled trust records, external node refs, grants, and run history.
+1. Normal user installs `@agentmesh/paseo` inside Paseo Desktop/Mobile with zero terminal, path, service config, key, or daemon actions.
+2. Runtime supervisor verifies pinned `google/agentmesh` archive and executable digests before running binaries from the plugin-owned directory.
+3. On first launch with an empty profile, the supervisor persists the durable host key under owner-only permissions and starts an enrollment-capable owned local runtime without LAN IP pinning (`/readyz` allowed `503` pre-enrollment until [02](02-discovery-enrollment.md) and [04](04-connections.md)).
+4. Owned process faults or reload keep the same Peer ID, while update or rollback preserves host identity, enrolled trust records, external node refs, grants, and run history.
 
 ## Denial, Outage & Recovery
 
 - **Digest or provenance failure:** Archive mismatch aborts before extraction, deletes temporary staging artifacts, leaves existing binaries untouched, and prompts recovery in [Cockpit Settings](10-cockpit.md).
 - **Pre-enrollment readiness state:** Local health passes while `/readyz` may return `503` before enrollment completes. Enrollment (`02`) and live router attachment (`04`) must succeed before mesh discovery starts.
-- **Owned vs. external termination safety:** Before terminating any supervised process during reload, disable, or uninstall, the supervisor verifies **both** the plugin ownership marker and the OS process start identity. Bare PID matches never authorize killing a process, preventing termination of a reused PID or a shared external service such as `com.google.agentmesh.node`.
+- **Owned vs. external termination safety:** Before terminating or recovering any supervised process during self-healing, reload, disable, or uninstall, the supervisor verifies **both** the plugin ownership marker and the OS process start identity. Bare PID matches never authorize killing or taking over a process, preventing interference with a reused PID or an external service such as `com.google.agentmesh.node`.
 - **External runtime readiness:** Operator-registered external nodes stay blocked until health, ownership, permissions, and identity are explicitly verified.
 
 ## Module Handoff
@@ -38,7 +38,7 @@ Hands an enrollment-capable local runtime (`MS01` verified, durable host identit
 
 ## Acceptance Cases
 
-- **`MS01-01` (`positive` — Verified install and pre-enrollment runtime):** Clean Mac installs `@agentmesh/paseo` from trusted GitHub release provenance, verifies the pinned `google/agentmesh` archive digest before extraction, persists a durable host key with restricted permissions, and exposes a healthy enrollment-capable local runtime (`503` allowed on `/readyz` pre-enrollment) with zero terminal commands -> UI proceeds to bootstrap/join (`02`).
+- **`MS01-01` (`positive` — Verified install-only setup and pre-enrollment runtime):** Clean Mac with empty profile installs `@agentmesh/paseo`, verifies pinned archive and executable digests, persists a durable host key with restricted permissions, avoids LAN IP pinning, and automatically starts a healthy owned loopback runtime (`503` allowed on `/readyz` pre-enrollment, `LOCAL ONLY` label, same Peer ID on reload) with zero terminal commands -> auto-prep proceeds to [02](02-discovery-enrollment.md).
 - **`MS01-02` (`negative` — Digest mismatch fails closed):** Tampered or mismatched `google/agentmesh` binary archive -> verification fails before extraction, zero untrusted binary bytes land in the runtime directory, and [Settings](10-cockpit.md) displays an actionable recovery step.
 - **`MS01-03` (`positive` — Update and rollback continuity):** Plugin updates forward or rolls back across compatible releases -> durable per-host identity, enrolled memberships, grants, external node registrations, and run history remain intact across restarts without re-enrolling.
 - **`MS01-04` (`positive` — Owned-only uninstall boundary):** Operator uninstalls `@agentmesh/paseo` on a host also running an external node (`com.google.agentmesh.node` or manual daemon) -> only services matching plugin ownership and process start identity stop, while external services keep running untouched.

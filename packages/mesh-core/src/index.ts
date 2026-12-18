@@ -1,6 +1,7 @@
 export { PeerLinks, trustLevel, type TrustLevel, type LinkChange } from "./mcp/links.js";
 export { MeshMachines, type MeshMachineRecord, type RemovedMachineRecord, type IntroNotification, type IntroMethod } from "./mcp/machines.js";
 export type { PeerAccess } from "./mcp/access.js";
+export { startPrivateMesh } from "./client/private-mesh.js";
 export { AgentMeshClient } from "./client/discovery.js";
 export type { DiscoveryClientOptions, DiscoveryFilter, DiscoverySnapshot, MeshPeer, ServiceType } from "./client/discovery.js";
 export type { MeshConnection } from "./client/transport.js";

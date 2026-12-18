@@ -34,7 +34,7 @@ test("Doctor recognizes upstream node development builds without accepting them 
   let stdout;
   const host = await serverHost(t, node.dataDir, { async execCommand() { return { stdout }; } });
   await t.waitFor(async () => assert.equal((await host.rpc("mesh.status")).ready, true));
-  for (const expected of ["devel", "devel-2cd63a294023-dirty"]) {
+  for (const expected of ["devel", "devel-2cd63a294023-dirty", "v0.0.0-20261214082148-2cd63a294023+dirty"]) {
     stdout = `agentmesh-node version ${expected}\n`;
     const { checks } = await host.rpc("mesh.doctor");
     assert.deepEqual(checks.find(row => row.check === "agentmesh-node"),

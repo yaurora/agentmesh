@@ -164,6 +164,10 @@ export async function diagnoseNode(client: AgentMeshClient, config: NodeConfig, 
     if (!Array.isArray(doc?.services) || (doc.version !== undefined && doc.version !== "v1alpha1")) throw new Error();
     for (const expected of services(config)) {
       const rows = doc.services.filter((s: unknown) => typeof s === "object" && s && "name" in s && s.name === expected.name);
+      if (expected.type === "a2a" && rows.length === 0) {
+        checks.push({ check: `a2a://${expected.name}`, ok: false, detail: "A2A is unavailable on this node. MCP is checked separately." });
+        continue;
+      }
       const row = rows.at(-1);
       const diff = [];
       if (row?.type !== expected.type || rows.some((s: { type: unknown }) => s.type !== expected.type)) {

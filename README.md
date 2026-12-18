@@ -20,7 +20,9 @@ Use the [two-machine validation runbook](docs/runbooks/m0.md) for #3. The isolat
 
 ## Install Agent Mesh Bridge from Git
 
-**Git preview.** Discovery currently requires a separately enrolled node. The [first-use acceptance criteria](docs/specs/acceptance.md#first-use-zero-terminal-onboarding--p0-first-gates-target) require two clean Macs to complete their first authorized task entirely through the UI. That workflow is still under development.
+**First launch in this branch.** On an Apple Silicon Mac with no existing node configuration, installing the plugin prepares a private network on that computer. The plugin downloads the pinned AgentMesh v0.4.0 release, verifies the archive and both executables, and manages the local node and router. **LOCAL ONLY** means that this computer is ready. Two separate installations do not yet form a shared network. The [two-Mac first-use gate](docs/specs/acceptance.md#first-use-zero-terminal-onboarding--p0-first-gates-target) remains open.
+
+**Published preview.** The Git build from source revision `3fd2627` requires an externally enrolled node. Installing that revision does not include this branch’s automatic startup.
 
 On a Paseo 0.21.3 or later host with plugins enabled, enter `https://github.com/yaurora/agentmesh.git` in the Git installer or run the following commands.
 
@@ -51,7 +53,9 @@ npm run typecheck
 npm test
 ```
 
-On Apple Silicon macOS, run the optional recovery experiment after the build with `node scripts/first-use.mjs /absolute/path/to/agentmesh_Darwin_arm64.tar.gz`. It checks the pinned stock v0.4.0 archive digest before extraction, uses disposable peers and removes its lab directory on exit. Inspect `ownerLoss` for takeover with the Anchor online, `anchorLoss` for the failed online read, `replica` for offline restoration and `midRun` for continuation after losing the Anchor during a task.
+On Apple Silicon macOS, run `node scripts/managed-first-use.mjs /absolute/path/to/extracted-binaries` after the build to test plugin activation, identity preservation and shutdown with a verified local cache. The directory must contain stock v0.4.0 `agentmesh-one` and `agentmesh-node`.
+
+For the separate recovery experiment, run `node scripts/first-use.mjs /absolute/path/to/agentmesh_Darwin_arm64.tar.gz`. It checks the pinned stock v0.4.0 archive digest before extraction, uses disposable peers and removes its lab directory on exit. Inspect `ownerLoss` for takeover with the Anchor online, `anchorLoss` for the failed online read, `replica` for offline restoration and `midRun` for continuation after losing the Anchor during a task.
 
 `npm run build` emits the core package. Create an `AgentMeshClient` with `{ dataDir }` for the platform default or `{ dataDir, transport: "tcp", port: 8080 }` for loopback mTLS. Use `await client.refresh()` for one refresh or `client.start()` and `client.stop()` for polling. Read `client.snapshot()` synchronously. A ready snapshot includes local identity and peer labels on both transports.
 

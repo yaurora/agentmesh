@@ -1,20 +1,36 @@
 import {
   PeerLinks, MeshMachines, TeamStateReplica, ArtifactStore,
   type IntroNotification, type LinkChange, A2AClient, AgentMeshClient,
-  startInspectionBridge, MeshTaskStore, TaskCoordinator, type MeshTaskRecord,
+  startPrivateMesh, startInspectionBridge, MeshTaskStore, TaskCoordinator, type MeshTaskRecord,
 } from "@agentmesh/core";
 import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/server";
+import { lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { meshSettings, type MeshSettings } from "../shared/settings";
 import { RawMeshMcp } from "./raw-mcp";
+import { acquireRuntime } from "./managed-runtime";
 import { nodeDirectory } from "./discovery";
 import { PaseoRuntimeAdapter } from "./runtime";
+
+async function exists(path: string) {
+  try { await lstat(path); return true; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
 
 export function registerBridge(server: PluginServerContext) {
   const settings = server.registerSettings(meshSettings);
   const dataDir = join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "plugins", "agentmesh");
   const defaultDir = nodeDirectory();
+  const privateRoot = join(dataDir, "private");
+  const autoInstall = process.platform === "darwin" && process.arch === "arm64" && !process.env.AGENTMESH_DATA_DIR?.trim();
+  let install: AbortController | undefined;
+  let managed: Awaited<ReturnType<typeof startPrivateMesh>> | undefined;
+  type Failure = "BRIDGE_UNAVAILABLE" | "INSTALL_FAILED" | "PRIVATE_UNAVAILABLE";
+  let failure: Failure | undefined;
   const host = new PaseoRuntimeAdapter();
   const rawMcp = new RawMeshMcp();
   let values: MeshSettings | undefined;
@@ -36,13 +52,16 @@ export function registerBridge(server: PluginServerContext) {
   };
   let client: AgentMeshClient | null | undefined;
   let bridge: Awaited<ReturnType<typeof startInspectionBridge>> | undefined;
-  let bridgeFailed = false;
   let generation = 0;
   let pending = Promise.resolve();
 
   function update(state?: PluginSettingsState<typeof meshSettings.schema>) {
     const current = ++generation;
-    bridgeFailed = false;
+    failure = undefined;
+    install?.abort();
+    install = undefined;
+    const retiring = managed;
+    managed = undefined;
     a2a?.dispose();
     a2a = undefined;
     tasks?.stop();
@@ -57,9 +76,11 @@ export function registerBridge(server: PluginServerContext) {
     bridge = undefined;
     client = undefined;
     values = state?.status === "ready" ? state.values : undefined;
-    if (values) rawMcp.configure(values);
+    if (values?.exposeRawMeshMcp) rawMcp.configure(values);
     notifyState();
+    let stage: Failure = "BRIDGE_UNAVAILABLE";
     pending = pending.then(async () => {
+      await retiring?.stop();
       await closing;
       await stopped;
       await stoppedMachines;
@@ -72,7 +93,26 @@ export function registerBridge(server: PluginServerContext) {
       const { nodeDataDir, nodeTransport, nodePort, bridgePort } = state.values;
       await host.configure(state.values.paseoPort, state.values.paseoPath);
       if (current !== generation) return;
-      const dir = nodeDataDir ?? defaultDir;
+      let dir = nodeDataDir ?? defaultDir;
+      // Explicit settings always win. A default directory created after enrollment
+      // must not silently replace a private identity. Core verifies the entire binding.
+      if (autoInstall && nodeTransport === "auto" && !nodeDataDir && !state.values.nodeConfigPath && !state.values.nodePath) {
+        const owned = await exists(join(privateRoot, "profile.json"));
+        const usePrivate = owned || !await exists(defaultDir);
+        if (current !== generation) return;
+        if (usePrivate) {
+          install = new AbortController();
+          const { signal } = install;
+          stage = "INSTALL_FAILED";
+          const binaries = await acquireRuntime(join(dataDir, "runtime"), signal);
+          if (signal.aborted) return;
+          stage = "PRIVATE_UNAVAILABLE";
+          const session = await startPrivateMesh({ root: privateRoot, ...binaries, signal });
+          if (current !== generation) return session.stop();
+          managed = session;
+          dir = session.dataDir;
+        }
+      }
       if (!isAbsolute(dir)) {
         client = null;
         notifyState();
@@ -108,7 +148,8 @@ export function registerBridge(server: PluginServerContext) {
       nextMachines.onNotificationIntro(note => { for (const listener of introListeners) listener(note); });
       nextMachines.subscribe(() => { for (const listener of listeners) listener(); });
       if (!artifacts) artifacts = await ArtifactStore.open(dataDir);
-      const localPeer = client.status().ready ? client.status().localPeerId : "local";
+      if (current !== generation) return;
+      const localPeer = managed?.peerId ?? (client.status().ready ? client.status().localPeerId : "local");
       if (!teamState || (localPeer !== "local" && teamState.localPeerId !== localPeer)) {
         teamState = await TeamStateReplica.open({
           localPeerId: localPeer || "local",
@@ -117,15 +158,16 @@ export function registerBridge(server: PluginServerContext) {
           scopes: ["scope:teams", ...scope().map(id => `project:${id}`)],
         });
       }
+      if (current !== generation) return;
       const coordinator = new TaskCoordinator({ client, host, store, get allowedProjectIds() { return scope(); }, access: nextMachines,
         coordination: state.values.coordination, recovery: state.values.recovery, serviceName: state.values.mcpServiceName });
       links = host.links = nextLinks;
       machines = nextMachines;
-      const next = await startInspectionBridge({
+      const next = managed ? undefined : await startInspectionBridge({
         links, machines, teamState, artifacts, access: nextMachines,
         client, host, tasks: coordinator, dataDir, port: bridgePort, get allowedProjectIds() { return scope(); }, pairing: state.values.pairing,
       });
-      if (current !== generation) return next.close();
+      if (current !== generation) return next?.close();
       bridge = next;
       client.start(() => {
         if (current === generation) {
@@ -139,14 +181,18 @@ export function registerBridge(server: PluginServerContext) {
       tasks.start(() => outbound.reconcile());
       for (const listener of listeners) listener();
       notifyState();
-    }).catch(() => {
+    }).catch(async () => {
       if (current !== generation) return;
       links = host.links = undefined;
-      bridgeFailed = true;
+      failure = stage;
+      install?.abort();
+      const failed = managed;
+      managed = undefined;
       client?.stop();
       client = undefined;
       notifyState();
-      console.error({ component: "agentmesh", message: "Check host settings, bridge.token permissions and bridge port." });
+      console.error({ component: "agentmesh", code: stage });
+      await failed?.stop();
     });
     return pending;
   }
@@ -166,6 +212,16 @@ export function registerBridge(server: PluginServerContext) {
       return settingsLoaded.then(() => pending).catch(() => {});
     },
     get values() { return values; },
+    get nodeDir() { return values?.nodeDataDir ?? defaultDir; },
+    get privateMode() { return !!install; },
+    get privatePeer() { return managed?.peerId; },
+    retrySetup() {
+      if (!install || (!failure && !managed)) return;
+      const previous = generation;
+      void settings.read().then(state => {
+        if (generation === previous) return update(state);
+      }).catch(() => { /* Keep the original setup failure visible. */ });
+    },
     get a2a() { return a2a; },
     get links() { return links; },
     get machines() { return machines; },
@@ -206,8 +262,17 @@ export function registerBridge(server: PluginServerContext) {
       return () => { stateListeners.delete(listener); };
     },
     get client() { return client; },
-    get discoveryClient() { return bridgeFailed ? "BRIDGE_UNAVAILABLE" as const : client; },
+    get discoveryClient() {
+      if (managed && client) {
+        const status = client.status();
+        if (status.ready ? status.localPeerId !== managed.peerId : status.error?.code === "UNREACHABLE") {
+          return "PRIVATE_UNAVAILABLE" as const;
+        }
+      }
+      return failure ?? client;
+    },
     async dispose() {
+      install?.abort();
       await unsubscribe();
       await update();
     },

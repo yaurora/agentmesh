@@ -21,13 +21,13 @@
 
 ## Happy Path
 
-1. Operator opens Paseo (`Cockpit` default tab) on desktop or mobile, confirms setup readiness or ordinary-PC bootstrap status without terminal commands, grants explicit project + execution consent, and submits a goal.
+1. Normal user installs `@agentmesh/paseo` only and opens Paseo (`Cockpit` default tab) on desktop or mobile. Automatic ordinary-PC local private network prep and `LOCAL ONLY` loopback readiness appear with zero terminal/manual steps, while pairing, project, and execution consent remain explicit.
 2. As work advances across machines, Cockpit displays `saved` -> `synced` -> `recoverable` -> `verified` -> `delivered` progress, worker/verifier attribution (`different_peer` vs. `same_peer_fresh_worktree`), and multi-chunk verification evidence previews.
 3. Operator closes the Paseo app mid-run while remote/surviving peers continue authorized work, reopens Paseo later from desktop or mobile, and inspects the preserved run, five-kind Exception Inbox, and one-click recovery or Class B approval prompts.
 
 ## Denial, Outage & Recovery
 
-- **Actionable failure recovery UI:** Every `MS01`–`MS09` block (digest mismatch, unseeded policy, zero routers `503`, sole-Anchor `502`, missing execution consent, `budget_exhausted`, `unknown_result_blocked`) renders plain-language status, cause, and concrete next step inside the UI.
+- **Actionable failure recovery UI:** Every `MS01`–`MS09` block (digest mismatch, unseeded policy, zero routers `503`, sole-Anchor `502`, third-party outage, unauthenticated key/network substitution, missing execution consent, `budget_exhausted`, `unknown_result_blocked`) renders plain-language status, cause, and concrete next step inside the UI without manual daemon/key/terminal instructions.
 - **Topology honesty (`1`, `2`, `3+` hosts):**
   - *`1` node:* Local task runs with local worktree checks, explicit `saved` state only, and visible warning that no cross-host recovery exists.
   - *`2` nodes:* Supports distinct-peer verification (`09`) and Class A continuity when authoritative storage survives on the unaffected host, while warning truthfully that two-host partitions cannot prove exclusive autonomous takeover if the host holding creator/authority disappears.
@@ -41,7 +41,7 @@ Terminal human cockpit boundary covering visual control, escalation decisions, a
 ## Acceptance Cases
 
 - **`MS10-01` (`positive` — Five tabs adapt across wide and compact viewports):** `Cockpit`, `Overview`, `Teams`, `Machines`, and `Settings` render legible navigation, KPIs, trajectories, and evidence drawers on both desktop wide viewports and mobile compact viewports using portable primitives.
-- **`MS10-02` (`positive` — Every surfaced blocker displays status, reason, and next action):** Simulated failures across digest check, zero routers (`503`), missing execution consent, and verification budget limit each render human-readable status, plain failure cause, and direct UI recovery action with zero terminal instructions.
+- **`MS10-02` (`positive` — Every surfaced blocker displays status, reason, and next action):** Simulated failures across digest check, zero routers (`503`), third-party control/router outage, missing execution consent, and verification budget limit each render human-readable status, plain failure cause, and direct UI recovery action with zero terminal instructions.
 - **`MS10-03` (`negative` — Raw secrets and internal host IPs never appear in Cockpit UI):** Inspected notifications, Settings cards, evidence drawers, and logs strip private keys, join tokens, `.env` secrets, prompt injection payloads, and raw non-documentation internal IPs.
 - **`MS10-04` (`positive` — Close and reopen preserves live run and inbox):** Operator closes Paseo during active multi-host work or pending escalations -> reopening Paseo restores exact goal trajectory, durability states, and unresolved escalations without dropping remote tasks.
 - **`MS10-05` (`positive` — Honest `1` / `2` / `3+` topology capabilities displayed):** UI shows exact recovery bounds across single-host (`saved` only), two-host (no split-partition auto-takeover), and multi-survivor setups without overclaiming unavailable failover.
