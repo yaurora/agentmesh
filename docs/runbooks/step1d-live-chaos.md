@@ -172,12 +172,15 @@ for name in anchor cockpit worker-b; do
 done
 ```
 
-Start `node-cockpit` and `node-worker-b` in background/separate terminals (or `--daemonize`), and read each node's `peer_id` from its owner-only socket (wait until `/readyz` returns `200` before starting `node-anchor` once Anchor is ready):
+Start `node-cockpit` and `node-worker-b` in background/separate terminals (or `--daemonize` under process supervision), and read each node's `peer_id` from its owner-only socket (wait until `/readyz` returns `200` before starting `node-anchor` once Anchor is ready). The `--reachability private`, `--announce-private=false`, and `--monitor-interval 15s` flags prevent roaming/VPN/hotspot nodes from publishing stale LAN/`utun*`/CGNAT/proxy virtual IPs alongside `/p2p-circuit` and shorten router connectivity checks (keep `--announce-private=true` only on static direct-LAN meshes):
 
 ```sh
 for name in cockpit worker-b; do
   "$RUN/bin/agentmesh-node" run \
     --data-dir "$RUN/node-$name" \
+    --reachability private \
+    --announce-private=false \
+    --monitor-interval 15s \
     --bind-addr "" \
     --listen /ip4/0.0.0.0/udp/0/quic-v1 \
     --listen /ip4/0.0.0.0/tcp/0 \
@@ -188,6 +191,9 @@ done
 # or inspect its enrolled peer_id after starting without services first, then restart with --config)
 "$RUN/bin/agentmesh-node" run \
   --data-dir "$RUN/node-anchor" \
+  --reachability private \
+  --announce-private=false \
+  --monitor-interval 15s \
   --bind-addr "" \
   --listen /ip4/0.0.0.0/udp/0/quic-v1 \
   --listen /ip4/0.0.0.0/tcp/0 \
@@ -242,6 +248,9 @@ kill "$(cat "$RUN/node-anchor/agentmesh-node.pid")"
 "$RUN/bin/agentmesh-node" run \
   --data-dir "$RUN/node-anchor" \
   --config "$RUN/node-anchor/agentmesh-node.yaml" \
+  --reachability private \
+  --announce-private=false \
+  --monitor-interval 15s \
   --bind-addr "" \
   --listen /ip4/0.0.0.0/udp/0/quic-v1 \
   --listen /ip4/0.0.0.0/tcp/0 \
@@ -269,6 +278,8 @@ mkdir -m 700 "$RUN/node-worker-a"
 "$RUN/bin/agentmesh-node" run \
   --data-dir "$RUN/node-worker-a" \
   --reachability private \
+  --announce-private=false \
+  --monitor-interval 15s \
   --bind-addr "" \
   --listen /ip4/0.0.0.0/udp/0/quic-v1 \
   --listen /ip4/0.0.0.0/tcp/0 \
@@ -322,6 +333,7 @@ node scripts/step1d-chaos.mjs verify-node \
 - Record observed `transportPath` (`"relay"` when `/p2p-circuit` multiaddrs appear, or `"unknown"` when direct/non-circuit).
 - **Negative check:** Re-run with an unrelated 59-char key in `--anchor-key`; MUST fail closed (`ok: false`, exit code `1`).
 - **Troubleshooting (`[AuthN] Handshake rate limit exceeded`):** Bursting 3 or more short-lived `AnchorRpcClient` CLI invocations from the same node within `< 1s` can trigger stock `v0.4.0`'s `[AuthN] Handshake rate limit exceeded`. Reuse a single session when possible, or space sequential CLI probes (`verify-node`, `s2-chunk-probe`, negative checks) by `2–3s`.
+- **Troubleshooting (IP / network-switch resilience):** Startup `Listening on:` logs are a one-time snapshot. After Wi-Fi, hotspot, or VPN switches, inspect live bound/advertised multiaddrs and router/relay status with `"$RUN/bin/agentmesh-node" debug network-info --data-dir "$RUN/node-..."` and `"$RUN/bin/agentmesh-node" debug mesh-info --data-dir "$RUN/node-..."`. Always run roaming nodes under process supervision with wildcard `--listen`, `--bind-addr ""` (or loopback `127.0.0.1`), `--reachability private`, `--announce-private=false`, and `--monitor-interval 15s` (see [`agentmesh-capabilities.md`](../architecture/agentmesh-capabilities.md#node-ip--interface-change-resilience-85)).
 
 ---
 

@@ -17,6 +17,10 @@ export function generateAnchorNodeConfig(dataDir: string, port: number) {
   }] });
 }
 
+function posixQuote(value: string) {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 export function deploymentTemplates(dataDir: string, executable = "/usr/local/bin/agentmesh-anchor") {
   const args = [executable, "start", "--data-dir", dataDir];
   if (![dataDir, executable].every(path => isAbsolute(path) && !path.split(/[\\/]/).includes("..") &&
@@ -34,6 +38,18 @@ export function deploymentTemplates(dataDir: string, executable = "/usr/local/bi
       ...args.map(arg => "<string>" + arg + "</string>"), "</array><key>RunAtLoad</key><true/>",
       "<key>KeepAlive</key><true/></dict></plist>", "",
     ].join("\n"),
-    "cloudflare.sh": "#!/bin/sh\nexec agentmesh-one --tunnel cloudflare\n",
+    "cloudflare.sh": "#!/bin/sh\nexec agentmesh-one --tunnel cloudflare --no-join-token\n",
+    "node-resilient.sh": [
+      "#!/bin/sh",
+      "exec agentmesh-node run \\",
+      `  --config ${posixQuote(join(dataDir, "agentmesh-node.yaml"))} \\`,
+      '  --bind-addr "" \\',
+      "  --listen /ip4/0.0.0.0/udp/0/quic-v1 \\",
+      "  --listen /ip4/0.0.0.0/tcp/0 \\",
+      "  --reachability private \\",
+      "  --announce-private=false \\",
+      '  --monitor-interval 15s "$@"',
+      "",
+    ].join("\n"),
   };
 }

@@ -506,3 +506,37 @@ for (const mismatch of [{ goalId: crypto.randomUUID() }, { digest: secondDigest 
     assert.doesNotMatch(ui.text(), /WRONG CONTENT/);
   });
 }
+
+for (const compact of [false, true]) {
+  const theme = compact ? "mobile light" : "desktop dark";
+  for (const status of ["degraded", "detached", "healthy", "unsupported", undefined]) {
+    test("Cockpit network diagnostics · " + theme + " · " + status, async t => {
+      const warning = status === "degraded" || status === "detached";
+      const routers = status === "detached" || status === "unsupported" ? 0 : 2;
+      const nodeNetwork = {
+        status, concreteListenCount: warning ? 3 : 0, staleAnnouncedCount: warning ? 4 : 0,
+        staleDirectoryCount: warning ? 1 : 0, attachedRouterCount: routers,
+        hasRelayCircuit: true, summary: "Network health fixture summary",
+      };
+      const ui = await mount(t, { compact, snapshot: status ? { nodeNetwork } : {} });
+      assert.equal(ui.button("Cockpit").props.accessibilityState.selected, true);
+      for (const node of ui.all("Text")) {
+        assert.ok(node.props.style?.color, node.children.join(""));
+        assert.equal(typeof node.props.style.fontSize, "number");
+      }
+      if (!warning) {
+        assert.doesNotMatch(ui.text(), /Network Drift|Router Detached|Network health fixture summary|Concrete listeners/);
+        assert.equal(ui.button("Open Diagnostics"), undefined);
+        return;
+      }
+      const detached = status === "detached";
+      assert.match(ui.text(), detached ? /Router Detached/ : /Network Drift/);
+      assert.doesNotMatch(ui.text(), detached ? /Network Drift/ : /Router Detached/);
+      for (const label of [nodeNetwork.summary, "Concrete listeners 3", "Stale announced 4",
+        "Stale directory 1", "Routers " + routers, "Relay active"]) assert.ok(ui.text().includes(label), label);
+      await ui.press("Open Diagnostics");
+      assert.equal(ui.button("Settings").props.accessibilityState.selected, true);
+      assert.equal(ui.button("Open Diagnostics"), undefined);
+    });
+  }
+}

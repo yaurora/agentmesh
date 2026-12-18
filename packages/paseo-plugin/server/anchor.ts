@@ -9,10 +9,10 @@ import type { PaseoApi } from "@getpaseo/client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   anchorCancelGoalRpc, anchorEvents, anchorGoalEvidenceRpc, anchorGoalStateRpc, anchorGuardrailsSchema,
-  anchorIdentityRpc, anchorListWorkersRpc, anchorReadmitWorkerRpc, anchorRegisterWorkerRpc,
+  anchorIdentityRpc, anchorListWorkersRpc, anchorNodeNetworkSchema, anchorReadmitWorkerRpc, anchorRegisterWorkerRpc,
   anchorRemoveWorkerRpc, anchorResolveEscalationRpc, anchorSubmitGoalRpc,
   type AnchorActiveWorkerAttempt, type AnchorEscalationRecord, type AnchorEvent, type AnchorGoalSummary,
-  type AnchorRecentFailover, type AnchorRole, type AnchorStatus,
+  type AnchorNodeNetwork, type AnchorRecentFailover, type AnchorRole, type AnchorStatus,
 } from "../shared/anchor";
 import { DEFAULT_ALLOWED_VERIFICATION_BINARIES } from "../shared/settings";
 import { mapBounded, prepareIsolatedAnchorWorktree } from "./anchor-worktree";
@@ -20,6 +20,7 @@ import type { registerBridge } from "./bridge";
 import { createAnchorVerifierHost } from "./verifier";
 
 const POLL_INTERVAL_MS = 5_000;
+const NETWORK_PROBE_INTERVAL_MS = 5_000;
 const SHUTDOWN_TIMEOUT_MS = 5_000;
 const MAX_SEEN_CACHE = 1_024;
 const MAX_NOTIFICATION_DATA_BYTES = 1_024;
@@ -118,6 +119,9 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
   let cockpitGoals: AnchorGoalSummary[] = [];
   let cockpitEscalations: AnchorEscalationRecord[] = [];
   let cockpitFailovers: AnchorRecentFailover[] = [];
+  let nodeNetwork: AnchorNodeNetwork | undefined;
+  let lastNetworkProbeAt = -Infinity;
+  let inFlightNetworkProbe: Promise<void> | undefined;
   const notifiedEscalations = new Set<string>();
   const seenGoalStatuses = new Map<string, AnchorGoalSummary["status"]>();
   const worktreeRoots = new Map<string, string>();
@@ -162,6 +166,7 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
       activeWorkerAttempts: activeWorkerAttempts(),
       activeVerifications: role === "worker" && verifierHost ? verifierHost.activeVerifications().slice(0, 64) : [],
       recentFailovers: role === "cockpit" ? cockpitFailovers : [],
+      ...(nodeNetwork !== undefined ? { nodeNetwork } : {}),
     };
   }
 
@@ -191,7 +196,8 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
   function ensurePolling() {
     if (disposed || subscribers.size === 0 || pollTimer) return;
     pollTimer = setInterval(() => {
-      void pollCockpitOnce();
+      if (role === "cockpit") void pollCockpitOnce();
+      else void probeNodeNetwork();
     }, POLL_INTERVAL_MS).unref();
   }
 
@@ -231,8 +237,70 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
     }
   }
 
+  function probeNodeNetwork(): Promise<void> {
+    const anchor = runtime.values?.anchor;
+    const client = runtime.client;
+    const status = client?.status();
+    if (disposed || !anchor?.enabled || !client || !status?.ready) {
+      lastNetworkProbeAt = -Infinity;
+      if (nodeNetwork !== undefined) {
+        nodeNetwork = undefined;
+        broadcast();
+      }
+      return Promise.resolve();
+    }
+    if (!rpc || typeof client.networkHealth !== "function") {
+      if (nodeNetwork !== undefined) {
+        nodeNetwork = undefined;
+        broadcast();
+      }
+      return Promise.resolve();
+    }
+    if (inFlightNetworkProbe) return inFlightNetworkProbe;
+    const now = Date.now();
+    if (now >= lastNetworkProbeAt && now - lastNetworkProbeAt < NETWORK_PROBE_INTERVAL_MS) {
+      return Promise.resolve();
+    }
+    const activeGen = reconfigureGeneration;
+    const activeClient = client;
+    const activeRpc = rpc;
+    lastNetworkProbeAt = now;
+    const probePromise = (async () => {
+      try {
+        const result = await activeClient.networkHealth();
+        if (disposed || activeGen !== reconfigureGeneration || activeClient !== runtime.client ||
+            activeRpc !== rpc || !activeClient.status().ready) {
+          return;
+        }
+        const parsed = anchorNodeNetworkSchema.safeParse({
+          status: result.status,
+          staleAnnouncedCount: result.staleAnnouncedCount,
+          staleDirectoryCount: result.staleDirectoryCount,
+          concreteListenCount: result.concreteListenCount,
+          attachedRouterCount: result.attachedRouterCount,
+          hasRelayCircuit: result.hasRelayCircuit,
+          summary: typeof result.summary === "string" ? result.summary.trim().slice(0, 240) : result.summary,
+        });
+        if (!parsed.success) return;
+        const prev = nodeNetwork ? JSON.stringify(nodeNetwork) : "";
+        const next = JSON.stringify(parsed.data);
+        if (prev !== next) {
+          nodeNetwork = parsed.data;
+          broadcast();
+        }
+      } catch {
+        // Swallow network probe failures; Anchor transport and bridge must remain unaffected.
+      }
+    })().finally(() => {
+      if (inFlightNetworkProbe === probePromise) inFlightNetworkProbe = undefined;
+    });
+    inFlightNetworkProbe = probePromise;
+    return probePromise;
+  }
+
   function pollCockpitOnce(): Promise<void> {
     if (disposed || subscribers.size === 0 || role !== "cockpit" || !rpc) return Promise.resolve();
+    void probeNodeNetwork();
     if (inFlightPoll) return inFlightPoll;
     const activeRpc = rpc;
     inFlightPoll = (async () => {
@@ -339,6 +407,8 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
     lastConfigKey = configKey;
 
     const current = ++reconfigureGeneration;
+    lastNetworkProbeAt = -Infinity;
+    inFlightNetworkProbe = undefined;
     reconfigureQueue = reconfigureQueue.then(async () => {
       if (current !== reconfigureGeneration) return;
 
@@ -370,6 +440,9 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
       cockpitFailovers = [];
       notifiedEscalations.clear();
       seenGoalStatuses.clear();
+      nodeNetwork = undefined;
+      lastNetworkProbeAt = -Infinity;
+      inFlightNetworkProbe = undefined;
 
       if (disposed || current !== reconfigureGeneration) return;
       role = anchor?.role ?? "cockpit";
@@ -493,7 +566,9 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
       }
 
       broadcast();
+      void probeNodeNetwork();
       if (role === "cockpit" && subscribers.size > 0) {
+        ensurePolling();
         void pollCockpitOnce();
       }
     }).catch(() => {
@@ -505,7 +580,7 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
   }
 
   const stopStateListener = runtime.subscribeState(() => {
-    void scheduleReconfigure();
+    void scheduleReconfigure().then(() => probeNodeNetwork());
   });
 
   async function requireCockpitRpc(paseo: PaseoApi): Promise<AnchorRpcClient> {
@@ -682,6 +757,7 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
     pushLatest(currentSnapshot());
     await pendingPush;
     if (role === "cockpit") void pollCockpitOnce();
+    else void probeNodeNetwork();
     return remove;
   });
 
@@ -727,6 +803,9 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
 
   return async function dispose() {
     disposed = true;
+    nodeNetwork = undefined;
+    lastNetworkProbeAt = -Infinity;
+    inFlightNetworkProbe = undefined;
     stopStateListener();
     clearInterval(pollTimer);
     pollTimer = undefined;
