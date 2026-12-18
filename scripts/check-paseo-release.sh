@@ -58,7 +58,10 @@ starting=true
       s.extraListeners?.length || s.relay?.enabled) process.exit(1);
 ' "$listen" || fail "Unexpected daemon version, listener or relay configuration"
 
+since=$(node -p 'new Date().toISOString()')
 "${isolated[@]}" paseo plugin install "$scratch/plugin" --home "$home" --json >/dev/null
+"${isolated[@]}" node scripts/verify-paseo.mjs "$candidate" "$home" "$since"
+
 since=$(node -p 'new Date().toISOString()')
 "${isolated[@]}" paseo plugin reload agentmesh --home "$home" --json >/dev/null
 "${isolated[@]}" node scripts/verify-paseo.mjs "$candidate" "$home" "$since"
