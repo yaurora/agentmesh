@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // Darwin arm64, local only. node scripts/first-use.mjs /absolute/path/to/runtime.tgz
 import { execFile, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { get } from "node:http";
 import { join, isAbsolute } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { createPortableCheckpoint, restorePortableCheckpoint, verifyCheckpointReceipt,
+import { ClassAHandoff, createPortableCheckpoint, restorePortableCheckpoint, verifyCheckpointReceipt,
   MeshError, AgentMeshClient, AnchorRpcClient, InstallationIdentity, startAnchorServer } from "../packages/mesh-core/dist/src/index.js";
 import { generateAnchorNodeConfig } from "../packages/mesh-anchor/dist/src/config.js";
 import { runS3Cockpit, runS3Worker } from "./step1d-chaos.mjs";
@@ -70,7 +70,7 @@ function query(dir, path) {
   });
 }
 
-async function lab(archive) {
+async function lab(archive, report, midRun = false) {
   check(process.platform === "darwin" && process.arch === "arm64" && isAbsolute(archive));
   const bytes = await readFile(archive);
   check(createHash("sha256").update(bytes).digest("hex") === sha);
@@ -164,6 +164,7 @@ async function lab(archive) {
   report.anchorDiscovered = true;
   phase = "signed_goal";
   const repoDir = join(root, "repo");
+  if (midRun) return midRunCase({ op, worker, verifier, host, server, relay, node: restarted.child, repoDir, data, report });
   const { baseCommit } = await initStep2dRepo({ repoDir });
   const standbyDir = join(root, "standby");
   await cp(repoDir, standbyDir, { recursive: true }); // Independent objects, before any candidate exists.
@@ -393,19 +394,199 @@ async function lab(archive) {
   Object.assign(replica, { restoredMilestone: 2, receiptVerified: true, executionAuthority: false });
 }
 
+async function midRunCase({ op, worker, verifier, host, server, relay, node, repoDir, data, report }) {
+  phase = "mid_run_plan";
+  const { baseCommit } = await initStep2dRepo({ repoDir });
+  const goalId = randomUUID(), taskId = randomUUID(), repoId = "lab/mid-run", writeScope = ["src"];
+  const pin = (p, domain) => ({ peerId: p.peer, publicKey: p.key, domain });
+  const offline = new Set();
+  const config = {
+    dataDir: join(op.identityDir, "replica"),
+    anchor: pin(host, "lab-anchor"), producer: pin(worker, "lab-producer"),
+    receiver: pin(op, "lab-operator"), successor: pin(verifier, "lab-successor"),
+    goalId, taskId, repoId, baseCommit, writeScope,
+    voters: [host, op, verifier].map((p, i) => ({ domain: "v" + (i + 1), dir: join(p.identityDir, "voter") })),
+    available: domain => !offline.has(domain)
+  };
+  const client = new AgentMeshClient({ dataDir: op.nodeDir });
+  await client.refresh();
+  const receiverIdentity = await InstallationIdentity.open(op.identityDir);
+  const operator = new AnchorRpcClient({ client, identity: receiverIdentity, anchorPeerId: host.peer,
+    anchorPublicKey: host.key, serviceName: "anchor", credentialMode: "stock-v04" });
+  for (const p of [worker, verifier]) {
+    await operator.registerWorker({ peerId: p.peer, publicKey: p.key, manifest: { peerId: p.peer,
+      os: process.platform, arch: process.arch, providers: [], repositories: [repoId], tools: ["git"], load: { active: 0, max: 1 }, updatedAt: Date.now() } });
+  }
+  const admitted = (await operator.listWorkers()).workers.find(w => w.peerId === verifier.peer);
+  check(admitted?.fresh && admitted.publicKey === verifier.key);
+  const guardrails = { maxAttempts: 3, allowedEffectClasses: ["A"], leaseTtlMs: 30000, leaseGraceMs: 1000 };
+  const submitted = await operator.submitGoal({ goalId, repoId, baseCommit, guardrails,
+    objective: "Step 1D failover chaos verification", acceptanceCriteria: ["Synthetic checks pass"] });
+  check(submitted.goalId === goalId);
+  await operator.planTasks({ goalId, tasks: [{ taskId, effectClass: "A", requirements: {}, dependsOn: [], writeScope }] });
+
+  const planned = await operator.getGoalState({ goalId });
+  check(planned.tasks.length === 1 && planned.tasks[0].taskId === taskId && planned.tasks[0].effectClass === "A" &&
+    planned.goal.guardrails.allowedEffectClasses.join() === "A");
+  const handoff = await ClassAHandoff.provision(config);
+  await handoff.manage(anchor);
+  const routers = await until(relay, async () => {
+    const rows = await Promise.all([op, verifier].map(async p =>
+      (await query(p.nodeDir, "/debug/mesh-info"))?.attached_routers ?? []));
+    return new Set(rows[0]).size === 2 && rows[0].every(id => rows[1].includes(id)) && rows[0];
+  });
+  phase = "mid_run_replication";
+  const replication = handoff.replication({ operator, receiverIdentity, identity: await InstallationIdentity.open(worker.identityDir),
+    async context({ cwd, task }) {
+      const seq = task.latestMilestone.seq;
+      const name = "step1d-m" + seq + ".txt";
+      const bytes = await readFile(join(cwd, "src", name));
+      check(bytes.toString() === "Step 1D milestone " + seq + "\n");
+      return { taskSummary: "Committed " + name, decisions: [], checks: [{ input: name, result: "Matched" }],
+        nextStep: "Write src/step1d-m" + (seq + 1) + ".txt",
+        artifacts: [{ name, bytes, digest: createHash("sha256").update(bytes).digest("hex") }] };
+    }
+  });
+  let previous;
+  const timer = setTimeout(() => { report.timedOut = true; void stop(worker.child); }, 20000);
+  try {
+    const produced = await runS3Worker({ nodeDir: worker.nodeDir, identityDir: worker.identityDir,
+      anchorPeer: host.peer, anchorKey: host.key, repoDir, workDir: join(root, "work"),
+      mode: "producer", exitAfterMilestones: 2, replication, log() {},
+      async onMilestone({ milestone }) {
+        const receipt = await handoff.latest();
+        check(receipt?.seq === (previous?.seq ?? 0) + 1 && receipt.seq === milestone.seq &&
+          receipt.epoch === 1 && receipt.headSha === milestone.headSha && receipt.taskId === taskId &&
+          (previous ? receipt.parent?.revision === previous.revision : receipt.parent === null));
+        previous = receipt;
+        report.replicated = receipt.seq;
+      } });
+    check(!report.timedOut && produced.ok && produced.goalId === goalId && previous?.seq === 2);
+  } finally { clearTimeout(timer); }
+
+  phase = "mid_run_loss";
+  const victims = [server, worker.child, node];
+  for (const child of victims) check(children.has(child) && child.kill("SIGKILL"));
+  await Promise.all([anchor.close(), ...victims.map(child => child.done)]);
+  anchor = undefined;
+  check(victims.every(child => child.signalCode === "SIGKILL"));
+  await rm(config.voters[0].dir, { recursive: true });
+  for (const dir of [data, repoDir, join(root, "work"), worker.nodeDir, worker.identityDir, host.nodeDir, host.identityDir]) {
+    await rm(dir, { recursive: true, force: true });
+  }
+  offline.add(config.voters[0].domain);
+  previous = undefined;
+  report.replication = "signed-mesh-blob";
+  report.originalStoresRemoved = true;
+  report.voterRemoved = true;
+
+  phase = "mid_run_reopen";
+  const survivor = await ClassAHandoff.open(config);
+  const receipt = await survivor.latest();
+  check(receipt?.seq === 2 && receipt.parent?.seq === 1 && receipt.epoch === 1 && receipt.taskId === taskId);
+  const { leaseExpiresAt, graceUntil } = await survivor.deadline();
+  check(graceUntil >= leaseExpiresAt && graceUntil - Date.now() <= 35000);
+  phase = "mid_run_live_lease";
+  const identity = await InstallationIdentity.open(verifier.identityDir);
+  const continuation = { revision: receipt.revision, epoch: receipt.epoch, identity,
+    workDir: join(root, "verifier-continuation") };
+  let earlyCalls = 0;
+  function unexpected() { earlyCalls++; check(false); }
+  check(Date.now() < leaseExpiresAt);
+  try {
+    await survivor.continueOnce({ ...continuation, ready: unexpected, run: unexpected });
+  } catch (error) {
+    if (!(error instanceof MeshError) || error.code !== "UNREADY" || error.status !== 503) throw error;
+    check(earlyCalls === 0);
+    report.liveLeaseDenied = true;
+  }
+  check(report.liveLeaseDenied && earlyCalls === 0);
+  phase = "mid_run_grace";
+  await sleep(Math.max(0, graceUntil - Date.now()), undefined, { signal: abort.signal });
+  check(Date.now() >= graceUntil);
+  phase = "mid_run_continue";
+  async function ready() {
+    let common;
+    for (const [p, other] of [[op, verifier], [verifier, op]]) {
+      check(children.has(p.child) && children.has(relay) && await query(p.nodeDir, "/readyz"));
+      check((await query(p.nodeDir, "/mesh/identity"))?.peer_id === p.peer);
+      const attached = (await query(p.nodeDir, "/debug/mesh-info"))?.attached_routers;
+      check(attached?.length === 1 && routers.includes(attached[0]));
+      common ??= attached[0];
+      check(common === attached[0]);
+      const evidence = await query(p.nodeDir, "/mesh/peer/" + other.peer + "/evidence");
+      check(evidence?.peer_id === other.peer);
+    }
+    report.sharedRouter = Boolean(common);
+    report.mutualPeerEvidence = true;
+    const { os, arch, load, repositories, tools } = admitted.manifest;
+    const eligible = identity.publicKey === admitted.publicKey && admitted.peerId === config.successor.peerId &&
+      Date.now() - admitted.lastHeartbeatAt < 120000 && os === process.platform && arch === process.arch &&
+      repositories.includes(repoId) && tools.includes("git") && load.active < load.max && writeScope.join() === "src" && (await run("/usr/bin/git", ["--version"])).startsWith("git version ");
+    return { network: Boolean(common), eligible, pendingEffects: planned.tasks.some(task => task.effectClass !== "A") };
+  }
+  const git = (cwd, ...args) => run("/usr/bin/git", ["-C", cwd, "-c", "core.hooksPath=/dev/null",
+    "-c", "core.fsmonitor=false", "-c", "commit.gpgSign=false", "-c", "user.name=Lab",
+    "-c", "user.email=lab@example.invalid", ...args]);
+  const request = { ...continuation, ready,
+    async run({ cwd, manifest, epoch }) {
+      check(++report.continuations === 1 && epoch === 2 && manifest.taskId === taskId &&
+        manifest.nextStep === "Write src/step1d-m3.txt" && manifest.writeScope.join() === "src");
+      check(await git(cwd, "rev-parse", "HEAD") === receipt.headSha);
+      check(await readFile(join(cwd, "src/step1d-m2.txt"), "utf8") === "Step 1D milestone 2\n");
+      report.restoredMilestone = manifest.seq;
+      const path = "src/step1d-m3.txt";
+      await writeFile(join(cwd, path), "Step 1D milestone 3\n", { flag: "wx" });
+      await git(cwd, "add", "--", path);
+      await git(cwd, "commit", "-m", "Isolated Class A continuation");
+      check(await git(cwd, "diff", "--name-only", receipt.headSha, "HEAD") === path);
+    }
+  };
+  const result = await survivor.continueOnce(request);
+  report.epoch = result.epoch;
+  check(result.revision === receipt.revision && await git(result.cwd, "rev-parse", "HEAD^") === receipt.headSha);
+  report.m3Committed = await git(result.cwd, "rev-parse", "HEAD") === result.headSha &&
+    await git(result.cwd, "show", "HEAD:src/step1d-m3.txt") === "Step 1D milestone 3";
+  report.accepted = Boolean(await git(result.cwd, "for-each-ref", "refs/agentmesh/accepted"));
+  phase = "mid_run_stale";
+  const reopened = await ClassAHandoff.open(config);
+  try { await reopened.continueOnce(request); }
+  catch (error) {
+    if (!(error instanceof MeshError) || error.code !== "EPOCH_FENCED" || error.status !== 409) throw error;
+    report.staleDenied = true;
+  }
+  check(report.staleDenied && report.continuations === 1);
+}
+
+async function cleanup() {
+  await Promise.all([...children].map(stop));
+  await anchor?.close();
+  anchor = undefined;
+  if (root) await rm(root, { recursive: true, force: true });
+  root = undefined;
+  check(children.size === 0);
+}
+
 process.umask(0o077);
 try {
-  await lab(process.argv[2]);
+  await lab(process.argv[2], report);
+  phase = "between_labs_cleanup";
+  await cleanup();
+  phase = "mid_run_setup";
+  report.midRun = { joined: 0, ready: 0, continuations: 0, domains: "simulated", physicalProtection: "unproved",
+    voters: "three local directories", decisionTransport: "local filesystem" };
+  await lab(process.argv[2], report.midRun, true);
+  phase = "mid_run_continuation";
+  check(report.midRun?.restoredMilestone === 2 && report.midRun.epoch === 2 &&
+    report.midRun.continuations === 1 && report.midRun.m3Committed && !report.midRun.accepted);
   report.ok = true;
 } catch (error) {
   report.failedAt = phase;
   if (["UNREADY", "UNREACHABLE", "FORBIDDEN", "INVALID_RESPONSE", "EPOCH_FENCED"].includes(error.code)) report.code = error.code;
 } finally {
   try {
-    await Promise.all([...children].map(stop));
-    await anchor?.close();
-    if (root) await rm(root, { recursive: true, force: true });
-    report.cleaned = children.size === 0;
+    await cleanup();
+    report.cleaned = true;
   } catch { report.cleaned = false; }
   report.ok &&= report.cleaned && !abort.signal.aborted;
   if (!report.ok) process.exitCode = 1;

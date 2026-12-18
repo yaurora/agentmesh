@@ -2,6 +2,9 @@
 
 [Modular Map](README.md) · [PRD §4 FR-9.2/9.7](../../product/prd.md#fr-9--teams-and-continuity-across-machines-post-release) · [PRD §4 FR-10.5](../../product/prd.md#fr-10--persistent-agent-teams-across-one-owners-machines-target-plane-3-strategy)
 
+> [!NOTE]
+> The `2026-12-18` four-peer loopback `ClassAHandoff` prototype completed two signed blob transfers over three fixed local witness directories with details and bounds recorded in [design.md §4.7](../../architecture/design.md#47-first-use-zero-terminal-onboarding--p0-first-boundaries-target).
+
 ## Responsibilities
 
 - Capture signed causal checkpoint records linking goal context, approved decisions, task progress, executed checks, artifact digests, budget metrics, and concrete next step.

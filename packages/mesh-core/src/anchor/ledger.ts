@@ -124,6 +124,7 @@ export const escalationRecordSchema = z.strictObject({
   resolvedAt: time.optional(), resolvedBy: anchorPeerIdSchema.optional(), resolution: resolutionSchema.optional(),
 });
 export const ledgerStateSchema = z.strictObject({
+  handoffId: sha256Schema.optional(),
   version: z.literal(1), goals: z.array(goalRecordSchema).max(256), tasks: z.array(taskRecordSchema).max(1024),
   attempts: z.array(attemptRecordSchema).max(4096), escalations: z.array(escalationRecordSchema).max(1024),
   verdicts: z.array(verificationVerdictSchema).max(4096).default([]),
@@ -166,7 +167,11 @@ export class FileAnchorStorage implements AnchorStorage {
     try { await mkdir(lock, { mode: 0o700 }); }
     catch { throw new MeshError("CONFLICT", "Anchor lock unavailable. Verify exclusive ownership.", 409); }
     try {
-      return new FileAnchorStorage(dir, await this.snapshot(dir));
+      const state = await this.snapshot(dir);
+      // A lost or pre-management ledger must not silently bootstrap an unguarded issuer.
+      const pinned = await readOwnerFile(join(dir, "managed-authority.json"), sha256Schema);
+      if (pinned !== state.handoffId) throw new MeshError("UNREADY", "Managed ledger binding is missing or stale.", 503);
+      return new FileAnchorStorage(dir, state);
     } catch (error) {
       await rmdir(lock);
       throw error;
@@ -191,6 +196,10 @@ export class FileAnchorStorage implements AnchorStorage {
       const result = await fn(draft);
       const next = ledgerStateSchema.parse(draft);
       if (Buffer.byteLength(JSON.stringify(next)) > maxBytes) throw new MeshError("UNREADY", "Ledger capacity exceeded.", 503);
+      if (next.handoffId !== this.state.handoffId && (this.state.handoffId || !next.handoffId ||
+          !await writeOwnerFile(join(this.dir, "managed-authority.json"), next.handoffId, true))) {
+        throw new MeshError("CONFLICT", "Managed authority is already pinned.", 409);
+      }
       await writeOwnerFile(join(this.dir, "ledger.json"), next);
       this.state = structuredClone(next);
       return result;

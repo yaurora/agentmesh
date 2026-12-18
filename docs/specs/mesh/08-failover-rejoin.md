@@ -2,6 +2,9 @@
 
 [Modular Map](README.md) · [PRD §4 FR-8.3](../../product/prd.md#fr-8-setup-config-generation--diagnostics) · [PRD §4 FR-9.3](../../product/prd.md#fr-9--teams-and-continuity-across-machines-post-release) · [ADR-0012](../../adr/0012-delivery-anchor-and-autonomous-failover.md)
 
+> [!NOTE]
+> The `2026-12-18` four-peer loopback `ClassAHandoff` prototype committed one pre-authorized Class A continuation over three fixed local witness directories after simulated control-plane and Anchor loss with bounds recorded in [design.md §4.7](../../architecture/design.md#47-first-use-zero-terminal-onboarding--p0-first-boundaries-target).
+
 ## Responsibilities
 
 - Eliminate any irreplaceable physical host by specifying movable logical authority across eligible surviving peers without relying on arbitrary timeout self-election.

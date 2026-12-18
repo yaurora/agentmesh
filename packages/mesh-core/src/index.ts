@@ -47,4 +47,6 @@ export * from "./anchor/verifier-client.js";
 export { verdictInput } from "./anchor/kernel.js";
 export * from "./anchor/effects.js";
 export { checkWriteScope, snapshotWorktreeIfDirty, createMilestoneBundle, restoreMilestoneBundle } from "./anchor/worker-git.js";
-export * from "./anchor/checkpoint.js";
+export { createPortableCheckpoint, restorePortableCheckpoint, verifyCheckpointReceipt,
+  type PortableCheckpoint, type CheckpointInput, type CheckpointPins, type CheckpointReceipt } from "./anchor/checkpoint.js";
+export { ClassAHandoff, type ClassAHandoffConfig } from "./anchor/handoff.js";
