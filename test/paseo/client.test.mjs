@@ -1,58 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { act, createElement as h } from "react";
-import { create } from "react-test-renderer";
-import * as query from "@tanstack/react-query";
-import { entry, serverHost } from "./host.mjs";
+import { act } from "react";
+import { serverHost } from "./host.mjs";
 import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
-
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-query.notifyManager.setScheduler(queueMicrotask);
-
-function clientHost(t, invoke) {
-  const contribute = entry("index.client.tsx", {
-    "@tanstack/react-query": query,
-    "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
-    "@getpaseo/plugin/client/ui": { SidebarRow: "SidebarRow", ScrollView: "ScrollView", Icon: "Icon",
-      Modal: Object.assign(({ open, children }) => open ? children : null, { Content: "ModalContent" }),
-      useToast: () => ({ error: assert.fail, show: () => {} }),
-    },
-    "@getpaseo/plugin/client": {
-      useSubscription: () => ({ status: "live" }),
-      usePaseo: () => ({ agents: { list: async () => ({
-        entries: [{ agent: { id: "lead", title: "Captain", provider: "codex", workspaceId: "ws", status: "idle" } }],
-        pageInfo: { hasMore: false },
-      }) } }),
-      useRpc: contract => async input => contract.output.parse(await invoke(contract.name, input)),
-    },
-  });
-  const screens = new Map();
-  const items = new Map();
-  const add = map => item => {
-    map.set(item.id, item);
-    return () => map.delete(item.id);
-  };
-  const dispose = contribute({ addComposerItem: () => () => {}, onNotificationOpen: add(items), addWorkspacePanel: add(items), addComposerPillItem: add(items), addSettingsScreen: () => () => {}, addScreen: add(screens), addSidebarHeaderItem: add(items) });
-  const client = new query.QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  let root;
-  t.after(async () => {
-    await act(async () => root?.unmount());
-    dispose();
-    client.clear();
-    assert.equal(screens.size + items.size, 0);
-  });
-  return {
-    screens, items,
-    async render(Component, props) {
-      const element = h(query.QueryClientProvider, { client }, h(Component, props));
-      await act(async () => {
-        if (root) root.update(element);
-        else root = create(element);
-      });
-      return root;
-    },
-  };
-}
+import { clientHost, props, visible, expectText, press } from "./client-host.mjs";
 
 test("the Mesh sidebar row opens its registered screen and tracks selection", async t => {
   const host = clientHost(t, assert.fail);
@@ -68,31 +19,6 @@ test("the Mesh sidebar row opens its registered screen and tracks selection", as
   await host.render(item.Component, { currentScreen: route, openScreen });
   assert.equal(row.props.active, true);
 });
-
-const props = compact => ({
-  host: { id: "laptop", label: "Laptop" },
-  layout: { platform: compact ? "ios" : "web", compact },
-  theme: { colors: { surface0: "#111", surface1: "#222", surface2: "#333", border: "#444",
-    foreground: "#fff", foregroundMuted: "#bbb", accent: "#acd", statusSuccess: "#9d8",
-    statusWarning: "#ed8", statusDanger: "#f88" } },
-});
-
-const visible = view => view.root.findAllByType("Text").map(node => node.children.join("")).join(" ");
-async function expectText(t, view, pattern) {
-  await t.waitFor(async () => {
-    await act(async () => { await new Promise(resolve => setImmediate(resolve)); });
-    assert.match(visible(view), pattern);
-  }, { timeout: 1000 });
-}
-
-async function press(view, label) {
-  await act(async () => {
-    const button = view.root.findAllByType("Pressable").find(node =>
-      node.props.accessibilityLabel === label || node.findAllByType("Text").some(text => text.children.join("") === label));
-    assert.ok(button, label);
-    await button.props.onPress();
-  });
-}
 
 test("the screen reads verified services through the server entry and the local node", { skip: process.platform === "win32" }, async t => {
   const node = await startNode(t, "unix");

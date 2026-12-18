@@ -1,8 +1,10 @@
 # Product acceptance and behavior specifications
 
-**Scope: the entire [PRD](../product/prd.md) and its linked product specifications.** This is the acceptance contract, not a test report. The [Gherkin features](bdd/) define Given/When/Then examples. Only the PL-02 simulated cases currently have [executable bindings](../../test/acceptance/discovery.mjs). Parsing a feature, compiling its examples or passing an unrelated test does not verify behavior.
+**Scope: the entire [PRD](../product/prd.md) and its linked product specifications.** This is the acceptance contract, not a test report. The [Gherkin features](bdd/) define Given/When/Then examples. The [discovery bindings](../../test/acceptance/discovery.mjs) cover simulated PL-02. The [Pulse Mesh bindings](../../test/acceptance/pulse-mesh.mjs) cover the seven SDK examples tagged `@paseo` in [pulse-mesh.feature](bdd/pulse-mesh.feature). Parsing a feature, compiling its examples or passing an unrelated test does not verify behavior.
 
 Run `npm run acceptance -- PL-02:core PL-02:paseo` for the discovery harness. The runner expands all features and writes `dist/acceptance.json` with a separate result per example and evidence environment. It records the source revision (including a dirty marker), a SHA-256 of the harness inputs and compiled core, platform, Node and SDK versions, date and observations. The OS names in the core examples are synthetic provider labels, not live platform tests. The Paseo harness uses the SDK host, public peers RPC and discovery tool; it is not an app transport trial.
+
+Run `npm run acceptance -- UI-01:paseo UI-02:paseo UI-07:paseo UI-08:paseo` for the executable UI subset. It uses the bundled plugin entry, simulated host registrations and React renderer. It checks sidebar entry, both navigation layouts, Explorer registration, both machine inspection layouts and entry to rename. It is expected to fail until the plugin matches the approved target. A green unit suite only verifies the harness and its existing contracts. The separate `@visual` observations require a human, including checks of writes, event history and approval effects against the appropriate authoritative record.
 
 A selector is a criterion, optionally followed by a colon and evidence tag. All requested rows must be present and pass. Unknown selectors, unbound steps, blocked, failed, stale and missing evidence fail the requested gate. Results are recomputed, never imported from prior runs. `npm run acceptance -- PL-02` also requires real platforms. Without selectors the inventory gate requests every row (even deferred examples); it is intentionally incomplete, not the v1 release decision.
 
@@ -72,9 +74,27 @@ See the [implementation gap analysis at 0d319bc](../architecture/implementation-
 - **Phase 2 — Autonomous Verification, Bounded Repair & Cockpit UI (`#82`–`#84`; target, not yet implemented or live-verified):**
   - **Step 2A (`#82`, in progress):** Anchor expands from `16` to `19` MCP tools (`anchor_claim_verification`, `anchor_submit_verdict`, `anchor_list_workers`); `LeaseToken.role` (`execution | verification`) fences execution vs. verification leases; Watchdog expires `verifying` leases; D2 `prefer_different_peer` selects `verifierPeerId !== producerPeerId` when another eligible peer is online (or annotates `same_peer_fresh_worktree` on sole-worker fallback; optional `strict_different_peer`); D3 enforces `maxRepairRounds = 2` independently of `maxAttempts = 3` (capped at `(maxRepairRounds + 1) * maxAttempts` within `maxWallClockMs`); and `anchor_resolve_escalation` handles all 5 escalation kinds (`budget_exhausted`, `business_ambiguity`, `policy_conflict`, `class_b_approval`, `result_review`).
   - **Step 2B (`#83`, blocked by `#82`):** Paseo Bridge runs D1 `hybrid` isolated-worktree verification (`argv` commands with `shell: false` and Git hooks disabled, plus optional independent agent review; `command_only`/`agent_only` supported) and exposes Cockpit evidence/worker RPCs.
-  - **Step 2C (`#84`, blocked by `#83`):** Paseo `MeshScreen` adopts D4 `cockpit_tab` (`Cockpit | Overview | Teams | Machines | Settings`), `{ goalId, escalationId }` notification deep links, 5-kind exception inbox actions, and `settings.tsx` Anchor configuration / local identity inspection across desktop and compact layouts.
+  - **Step 2C (`#84`, blocked by `#83`):** Paseo follows amended D4 (Overview, Teams, Machines, Settings and the separate repository Explorer), `{ goalId, escalationId }` notification deep links, 5-kind exception inbox actions, and `settings.tsx` Anchor configuration / local identity inspection across desktop and compact layouts.
 - **Phase 3 — Multi-Node Admission & Class B `egress://` Hardening (target, not yet implemented):**
   - Class B mutations (PRs, merges, deploys) enforce Anchor epoch, short-lived attenuated Biscuit credentials, and `egress://` policy end-to-end; non-Paseo `acp://` headless workers and `a2a://` experts join the owner's mesh alongside Paseo app-introduced hosts.
+
+### Pulse Mesh
+
+[Final canvas](../design/README.md) · [User journeys J5–J7 and FR-11](../product/prd.md#fr-11--pulse-mesh) · [BDD cases](bdd/pulse-mesh.feature)
+
+For #55, record the target UI observations below in addition to the existing release checks. Each row requires the scenarios tagged with its ID. SDK tests do not satisfy human visual review. Use both sizes and both themes, including long labels, focus, text scaling, touch and reduced motion. A design preview provides no runtime evidence.
+
+| ID | PRD | Required observable result |
+| --- | --- | --- |
+| UI-01 | J5, FR-11.1 | One Mesh entry, Overview first, four global destinations in order. Decisions and projects open the right authorized context. No fifth tab, duplicate setup, global goal form or fictitious progress. |
+| UI-02 | J5, FR-11.2 | Exactly one Delivery panel in the repository Explorer. Keep the native editor and chat. Inspect project evidence without entering a goal. |
+| UI-03 | J5, FR-11.2 | Recognize custom paths and shared sections. Confirm ambiguous matches. Track sources separately from approval and current test evidence. Fail closed on inaccessible or stale data. |
+| UI-04 | J5, FR-11.2 | Draft only selected missing outputs under approved scope. Preserve existing files. Follow the task, member, host, native diff and conversation. No automatic approval or publication. |
+| UI-05 | J6, FR-10.3, FR-11.3 | Create reusable teams and members, customize role, avatar, optional stack, skills, tools, prompt and memory. Preserve hierarchy, pinned work and isolation. |
+| UI-06 | J6, FR-11.3 | Live shows real assignment and communication evidence with direction and age. Preserve the selected task across wide and compact layouts and protect private messages. |
+| UI-07 | J7, FR-10.1, FR-11.4 | Map shows verified connection states and accessible discovery pulse. Node selection owns connection, disconnection, removal and approved project/skill assignment. |
+| UI-08 | J7, FR-11.4 | Edit, cancel and restore a personal friendly name. Preserve the reported name, verified identity, permissions and routing, including with duplicate labels. |
+| UI-09 | FR-5.3, FR-11.5 | Everyday settings contain agent, tool request policy and notifications. Advanced is collapsed. Saved defaults, validation and explicit consent survive navigation. |
 
 ### Persistent teams
 
@@ -145,8 +165,9 @@ Each number or inclusive range below refers to the source's numbered user storie
 
 | Source | Story numbers → acceptance IDs |
 | --- | --- |
-| [Persistent teams](agent-teams.md) | 1–3 → TM-07, HF-01, HF-02, HF-03, HF-08; 4–5 → TM-01, TM-03; 6–9 → TM-02, TM-06; 10–13 → TM-03; 14–15 → TM-04, TM-03; 16–17 → TM-05; 18 → TM-04; 19–20 → TM-06, CT-09; 21–22 → TM-02 |
-| [Redesign](mesh-team-redesign.md) | 1–5 → CT-01, SD-01; 6 → CT-02; 7–9 → CT-09, OP-01; 10–11 → CT-04, OP-02; 12–13 → CT-02, CT-05; 14 → CT-06; 15 → CT-07; 16 → CT-08; 17 → CT-09 |
+| [Persistent teams](agent-teams.md) | 1–3 → TM-07, HF-01, HF-02, HF-03, HF-08; 4–5 → TM-01, TM-03; 6–9 → TM-02, TM-06; 10–13 → TM-03; 14–15 → TM-04, TM-03; 16–17 → TM-05; 18 → TM-04; 19–20 → TM-06, CT-09; 21–22 → TM-02; 23 → UI-08; 24 → UI-07; 25 → UI-05; 26 → UI-06 |
+| [Redesign](mesh-team-redesign.md) | 1–5 → CT-01, SD-01; 6 → CT-02; 7–9 → CT-09, OP-01; 10–11 → CT-04, OP-02; 12–13 → CT-02, CT-05; 14 → CT-06; 15 → CT-07; 16 → CT-08; 17 → CT-09; 18 → UI-01; 19 → UI-09 |
+| [Repository Delivery](repository-delivery.md) | 1 → UI-01, UI-02; 2–3 → UI-03; 4–5 → UI-04 |
 | [Live graph](live-agent-team-graph.md) | 1–10 → OP-01, TM-03, TM-06; 11–17 → OP-01, PL-05; 18 → OP-01, OP-03; 19–21 → OP-01, RL-03 |
 | [Interrupted recovery](interrupted-task-recovery.md) | 1 → PL-05, HF-05; 2–8 → OP-02, CT-04; 9–14 → OP-03, CT-05; 15–20 → OP-03, CT-08; 21–22 → OP-02, OP-03; 23 → OP-01; 24 → OP-02 |
 | [Coordination](cross-session-coordination.md) | 1–10 → OP-04; 11–16 → OP-04, SD-01; 17–21 → CT-11, OP-04; 22–23 → CT-05, OP-03; 24–26 → SD-03, OP-04; 27–29 → OP-04 |
