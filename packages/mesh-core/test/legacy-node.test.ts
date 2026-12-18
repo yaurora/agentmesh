@@ -2,11 +2,21 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmod, lstat, readFile, writeFile } from "node:fs/promises";
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { stringify } from "yaml";
 import { AgentMeshClient, MeshError, startLegacyNode } from "../src/index.js";
 import { enrolledNode } from "./enrolled-node.js";
+
+function lanAddress() {
+  for (const rows of Object.values(networkInterfaces())) {
+    for (const row of rows ?? []) {
+      if (!row.internal && row.family === "IPv4" && /^192\.168\.\d+\.\d+$/.test(row.address)) return row.address;
+    }
+  }
+}
 
 test("startLegacyNode restores only the existing enrolled node, including after a stale socket", {
   skip: !process.env.AGENTMESH_STOCK_BIN_DIR || process.platform === "win32", timeout: 65_000,
@@ -66,9 +76,82 @@ test("startLegacyNode restores only the existing enrolled node, including after 
   await assert.rejects(client.meshInfo());
   await state("export", "restored");
   const restored = JSON.parse(await readFile(join(root, "restored", "credential.json"), "utf8"));
-  assert.equal(restored.control_plane_url, "https://127.0.0.1:" + hub.value);
+  assert.equal(restored.control_plane_url, "https://localhost:" + hub.value);
   assert.equal(await readFile(path, "utf8"), yaml);
   await hub.stop();
   await assert.rejects(startLegacyNode(input), (error: unknown) =>
     error instanceof MeshError && error.code === "UNREACHABLE" && !error.message.includes(root));
+});
+
+test("startLegacyNode updates a stale hub address after the same pinned hub moves", {
+  skip: !process.env.AGENTMESH_STOCK_BIN_DIR || process.platform === "win32", timeout: 65_000,
+}, async t => {
+  const { root, dataDir, nodePath, initial, hub, state } = await enrolledNode(t);
+  const tokenPath = join(root, "bridge.token");
+  await writeFile(tokenPath, "c".repeat(64), { mode: 0o600 });
+  const config = { tokenPath, bridgePort: 7123, mcpServiceName: "paseo", a2aServiceName: "chat" };
+  const path = join(dataDir, "agentmesh-node.yaml");
+  await writeFile(path, stringify({ version: "v1alpha1", labels: { runtime: "paseo", host: "fixture" },
+    services: [{ name: "paseo", type: "mcp", target_url: "http://127.0.0.1:7123/mcp", target_auth_path: tokenPath }],
+    attenuation: { policies: ['deny if service("mcp", "paseo"), connection_peer_id($id), !($id == "other");'] } }),
+  { mode: 0o600 });
+  await state("export", "moved");
+  const credential = JSON.parse(await readFile(join(root, "moved", "credential.json"), "utf8"));
+  credential.control_plane_url = "https://192.168.12.34:" + hub.value;
+  credential.router_addresses = credential.router_addresses.map((address: string) =>
+    address.replace("/ip4/127.0.0.1/", "/ip4/192.168.12.34/"));
+  await writeFile(join(root, "moved", "credential.json"), JSON.stringify(credential));
+  await state("import", "moved");
+  const child = await startLegacyNode({ config, dataDir, nodePath, signal: t.signal, canStart: async () => true });
+  t.after(() => child.stop());
+  const client = new AgentMeshClient({ dataDir });
+  t.after(() => client.stop());
+  assert.equal(child.peerId, initial.value);
+  assert.equal((await client.meshInfo())?.attached_routers.length, 1);
+  await child.stop();
+  await state("export", "updated");
+  const restored = JSON.parse(await readFile(join(root, "updated", "credential.json"), "utf8"));
+  assert.equal(restored.control_plane_url, "https://localhost:" + hub.value);
+  assert.equal(restored.router_addresses.length, 1);
+  assert.match(restored.router_addresses[0], new RegExp("/tcp/" + hub.value + "/"));
+});
+
+test("startLegacyNode rewrites enrollment after the hub moves while the follower is already running", {
+  skip: !process.env.AGENTMESH_STOCK_BIN_DIR || process.platform === "win32" || !lanAddress(), timeout: 90_000,
+}, async t => {
+  const lan = lanAddress()!;
+  const { root, dataDir, nodePath, initial, hub, start, state } = await enrolledNode(t, false, [lan]);
+  const tokenPath = join(root, "bridge.token");
+  await writeFile(tokenPath, "c".repeat(64), { mode: 0o600 });
+  const config = { tokenPath, bridgePort: 7123, mcpServiceName: "paseo", a2aServiceName: "chat" };
+  await writeFile(join(dataDir, "agentmesh-node.yaml"), stringify({ version: "v1alpha1",
+    labels: { runtime: "paseo", host: "fixture" },
+    services: [{ name: "paseo", type: "mcp", target_url: "http://127.0.0.1:7123/mcp", target_auth_path: tokenPath }],
+    attenuation: { policies: ['deny if service("mcp", "paseo"), connection_peer_id($id), !($id == "other");'] } }),
+  { mode: 0o600 });
+  const child = await startLegacyNode({ config, dataDir, nodePath, signal: t.signal, canStart: async () => true });
+  t.after(() => child.stop());
+  const client = new AgentMeshClient({ dataDir });
+  t.after(() => client.stop());
+  assert.equal(child.peerId, initial.value);
+  assert.equal((await client.meshInfo())?.attached_routers.length, 1);
+  await hub.stop();
+  await start(hub.value, lan);
+  let attached = false;
+  for (let i = 0; i < 120 && !attached; i++) {
+    try {
+      const mesh = await client.meshInfo();
+      attached = mesh?.peer_id === initial.value && mesh.attached_routers.length === 1;
+    } catch { /* The follower restarts after the hub address changes. */ }
+    if (!attached) await sleep(500);
+  }
+  assert.equal(attached, true);
+  await child.stop();
+  await state("export", "moved");
+  const restored = JSON.parse(await readFile(join(root, "moved", "credential.json"), "utf8"));
+  assert.equal(child.peerId, initial.value);
+  assert.equal(new URL(restored.control_plane_url).port, hub.value);
+  assert.notEqual(new URL(restored.control_plane_url).hostname, "localhost");
+  assert.notEqual(new URL(restored.control_plane_url).hostname, "127.0.0.1");
+  assert.equal(new URL(restored.control_plane_url).hostname, lan);
 });

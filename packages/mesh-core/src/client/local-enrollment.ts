@@ -383,3 +383,103 @@ export async function inspectLegacyEnrollment(dataDir: string, nodePath: string,
       loopback: name === "127.0.0.1" || name === "localhost" };
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
+
+function sanHosts(cert: X509Certificate) {
+  const raw = cert.subjectAltName ?? "";
+  const dns = [...raw.matchAll(/DNS:([^,\s]+)/gi)].map(match => match[1]!.toLowerCase());
+  const ips = [...raw.matchAll(/IP Address:([^,\s]+)/gi)].map(match => match[1]!);
+  return [...new Set([...dns, ...ips])];
+}
+
+function coveredHost(cert: X509Certificate, host: string) {
+  return isIPv4(host) ? !!cert.checkIP(host) : !!cert.checkHost(host, { subject: "never", wildcards: false });
+}
+
+function rewriteRouter(address: string, host: string, port: string) {
+  const kind = isIPv4(host) ? "ip4" : "dns4";
+  return address.replace(/^\/(?:ip4|dns4|dns)\/[^/]+\/tcp\/\d+/i, `/${kind}/${host}/tcp/${port}`);
+}
+
+export async function legacyHubReachable(origin: string, cert: X509Certificate, router: string, signal: AbortSignal) {
+  const url = new URL(origin);
+  const host = url.hostname;
+  if (url.protocol !== "https:" || origin.toLowerCase() !== url.origin || !coveredHost(cert, host)) return false;
+  let address = host;
+  if (!isIPv4(host)) {
+    try {
+      const found = await lookup(host, { order: "ipv4first" });
+      address = found.address;
+    } catch { return false; }
+  }
+  try {
+    const body = await new Promise<Buffer>((resolve, reject) => {
+      const req = request({
+        host: address, port: url.port || 443, path: "/info", agent: false, method: "GET", signal,
+        ca: cert.toString(), servername: isIPv4(host) ? "" : host,
+        checkServerIdentity: (_, remote) => remote.raw.equals(cert.raw) ? undefined : new Error(),
+        headers: { Host: url.host },
+      }, response => {
+        const parts: Buffer[] = [];
+        let size = 0;
+        response.on("data", chunk => {
+          size += chunk.length;
+          if (size <= 1_048_576) parts.push(chunk);
+        });
+        response.on("end", () => response.statusCode === 200 && size <= 1_048_576
+          ? resolve(Buffer.concat(parts)) : reject(new Error()));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    return body.includes(router);
+  } catch { return false; }
+}
+
+/** Keep the enrolled identity and rewrite a stale hub URL after the pinned certificate still identifies the same router. */
+export async function refreshLegacyControlPlane(dataDir: string, nodePath: string, signal: AbortSignal,
+  verifyExecutable: () => Promise<void>) {
+  const current = await inspectLegacyEnrollment(dataDir, nodePath, signal, verifyExecutable);
+  const port = new URL(current.origin).port;
+  requireMatch(port);
+  const currentHost = new URL(current.origin).hostname.toLowerCase();
+  const names = sanHosts(current.ca).filter(host =>
+    coveredHost(current.ca, host) && (isIPv4(host)
+      ? /^(?:127\.0\.0\.1$|10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)/.test(host)
+      : host === "localhost" || /^[a-z0-9][a-z0-9-]{0,62}\.local$/.test(host)));
+  let next: string | undefined;
+  for (const host of names.filter(host => !isIPv4(host))) {
+    const origin = "https://" + host + ":" + port;
+    if (await legacyHubReachable(origin, current.ca, current.router, signal)) { next = origin; break; }
+  }
+  if (!next && await legacyHubReachable(current.origin, current.ca, current.router, signal)) return false;
+  if (!next) {
+    for (const host of names.filter(host => host !== currentHost && isIPv4(host))) {
+      const origin = "https://" + host + ":" + port;
+      if (await legacyHubReachable(origin, current.ca, current.router, signal)) { next = origin; break; }
+    }
+  }
+  if (!next || next === current.origin) return false;
+  const snapshot = await readProfileFile(join(dataDir, "agent.db"), 64 * 1024 * 1024);
+  const dir = await mkdtemp(join(tmpdir(), "mesh-relocate-"));
+  try {
+    await writeFile(join(dir, "agent.db"), snapshot.data, { mode: 0o600, flag: "wx" });
+    const { state, exported } = stateFiles(nodePath, dir, dir, signal);
+    await verifyExecutable();
+    const peerId = await state("export", "before");
+    requireMatch(peerId === current.peerId);
+    const old = await exported("before");
+    const host = new URL(next).hostname;
+    const routers = (old.value.router_addresses ?? []).map(address => rewriteRouter(address, host, port));
+    requireMatch(routers.length === 1 && routers[0]!.includes(current.router));
+    await writeFile(join(dir, "before", "credential.json"), JSON.stringify({
+      ...old.value, control_plane_url: next, router_addresses: routers,
+    }), { mode: 0o600 });
+    requireMatch(snapshot.version === (await readProfileFile(join(dataDir, "agent.db"), 64 * 1024 * 1024)).version);
+    signal.throwIfAborted();
+    requireMatch(await state("import", "before", dataDir) === peerId);
+    const installed = await inspectLegacyEnrollment(dataDir, nodePath, signal, verifyExecutable);
+    requireMatch(installed.peerId === current.peerId && installed.router === current.router &&
+      installed.origin === next && installed.ca.fingerprint256 === current.ca.fingerprint256);
+    return true;
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}

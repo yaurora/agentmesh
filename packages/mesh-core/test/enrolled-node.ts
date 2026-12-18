@@ -11,7 +11,7 @@ import { promisify } from "node:util";
 import forge from "node-forge";
 
 const binaries = process.env.AGENTMESH_STOCK_BIN_DIR;
-export async function enrolledNode(t: TestContext, rotate = false) {
+export async function enrolledNode(t: TestContext, rotate = false, extraIps: string[] = []) {
   const root = await mkdtemp(join(tmpdir(), "am-repair-"));
   const hubDir = join(root, "hub"), dataDir = join(root, "node");
   const nodePath = join(binaries!, "agentmesh-node");
@@ -46,6 +46,7 @@ export async function enrolledNode(t: TestContext, rotate = false) {
   cert.setIssuer(cert.subject.attributes);
   cert.setExtensions([{ name: "basicConstraints", cA: true }, { name: "subjectAltName", altNames: [
     { type: 7, ip: "127.0.0.1" }, { type: 7, ip: "192.168.12.34" }, { type: 2, value: "localhost" },
+    ...extraIps.map(ip => ({ type: 7 as const, ip })),
   ] }]);
   cert.sign(keys.privateKey, forge.md.sha256.create());
   const ca = forge.pki.certificateToPem(cert);
@@ -53,10 +54,10 @@ export async function enrolledNode(t: TestContext, rotate = false) {
   await writeFile(crt, ca, { mode: 0o600 });
   await writeFile(join(dataDir, "hub.crt"), ca, { mode: 0o600 });
   await writeFile(join(hubDir, "hub.key"), forge.pki.privateKeyToPem(keys.privateKey), { mode: 0o600 });
-  const start = (port: string) => launch(join(binaries!, "agentmesh-one"), ["--data-dir", hubDir,
+  const start = (port: string, bind = "127.0.0.1") => launch(join(binaries!, "agentmesh-one"), ["--data-dir", hubDir,
     "--tls-cert", crt, "--tls-key", join(hubDir, "hub.key"), "--no-join-token", "--enroll-qr=false",
-    "--bind-address", "127.0.0.1", "--port", port, "--control-plane-key-rotation-interval", rotate ? "7s" : "1h",
-    "--control-plane-key-grace-period", "1s"], /API URL:\s+https:\/\/127\.0\.0\.1:(\d+)/);
+    "--bind-address", bind, "--port", port, "--control-plane-key-rotation-interval", rotate ? "7s" : "1h",
+    "--control-plane-key-grace-period", "1s"], /API URL:\s+https:\/\/[^:]+:(\d+)/);
   const hub = await start("0");
   const controlPlaneUrl = "https://127.0.0.1:" + hub.value;
   const admin = (await readFile(join(hubDir, "admin-token"), "utf8")).trim();
