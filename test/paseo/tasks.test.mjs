@@ -147,6 +147,31 @@ test("unexpected agent close fails the remote task and wakes the caller", async 
   await t.waitFor(() => assert.match(wakeups[0][0], /closed/));
 });
 
+test("an immediate permission response waits for the wakeup callback to commit and rejects replay", async t => {
+  const { a, b, agent, meshTaskId, wakeups, events } = await pair(t);
+  const notified = Promise.withResolvers(), release = Promise.withResolvers();
+  const send = agent.send;
+  t.mock.method(agent, "send", async (...args) => {
+    await send(...args);
+    notified.resolve();
+    await release.promise;
+  });
+  const request = { kind: "tool", id: "immediate", name: "inspect", title: "Review tool", description: "Check" };
+  const args = { meshTaskId, permissionId: request.id, decision: "allow", reason: "reviewed" };
+  const hook = b.server.hook("agent.permission.before", { agent, request });
+  let response;
+  try {
+    await notified.promise;
+    assert.match(wakeups.at(-1)[0], /tool/);
+    response = a.server.rpc("mesh.respond-permission", args);
+  } finally { release.resolve(); }
+  await hook;
+  assert.deepEqual(await response, { ok: true });
+  assert.equal((await a.server.rpc("mesh.respond-permission", args)).code, "FORBIDDEN");
+  assert.deepEqual(events.filter(event => event.requestId === request.id),
+    [{ requestId: request.id, response: { behavior: "allow" } }]);
+});
+
 test("Paseo permission hooks and the host RPC relay all five kinds and reject replay", async t => {
   const { a, b, agent, meshTaskId, wakeups, events } = await pair(t);
   for (const kind of ["tool", "plan", "question", "mode", "other"]) {
