@@ -530,13 +530,14 @@ node scripts/step2d-chaos.mjs package-and-verify \
 
 Drive a disposable Paseo Desktop/Web/Mobile UI against `$RUN/node-cockpit` and `$RUN/node-worker-a` / `$RUN/node-worker-b` and verify every surface on both **wide (Desktop)** and **compact (Mobile)** layouts in **Light** and **Dark** themes:
 
-- [ ] **Default `Cockpit` Tab (`D4`):** Opening Mesh lands on `Cockpit` as the default primary tab (`Cockpit | Overview | Teams | Machines | Settings`), keeping selection intact when switching tabs/layouts.
-- [ ] **KPI Summary & Worker Role Awareness:** Anchor readiness pill (`ready`), open escalation counter, failover counter, and worker active execution/verification cards render cleanly without truncation or horizontal overflow.
-- [ ] **Submit Goal Modal:** Submits Goal (`repoId`, `baseCommit`, criteria, `maxAttempts`, `maxRepairRounds`, `verification` mode/independence/executor/`requireHumanResultReview`) with clear validation errors on bad input.
+- [ ] **Approved navigation (amended D4).** Compare against the [final canvas](../design/README.md) and record [UI-01–09](../specs/acceptance.md#pulse-mesh) separately. Land on Overview with Teams, Machines and Settings in order. Confirm selection survives layout changes. A build showing a fifth Cockpit tab fails this target.
+- [ ] **Explorer.** In the disposable repository, match an existing section, select missing deliverables, inspect an assigned draft and open the native diff and agent chat. Confirm no main Delivery tab or plugin goal composer.
+- [ ] **Worker Role Awareness:** Relevant Anchor readiness, escalations, failovers and active execution/verification details render cleanly without truncation or horizontal overflow.
+- [ ] **Plan review:** Verify a request from native Paseo chat retains the Goal contract (`repoId`, `baseCommit`, criteria, `maxAttempts`, `maxRepairRounds`, `verification` mode/independence/executor/`requireHumanResultReview`) with clear validation errors on bad input.
 - [ ] **Autonomous Trajectory & Independence Badges:** Goal Inspector displays task state, epoch, `Repair round X / Y` pill, `different_peer` vs. `same_peer_fresh_worktree` independence badge clearly, candidate head SHA, and verifier check rows.
-- [ ] **5-Kind Exception Inbox & Deep Links:** Inbox surfaces `budget_exhausted`, `business_ambiguity`, `policy_conflict`, `class_b_approval`, and `result_review` cards cleanly; tapping a Paseo notification opens `Cockpit` directly to `{ goalId, escalationId }`.
+- [ ] **5-Kind Exception Inbox & Deep Links:** Inbox surfaces `budget_exhausted`, `business_ambiguity`, `policy_conflict`, `class_b_approval`, and `result_review` cards cleanly; tapping a Paseo notification opens the authorized Overview decision for `{ goalId, escalationId }`.
 - [ ] **Evidence Preview Modal:** Clicking inspect on an evidence digest loads sanitized bounded evidence via `anchor.goal-evidence` without leaking raw paths or credentials.
-- [ ] **`Settings` Anchor Config & Identity Card:** Shows `anchorRole`, `anchorPeerId`, `anchorPublicKey`, `anchorServiceName`, interactive `repoMap` editor, and local Ed25519 installation public-key card (copyable public key only; zero private keys or tokens exposed).
+- [ ] **Settings → Advanced → Anchor configuration and identity:** Shows `anchorRole`, `anchorPeerId`, `anchorPublicKey`, `anchorServiceName`, interactive `repoMap` editor, and local Ed25519 installation public-key card (copyable public key only; zero private keys or tokens exposed).
 
 ---
 
