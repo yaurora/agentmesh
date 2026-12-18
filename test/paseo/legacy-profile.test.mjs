@@ -12,7 +12,7 @@ import { freePort, serverHost } from "./host.mjs";
 
 const mismatch = "CANARY --control-plane https://hub.local:8443 does not match the mesh this node's stored identity was enrolled with (https://192.168.4.12:8443)\n";
 
-async function fixture(t, { explicit = false, invalid, offline = false, log = mismatch } = {}) {
+async function fixture(t, { explicit = false, invalid, offline = false, log = mismatch, repair } = {}) {
   // Keep the actual Unix socket path below Darwin's 104-byte limit.
   const home = await mkdtemp("/tmp/mesh-legacy-");
   const paseo = join(home, ".paseo");
@@ -32,7 +32,13 @@ async function fixture(t, { explicit = false, invalid, offline = false, log = mi
   if (invalid === "name") service.name = "other";
   if (invalid === "URL") service.target_url += "/other";
   if (invalid === "token path") service.target_auth_path += ".other";
-  const forbidden = [];
+  const hubDir = join(home, "Library", "Application Support", "agentmesh-one");
+  const label = "io.github.yaurora.agentmesh.node";
+  const agents = join(home, "Library", "LaunchAgents");
+  const plist = join(agents, label + ".plist");
+  const executable = join(home, ".local", "bin", "agentmesh-node");
+  const url = "https://hub.local:8443";
+  const calls = [], acquisitions = [], forbidden = [];
   const deny = action => () => { forbidden.push(action); throw new Error("Unexpected " + action); };
   let host;
   try {
@@ -52,6 +58,25 @@ async function fixture(t, { explicit = false, invalid, offline = false, log = mi
     if (invalid === "config mode") await chmod(config, 0o644);
     if (invalid === "directory mode") await chmod(dir, 0o755);
 
+    if (repair) {
+      await mkdir(agents, { recursive: true, mode: 0o700 });
+      await mkdir(hubDir, { mode: 0o700 });
+      const ca = join(legacy, "hub.crt");
+      for (const path of [ca, join(hubDir, "hub.crt"), join(hubDir, "agentmesh.db"), join(hubDir, "admin-token")]) {
+        await writeFile(path, "CANARY", { mode: 0o600 });
+      }
+      await writeFile(plist, JSON.stringify({ Label: label, KeepAlive: true, ProgramArguments: [
+        executable, "run", "--config", config, "--data-dir", legacy, "--ca-cert", ca, "--control-plane", url,
+      ] }), { mode: 0o600 });
+    }
+    function plutil(command, args, options, callback) {
+      if (command !== "/usr/bin/plutil" || !options.timeout || options.encoding !== "utf8" ||
+          JSON.stringify(args) !== JSON.stringify(["-convert", "json", "-o", "-", "--", plist])) {
+        return deny("unexpected plist command")();
+      }
+      readFile(plist, "utf8").then(stdout => callback(null, { stdout, stderr: "" }), callback);
+    }
+
     const node = await startNode(t, "unix", "original-peer");
     await new Promise(resolve => node.server.close(resolve));
     const listen = async () => {
@@ -63,13 +88,20 @@ async function fixture(t, { explicit = false, invalid, offline = false, log = mi
     if (!offline) await listen();
     t.mock.method(globalThis, "fetch", deny("download"));
     const settings = explicit ? { bridgePort, nodeDataDir: legacy, nodeConfigPath: config,
-      nodePath: join(home, "bin", "agentmesh-node") } : { bridgePort };
+      nodePath: repair ? executable : join(home, "bin", "agentmesh-node") } : { bridgePort };
     host = await serverHost(t, null, { home: paseo, platform: "darwin", arch: "arm64", settings,
       modules: {
         "node:os": { ...os, homedir: () => home },
-        "./managed-runtime": { acquireRuntime: deny("acquisition") },
-        "@agentmesh/core": { ...core, startPrivateMesh: deny("private start") },
-        "node:child_process": { spawn: deny("spawn"), execFile: deny("execFile") },
+        "./managed-runtime": { acquireRuntime: repair ? async dir => {
+          acquisitions.push(dir);
+          return { nodePath: join(dir, "agentmesh-node"), onePath: join(dir, "agentmesh-one") };
+        } : deny("acquisition") },
+        "@agentmesh/core": { ...core, startPrivateMesh: deny("private start"),
+          repairLocalEnrollment: repair ? async options => {
+            calls.push(options);
+            return repair(options);
+          } : deny("automatic repair") },
+        "node:child_process": { spawn: deny("spawn"), execFile: repair ? plutil : deny("execFile") },
       } });
     t.after(async () => {
       assert.ok(db.equals(await readFile(join(dir, "agent.db"))), "external DB changed");
@@ -77,7 +109,7 @@ async function fixture(t, { explicit = false, invalid, offline = false, log = mi
       else assert.ok((await readFile(tokenPath, "utf8")) === tokenBytes, "bridge token changed");
       assert.deepEqual(forbidden, []);
     });
-    return { host, listen, node, home };
+    return { host, listen, node, home, calls, acquisitions, legacy, hubDir, plugin, url };
   } finally {
     t.after(() => rm(home, { recursive: true, force: true }));
   }
@@ -108,6 +140,10 @@ test("defaults reuse the existing bound Paseo socket despite an old address fail
   const { host } = await fixture(t);
   assert.deepEqual(await status(t, host), ready);
   await agreement(host, ready);
+  const { checks } = await host.rpc("mesh.doctor");
+  const a2a = checks.find(row => row.check.startsWith("a2a://"));
+  assert.equal(a2a?.ok, false);
+  assert.equal(a2a.optional, true);
 });
 
 for (const invalid of ["URL", "token path", "name", "duplicate", "version", "symlink", "directory mode",
@@ -151,4 +187,87 @@ for (const explicit of [false, true]) {
 test("a later unrelated failure supersedes an old mismatch in the service log", async t => {
   const { host } = await fixture(t, { explicit: true, offline: true, log: mismatch + "Error: address already in use\n" });
   assert.equal((await status(t, host)).error.code, "UNREACHABLE");
+});
+
+const repairStatus = { action: "status" };
+const confirmRepair = { action: "repair", confirm: true };
+const repairRpc = (host, input = repairStatus) => host.rpc("mesh.repair-node", input);
+const repaired = async () => ({ peerId: "original-peer" });
+
+test("healthy and unverified profiles cannot launch an enrollment repair", async t => {
+  for (const options of [{}, { invalid: "URL", offline: true }]) {
+    await t.test(options.invalid ? "wrong binding" : "healthy", async t => {
+      const f = await fixture(t, { ...options, repair: repaired });
+      const state = await status(t, f.host);
+      if (options.invalid) assert.equal(state.error.code, "EXTERNAL_PROFILE_UNVERIFIED");
+      else assert.deepEqual(state, ready);
+      for (const input of [repairStatus, confirmRepair]) {
+        assert.deepEqual(await repairRpc(f.host, input), { state: "unavailable" });
+      }
+      assert.deepEqual(f.acquisitions, []);
+      assert.deepEqual(f.calls, []);
+    });
+  }
+});
+
+test("one confirmed repair uses only server pins and waits for the original peer and a router", async t => {
+  const gate = Promise.withResolvers();
+  const f = await fixture(t, { offline: true, explicit: true, repair: () => gate.promise });
+  const { host, node } = f;
+  assert.equal((await status(t, host)).error.code, "NODE_ADDRESS_MISMATCH");
+  assert.deepEqual(await repairRpc(host), { state: "available" });
+  for (const input of [{ action: "repair" }, { ...confirmRepair, confirm: false },
+    { ...confirmRepair, controlPlaneUrl: "https://untrusted.invalid" }, { ...confirmRepair, dataDir: f.home }]) {
+    await assert.rejects(repairRpc(host, input), { name: "ZodError" });
+  }
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.acquisitions, []);
+  const first = repairRpc(host, confirmRepair);
+  let duplicate;
+  try {
+    await t.waitFor(() => assert.equal(f.calls.length, 1));
+    assert.deepEqual(await repairRpc(host), { state: "repairing" });
+    duplicate = repairRpc(host, confirmRepair);
+    assert.equal(f.calls.length, 1);
+    assert.deepEqual(f.acquisitions, [join(f.plugin, "runtime")]);
+    const { signal, ...paths } = f.calls[0];
+    assert.ok(signal instanceof AbortSignal && !signal.aborted);
+    assert.deepEqual(paths, { dataDir: f.legacy, hubDir: f.hubDir, controlPlaneUrl: f.url,
+      nodePath: join(f.plugin, "runtime", "agentmesh-node") });
+  } finally { gate.resolve(await repaired()); }
+  for (const response of await Promise.all([first, duplicate])) {
+    assert.ok(["repairing", "waiting"].includes(response.state));
+  }
+  assert.equal(f.acquisitions.length, 1);
+  await t.waitFor(async () => assert.deepEqual(await repairRpc(host), { state: "waiting" }));
+  node.faults.set("/debug/mesh-info", { status: 200, body: { peer_id: "original-peer", attached_routers: [] } });
+  await f.listen();
+  await t.waitFor(async () => assert.deepEqual(await host.rpc("mesh.status"), ready), { timeout: 9000 });
+  assert.deepEqual(await repairRpc(host), { state: "waiting" });
+  node.faults.set("/debug/mesh-info", { status: 200,
+    body: { peer_id: "original-peer", attached_routers: ["router"] } });
+  await t.waitFor(async () => assert.deepEqual(await repairRpc(host), { state: "connected" }));
+  assert.equal(f.calls.length, 1);
+});
+
+test("a different live peer with an attached router cannot confirm repair", async t => {
+  const { host, listen, node } = await fixture(t, { offline: true, repair: repaired });
+  assert.equal((await status(t, host)).error.code, "NODE_ADDRESS_MISMATCH");
+  await repairRpc(host, confirmRepair);
+  await t.waitFor(async () => assert.deepEqual(await repairRpc(host), { state: "waiting" }));
+  node.faults.set("/mesh/identity", { status: 200, body: { peer_id: "other-peer" } });
+  node.faults.set("/debug/mesh-info", { status: 200, body: { peer_id: "other-peer", attached_routers: ["router"] } });
+  await listen();
+  await t.waitFor(async () => assert.equal((await host.rpc("mesh.status")).localPeerId, "other-peer"), { timeout: 9000 });
+  assert.notEqual((await repairRpc(host)).state, "connected");
+});
+
+test("repair errors never expose the hub URL, local paths or credentials", async t => {
+  const { host } = await fixture(t, { offline: true, repair: async ({ hubDir, controlPlaneUrl }) => {
+    throw new Error("CANARY admin-token " + hubDir + controlPlaneUrl);
+  } });
+  assert.equal((await status(t, host)).error.code, "NODE_ADDRESS_MISMATCH");
+  const response = await repairRpc(host, confirmRepair);
+  assert.ok(["repairing", "failed"].includes(response.state));
+  await t.waitFor(async () => assert.deepEqual(await repairRpc(host), { state: "failed" }));
 });

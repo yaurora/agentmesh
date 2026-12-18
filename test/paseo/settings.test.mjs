@@ -124,3 +124,54 @@ test("compact and wide settings keep drafts on conflicts, reset invalid values, 
   assert.equal(select("Model").props.value, "");
   assert.deepEqual(actions.slice(0, 3), ["reset", [7890, "1"], "services: []"]);
 });
+
+test("Diagnostics requires a repair gesture and treats only absent optional A2A as a hint", async t => {
+  const host = await serverHost(t);
+  const values = host.definition.schema.parse({});
+  const client = new query.QueryClient();
+  const requests = [];
+  const checks = [
+    { check: "a2a://paseo", ok: false, optional: true, detail: "A2A missing" },
+    { check: "Node connection", ok: false, detail: "Address mismatch" },
+  ];
+  const api = { projects: { list: async () => ({ projects: [] }) },
+    providers: { listAvailable: async () => ({ providers: [] }) } };
+  const add = () => () => {};
+  let screen, tree;
+  const dispose = entry("index.client.tsx", {
+    "@tanstack/react-query": query,
+    "react-native": { Text: "Text", View: "View" },
+    "@getpaseo/plugin/client/ui": {
+      SettingsCard: "SettingsCard", SettingsSection: "SettingsSection", SettingsInput: "SettingsInput",
+      SettingsSelect: "SettingsSelect", SettingsAction: "SettingsAction", SettingsRow: "SettingsRow",
+      SettingsSwitch: "SettingsSwitch", ScrollView: "ScrollView", useToast: () => ({ error: assert.fail }),
+    },
+    "@getpaseo/plugin/client": {
+      usePaseo: () => api, useSubscription: () => ({ status: "live" }),
+      useSettings: () => ({ status: "ready", revision: "1", values }),
+      useRpc: contract => async input => {
+        if (contract.name === "mesh.doctor") return { checks };
+        if (contract.name !== "mesh.repair-node") return {};
+        if (input.action === "repair") { requests.push(input); return { state: "repairing" }; }
+        return { state: requests.length ? "connected" : "available" };
+      },
+    },
+  })({ onNotificationOpen: add, addWorkspacePanel: add, addComposerPillItem: add, addScreen: add,
+    addComposerItem: add, addSidebarHeaderItem: add, addSettingsScreen(item) { screen = item; return () => {}; } });
+  t.after(async () => { await act(() => tree?.unmount()); client.clear(); dispose(); });
+  await act(async () => {
+    tree = create(h(query.QueryClientProvider, { client }, h(screen.Component,
+      { host: { id: "local" }, layout: { compact: false }, theme: { colors: {} } })));
+  });
+  const action = label => tree.root.findAllByType("SettingsAction").find(x => x.props.actionLabel === label);
+  const row = label => tree.root.findAllByType("SettingsRow").find(x => x.props.label === label)?.props;
+  await act(async () => action("Run checks").props.onPress());
+  assert.match(row("a2a://paseo").hint, /Optional.*MCP/);
+  assert.equal(row("a2a://paseo").error, null);
+  assert.equal(row("Node connection").error, "Address mismatch");
+  assert.deepEqual(requests, []);
+  await act(async () => action("Repair connection").props.onPress());
+  assert.deepEqual(requests, [{ action: "repair", confirm: true }]);
+  assert.match(row("Connection restored").hint, /original node.*router/);
+  assert.equal(action("Repair connection"), undefined);
+});

@@ -1,0 +1,343 @@
+import { execFile, spawn } from "node:child_process";
+import { createHash, createPrivateKey, createPublicKey, verify, X509Certificate } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { constants } from "node:fs";
+import { link, lstat, mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { request } from "node:https";
+import { isIPv4 } from "node:net";
+import { networkInterfaces, tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
+import { z } from "zod";
+import { MeshError } from "./errors.js";
+
+type Repair = { dataDir: string; hubDir: string; nodePath: string; controlPlaneUrl: string; signal: AbortSignal };
+const sha = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
+const key = z.string().regex(/^[A-Za-z0-9+/]{43}=$/);
+const credential = z.object({
+  control_plane_url: z.string().max(512), biscuit: z.base64().min(1),
+  trusted_keys: z.array(z.object({ public_key: key })).min(1).max(64),
+  issued_under_keys: z.array(key).min(1).max(64), oidc_session: z.never().optional(),
+});
+function requireMatch(ok: unknown): asserts ok {
+  if (!ok) throw new Error();
+}
+
+async function owned(path: string, kind: "dir" | "secret" | "public" = "secret", links = 1n) {
+  const s = await lstat(path, { bigint: true });
+  requireMatch(s.uid === BigInt(process.geteuid!()));
+  if (kind === "dir") requireMatch(s.isDirectory() && (s.mode & 0o7777n) === 0o700n);
+  else {
+    requireMatch(s.isFile() && s.nlink === links);
+    requireMatch(kind === "public" ? !(s.mode & 0o7022n) : (s.mode & 0o7777n) === 0o600n);
+  }
+  return s;
+}
+
+async function read(path: string, limit: number, publicFile = false) {
+  const before = await owned(path, publicFile ? "public" : "secret");
+  const fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const s = await fd.stat({ bigint: true });
+    requireMatch(s.dev === before.dev && s.ino === before.ino && s.ctimeNs === before.ctimeNs &&
+      s.size > 0 && s.size <= limit);
+    const data = await fd.readFile();
+    requireMatch(BigInt(data.length) === s.size && (await fd.stat({ bigint: true })).ctimeNs === s.ctimeNs);
+    return { data, dev: s.dev, ino: s.ino, version: [s.dev, s.ino, s.ctimeNs, sha(data)].join(":") };
+  } finally { await fd.close(); }
+}
+
+async function certificate(dir: string) {
+  const { data } = await read(join(dir, "hub.crt"), 16384, true);
+  const cert = new X509Certificate(data);
+  requireMatch(data.toString().replace(/\s/g, "") === cert.toString().replace(/\s/g, "") &&
+    cert.subject === cert.issuer && cert.verify(cert.publicKey));
+  return cert;
+}
+
+async function localEndpoint(raw: string, cert: X509Certificate) {
+  const url = new URL(raw);
+  const name = url.hostname;
+  requireMatch(url.protocol === "https:" && raw.toLowerCase() === url.origin);
+  if (name === "127.0.0.1") requireMatch(cert.checkIP(name));
+  else {
+    requireMatch((name === "localhost" || /^[a-z0-9][a-z0-9-]{0,62}\.local$/i.test(name)) &&
+      cert.checkHost(name, { subject: "never", wildcards: false }));
+  }
+  const addresses = await lookup(name, { all: true, order: "ipv4first" });
+  const local = new Set(Object.values(networkInterfaces()).flatMap(rows => rows?.map(row => row.address) ?? []));
+  requireMatch(addresses.length && addresses.every(({ address }) => local.has(address) &&
+    (name !== "localhost" || address === "::1" || address === "127.0.0.1")));
+  return { url, address: addresses[0]!.address };
+}
+
+function hubRequest(endpoint: Awaited<ReturnType<typeof localEndpoint>>, cert: X509Certificate, admin: string) {
+  return async (path: string, signal: AbortSignal, method: "GET" | "POST" | "DELETE" = "GET") => {
+    const response = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
+      const host = endpoint.url.hostname;
+      const req = request({
+        host: endpoint.address, port: endpoint.url.port || 443, path, agent: false, method, signal,
+        ca: cert.toString(), servername: isIPv4(host) ? "" : host,
+        checkServerIdentity: (_, remote) => remote.raw.equals(cert.raw) ? undefined : new Error(),
+        headers: { Host: endpoint.url.host, "Content-Type": "application/json",
+          ...(path.startsWith("/admin/") ? { Authorization: "Bearer " + admin } : {}) },
+      }, resolve);
+      req.on("error", reject);
+      req.end(method === "POST" ? JSON.stringify({ role: "mesh:role:node", ttl_hours: 1, max_usages: 1 }) : undefined);
+    });
+    const parts: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of response) {
+      size += chunk.length;
+      requireMatch(size <= 1_048_576);
+      parts.push(chunk);
+    }
+    requireMatch(response.statusCode === (method === "DELETE" ? 204 : method === "POST" ? 201 : 200));
+    return Buffer.concat(parts);
+  };
+}
+
+// v0.4.0 api/trust.go signs the deterministic KeysResponse prefix (keys + timestamp).
+function verifyKeys(body: Buffer, current: string, valid: Set<string>) {
+  let i = 0;
+  const keys: string[] = [];
+  while (body[i] === 10 && body[i + 1] === 32) {
+    keys.push(body.subarray(i + 2, i + 34).toString("base64"));
+    i += 34;
+  }
+  const index = keys.indexOf(current);
+  requireMatch(index >= 0 && keys.length === valid.size && new Set(keys).size === valid.size && keys.every(k => valid.has(k)));
+  requireMatch(body[i++] === 18);
+  const length = body[i++]!;
+  const end = i + length;
+  requireMatch(length <= 16 && body[i++] === 8);
+  let seconds = 0, scale = 1;
+  while (true) {
+    requireMatch(i < end && scale <= 2 ** 42);
+    const byte = body[i++]!;
+    seconds += scale * (byte & 127);
+    if (byte < 128) break;
+    scale *= 128;
+  }
+  requireMatch(Math.abs(Date.now() - seconds * 1000) < 300_000 && body.length === end + keys.length * 66);
+  const offset = end + index * 66;
+  requireMatch(body[offset] === 26 && body[offset + 1] === 64);
+  requireMatch(verify(null, body.subarray(0, end), publicKey(Buffer.from(current, "base64")),
+    body.subarray(offset + 2, offset + 66)));
+}
+
+function publicKey(bytes: Buffer) {
+  return createPublicKey({ format: "der", type: "spki",
+    key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), bytes]) });
+}
+
+// Stock Ed25519 Biscuit v2 authority: block || little-endian algorithm || next key.
+// Authenticate the original issuer even when /keys no longer lists its public key.
+// The stock node remains responsible for interpreting and enforcing the Biscuit.
+function signedBy(value: z.infer<typeof credential>, peerId: string, allowed: Set<string>) {
+  const bytes = Buffer.from(value.biscuit, "base64");
+  let pos = 0;
+  function field(tag: number) {
+    requireMatch(bytes[pos++] === tag);
+    let size = 0, factor = 1;
+    while (true) {
+      requireMatch(pos < bytes.length && factor <= 16384);
+      const n = bytes[pos++]!;
+      size += (n & 127) * factor;
+      if (n < 128) break;
+      factor *= 128;
+    }
+    pos += size;
+    requireMatch(pos <= bytes.length);
+    return bytes.subarray(pos - size, pos);
+  }
+  const authority = field(18);
+  const end = pos;
+  pos -= authority.length;
+  const block = field(10), next = field(18), signature = field(26);
+  requireMatch(pos === end && next.length === 36 && next.readUInt32BE(0) === 0x08001220 &&
+    signature.length === 64 && block.includes(peerId));
+  const payload = Buffer.concat([block, Buffer.alloc(4), next.subarray(4)]);
+  requireMatch(value.trusted_keys.some(({ public_key: k }) => allowed.has(k) &&
+    value.issued_under_keys.includes(k) && verify(null, payload, publicKey(Buffer.from(k, "base64")), signature)));
+}
+
+async function authority(hubDir: string, member: string, identity: Buffer) {
+  const path = join(hubDir, "agentmesh.db");
+  const before = await owned(path);
+  for (const suffix of ["-wal", "-shm", "-journal"]) {
+    await owned(path + suffix).catch(error => { if (error.code !== "ENOENT") throw error; });
+  }
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    db.exec("PRAGMA trusted_schema=OFF; BEGIN");
+    const row = db.prepare(`SELECT n.public_key FROM nodes n JOIN enrollment_requests e
+      ON n.peer_id = e.peer_id AND n.public_key = e.public_key WHERE e.status = 2 AND n.peer_id = ?
+      AND n.enrollment_type = 'BOOTSTRAP' AND n.role = 'mesh:role:node' AND n.banned = 0
+      AND (n.expires_at = -62135596800000 OR n.expires_at > ?)`).get(member, Date.now());
+    // libp2p's Ed25519 private key holds a 32-byte seed followed by its public key.
+    requireMatch(row?.public_key instanceof Uint8Array && identity.length === 68 &&
+      identity.subarray(0, 4).toString("hex") === "08011240");
+    const priv = createPrivateKey({ type: "pkcs8", format: "der",
+      key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), identity.subarray(4, 36)]) });
+    const pub = createPublicKey(priv).export({ type: "spki", format: "der" }).subarray(-32);
+    requireMatch(pub.equals(identity.subarray(36)) &&
+      Buffer.from(row.public_key).equals(Buffer.concat([Buffer.from("08011220", "hex"), pub])));
+    const known = new Set<string>(), valid = new Set<string>();
+    let current: string | undefined;
+    for (const k of db.prepare("SELECT public_key, expiration FROM keyring LIMIT 65").all()) {
+      requireMatch(k.public_key instanceof Uint8Array && k.public_key.length === 32 && known.size < 64);
+      const encoded = Buffer.from(k.public_key).toString("base64");
+      known.add(encoded);
+      if (k.expiration === null) { requireMatch(!current); current = encoded; }
+      if (k.expiration === null || Number(k.expiration) > Date.now()) valid.add(encoded);
+    }
+    const after = await owned(path);
+    requireMatch(current && before.dev === after.dev && before.ino === after.ino);
+    return { current, valid, known, file: before.dev + ":" + before.ino };
+  } finally { db.close(); }
+}
+
+async function repair(input: Repair, dir: string, signal: AbortSignal) {
+  const { nodePath, hubDir, dataDir } = input;
+  requireMatch(process.platform !== "win32" && [nodePath, hubDir, dataDir].every(isAbsolute));
+  await owned(dataDir, "dir");
+  await owned(hubDir, "dir");
+  const binary = await lstat(nodePath);
+  requireMatch(binary.isFile() && !(binary.mode & 0o022));
+  const ca = await certificate(dataDir);
+  requireMatch((await certificate(hubDir)).raw.equals(ca.raw));
+  const endpoint = await localEndpoint(input.controlPlaneUrl, ca);
+  // Stock compares saved URL spelling, including hostname case, on the next run.
+  const controlPlaneUrl = input.controlPlaneUrl;
+  const original = () => read(join(dataDir, "agent.db"), 64 * 1024 * 1024);
+  const snapshot = await original();
+  const stage = join(dir, "stage");
+  await mkdir(stage, { mode: 0o700 });
+  await writeFile(join(stage, "agent.db"), snapshot.data, { mode: 0o600, flag: "wx" });
+  const options = { cwd: dir, env: { HOME: dir, TMPDIR: dir, PATH: "/usr/bin:/bin" }, signal };
+  async function state(action: "export" | "import", name: string, target = stage) {
+    const { stdout } = await promisify(execFile)(nodePath, ["state", action, join(dir, name),
+      "--data-dir", target, ...(action === "import" ? ["--yes"] : [])],
+      { ...options, timeout: 8000, maxBuffer: 65536 });
+    const peer = /^(?:Exported|Imported) (12D3KooW[1-9A-HJ-NP-Za-km-z]{44}) /.exec(stdout)?.[1];
+    requireMatch(peer);
+    return peer;
+  }
+  async function exported(name: string) {
+    const folder = join(dir, name);
+    await owned(folder, "dir");
+    const identity = await read(join(folder, "identity.key"), 128);
+    const json = await read(join(folder, "credential.json"), 1024 * 1024);
+    const value = credential.parse(JSON.parse(json.data.toString()));
+    return { identity: identity.data, value, stamp: identity.version + json.version };
+  }
+  const peerId = await state("export", "before");
+  const old = await exported("before");
+  const prior = new URL(old.value.control_plane_url);
+  requireMatch(prior.protocol === "https:" && prior.origin === old.value.control_plane_url &&
+    isIPv4(prior.hostname) && /^(?:10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)/.test(prior.hostname) &&
+    ca.checkIP(prior.hostname));
+  const hub = await authority(hubDir, peerId, old.identity);
+  signedBy(old.value, peerId, hub.known);
+  const admin = (await read(join(hubDir, "admin-token"), 256)).data.toString().trim();
+  requireMatch(/^mesh_adm_[a-f0-9]{32}$/.test(admin));
+  const call = hubRequest(endpoint, ca, admin);
+  verifyKeys(await call("/keys", signal), hub.current, hub.valid);
+  const approvals = z.object({ requests: z.array(z.object({ peer_id: z.string(), status: z.string() })) })
+    .parse(JSON.parse((await call("/admin/enrollments", signal)).toString()))
+    .requests.filter(r => r.peer_id === peerId);
+  requireMatch(approvals.length === 1 && approvals[0]?.status === "ENROLLMENT_STATUS_APPROVED");
+  const crt = join(dir, "hub.crt"), tokenFile = join(dir, "bootstrap-token");
+  await writeFile(crt, ca.toString(), { mode: 0o600, flag: "wx" });
+  requireMatch(snapshot.version === (await original()).version);
+  signal.throwIfAborted();
+  const path = "/admin/bootstrap-tokens";
+  // Finish the bounded issue/revoke pair even when the caller cancels during issuance.
+  const minted = z.object({ id: z.string().regex(/^[a-f0-9]{64}$/), token: z.string().regex(/^mesh-bt-[a-f0-9]{32}$/) })
+    .passthrough().parse(JSON.parse((await call(path, AbortSignal.timeout(5000), "POST")).toString()));
+  try {
+    requireMatch(minted.role === "mesh:role:node" && sha(minted.token) === minted.id);
+    await writeFile(tokenFile, minted.token, { mode: 0o600, flag: "wx" });
+    signal.throwIfAborted();
+    // Stock join hardcodes wildcard listeners. The run bootstrap branch performs
+    // the same EnrollBootstrap + SaveControlPlaneURL with a loopback-only host.
+    const child = spawn(nodePath, ["run", "--data-dir", stage, "--control-plane", controlPlaneUrl,
+      "--bootstrap-token-path", tokenFile, "--ca-cert", crt, "--bind-addr", "", "--operator-socket-path", "",
+      "--socket-path", "agentmesh.sock", "--listen", "/ip4/127.0.0.1/tcp/0", "--allow-loopback", "--announce-private=false"],
+      { ...options, stdio: ["ignore", "pipe", "ignore"] });
+    await new Promise<void>((resolve, reject) => {
+      let banner = "", ok = false;
+      child.on("error", () => { ok = false; });
+      child.stdout.on("data", chunk => {
+        if (banner.length >= 16384 || ok) return;
+        banner += chunk;
+        if (/^PeerID:\s+(\w+)\s/m.exec(banner)?.[1] === peerId) {
+          ok = true;
+          child.kill("SIGTERM");
+        }
+      });
+      const timeout = setTimeout(() => child.kill("SIGKILL"), 15000);
+      child.once("close", code => {
+        clearTimeout(timeout);
+        if (ok && code === 0 && !signal.aborted) resolve();
+        else reject(new Error());
+      });
+    });
+  } finally {
+    try { await call(path + "/" + minted.id, AbortSignal.timeout(5000), "DELETE"); }
+    finally { await rm(tokenFile, { force: true }); }
+  }
+  requireMatch(await state("export", "after") === peerId);
+  const next = await exported("after");
+  const live = await authority(hubDir, peerId, old.identity);
+  requireMatch(hub.file === live.file && next.identity.equals(old.identity) &&
+    next.value.control_plane_url === controlPlaneUrl && next.value.biscuit !== old.value.biscuit &&
+    next.value.trusted_keys.some(k => k.public_key === live.current) &&
+    next.value.trusted_keys.every(k => live.known.has(k.public_key)) &&
+    next.value.issued_under_keys.includes(live.current));
+  signedBy(next.value, peerId, new Set([live.current]));
+  verifyKeys(await call("/keys", signal), live.current, live.valid);
+  requireMatch((await exported("after")).stamp === next.stamp && snapshot.version === (await original()).version);
+  signal.throwIfAborted();
+  // A rename at the selected path must never direct --yes at a different
+  // identity. Pin the verified inode in the private workspace for stock's
+  // bbolt-locked import. Never replace or write database bytes ourselves.
+  const pinned = join(dir, "pinned");
+  await mkdir(pinned, { mode: 0o700 });
+  const file = join(pinned, "agent.db");
+  await link(join(dataDir, "agent.db"), file);
+  try {
+    const target = await owned(file, "secret", 2n);
+    requireMatch(target.dev === snapshot.dev && target.ino === snapshot.ino);
+    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      requireMatch(target.size === BigInt(snapshot.data.length) && snapshot.data.equals(await handle.readFile()));
+    } finally { await handle.close(); }
+    signal.throwIfAborted();
+    requireMatch(await state("import", "after", pinned) === peerId);
+  } finally { await rm(file, { force: true }); }
+  const installed = await original();
+  requireMatch(installed.dev === snapshot.dev && installed.ino === snapshot.ino);
+  const check = join(dir, "check");
+  await mkdir(check, { mode: 0o700 });
+  await writeFile(join(check, "agent.db"), installed.data, { mode: 0o600, flag: "wx" });
+  requireMatch(await state("export", "installed", check) === peerId);
+  const confirmed = await exported("installed");
+  requireMatch(confirmed.identity.equals(next.identity) && confirmed.value.control_plane_url === controlPlaneUrl &&
+    confirmed.value.biscuit === next.value.biscuit && confirmed.value.trusted_keys.some(k => k.public_key === live.current));
+  return { peerId };
+}
+
+export async function repairLocalEnrollment(input: Repair): Promise<{ peerId: string }> {
+  try {
+    const signal = AbortSignal.any([input.signal, AbortSignal.timeout(45_000)]);
+    signal.throwIfAborted();
+    const dir = await mkdtemp(join(tmpdir(), "am-repair-stage-"));
+    try { return await repair(input, dir, signal); }
+    finally { await rm(dir, { recursive: true, force: true }); }
+  } catch {
+    throw new MeshError("FORBIDDEN", "Local enrollment could not be verified or repaired safely.", 403);
+  }
+}

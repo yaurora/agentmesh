@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { meshSettings, type MeshSettings } from "../shared/settings";
 import { RawMeshMcp } from "./raw-mcp";
+import { NodeRepair } from "./node-repair";
 import { acquireRuntime } from "./managed-runtime";
 import { lastAddressRejection, nodeDirectory } from "./discovery";
 import { PaseoRuntimeAdapter } from "./runtime";
@@ -29,6 +30,7 @@ export function registerBridge(server: PluginServerContext) {
   const legacyDir = process.platform === "darwin" ? join(homedir(), "Library", "Application Support", "agentmesh-paseo") : undefined;
   const useDefaults = !process.env.AGENTMESH_DATA_DIR?.trim();
   let selectedDir: string | undefined;
+  const repair = new NodeRepair();
   let rejectedAddress = false;
   let install: AbortController | undefined;
   let managed: Awaited<ReturnType<typeof startPrivateMesh>> | undefined;
@@ -66,6 +68,7 @@ export function registerBridge(server: PluginServerContext) {
     install?.abort();
     install = undefined;
     const retiring = managed;
+    const repairing = repair.cancel();
     managed = undefined;
     a2a?.dispose();
     a2a = undefined;
@@ -85,6 +88,7 @@ export function registerBridge(server: PluginServerContext) {
     notifyState();
     let stage: Failure = "BRIDGE_UNAVAILABLE";
     pending = pending.then(async () => {
+      await repairing;
       await retiring?.stop();
       await closing;
       await stopped;
@@ -288,8 +292,12 @@ export function registerBridge(server: PluginServerContext) {
       return () => { stateListeners.delete(listener); };
     },
     get client() { return client; },
+    repairNode(start: boolean) {
+      return repair.check(start, client, values, selectedDir ?? defaultDir, dataDir,
+        rejectedAddress && client?.status().error?.code === "UNREACHABLE");
+    },
     get discoveryClient() {
-      if (rejectedAddress && client?.status().error?.code === "UNREACHABLE") return "NODE_ADDRESS_MISMATCH" as const;
+      if (!repair.renewed && rejectedAddress && client?.status().error?.code === "UNREACHABLE") return "NODE_ADDRESS_MISMATCH" as const;
       if (managed && client) {
         const status = client.status();
         if (status.ready ? status.localPeerId !== managed.peerId : status.error?.code === "UNREACHABLE") {

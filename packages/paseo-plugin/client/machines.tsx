@@ -16,14 +16,14 @@ export function machineName(peer: Peer) {
   return peer.labels.hostname || peer.labels.name || peer.labels.host || peer.peerId;
 }
 
-export function ConnectGuide({ theme }: PluginSurfaceProps) {
+export function ConnectGuide({ theme, host }: PluginSurfaceProps) {
   const normal = { color: theme.colors.foreground, fontSize: theme.fontSize?.base ?? 14 };
   const muted = { color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 };
   return <AccentCard theme={theme} tone="accent">
     <Text style={{ ...normal, fontWeight: "700" }}>Add a machine</Text>
     <Text style={normal}>Install Agent Mesh on each Paseo host. Machines can discover each other when they belong to the same mesh.</Text>
     <Text style={muted}>A private network on this computer starts with one member. Installing the plugin on another host does not grant access to your projects.</Text>
-    <Diagnostics />
+    <Diagnostics hostId={host.id} />
   </AccentCard>;
 }
 

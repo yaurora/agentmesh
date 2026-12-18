@@ -3,7 +3,7 @@ import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import { join } from "node:path";
 import { discoveryStatus } from "./discovery";
 import { pairingChecks } from "./pairing";
-import { configRpc, doctorRpc, rolesRpc } from "../shared/settings";
+import { configRpc, doctorRpc, repairNodeRpc, rolesRpc } from "../shared/settings";
 import type { registerBridge } from "./bridge";
 
 async function binary(check: string, path: string | null): Promise<Diagnostic> {
@@ -25,6 +25,9 @@ async function binary(check: string, path: string | null): Promise<Diagnostic> {
 }
 
 export function registerSetup(server: PluginServerContext, runtime: ReturnType<typeof registerBridge>) {
+  server.handle(repairNodeRpc, async input => ({
+    state: await runtime.repairNode(input.action === "repair" && input.confirm),
+  }));
   server.handle(rolesRpc, async ({ peerId }) => {
     const { client } = runtime;
     if (!client?.snapshot({}).peers.some(peer => peer.peerId === peerId)) throw new Error("Refresh discovery.");
@@ -68,6 +71,11 @@ export function registerSetup(server: PluginServerContext, runtime: ReturnType<t
         ? status.error.message
         : "The selected external node is offline. Automatic reconnection is active. Your saved network and identity are unchanged.";
     }
-    return { checks: [node, host, ...diagnostics, ...pairing] };
+    const mcp = diagnostics.some(row => row.check === "mcp://" + values.mcpServiceName && row.ok);
+    const checks = diagnostics.map(row =>
+      mcp && row.check === "a2a://" + values.a2aServiceName && !row.ok &&
+      row.detail === "A2A is unavailable on this node. MCP is checked separately."
+        ? { ...row, optional: true as const } : row);
+    return { checks: [node, host, ...checks, ...pairing] };
   });
 }
