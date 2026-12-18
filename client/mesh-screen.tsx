@@ -57,7 +57,8 @@ function Dashboard(props: PluginScreenProps) {
     },
   });
   const ready = !isError && data?.ready;
-  const localPeerId = ready ? data.localPeerId : undefined;
+  const privateNetwork = ready && data.runtime === "private";
+  const localPeerId = ready && !privateNetwork ? data.localPeerId : undefined;
   const peers = ready ? data.peers.filter(peer => peer.peerId !== data.localPeerId) : [];
   const introduceMachine = useRpc(introduceMachineRpc);
   useEffect(() => {
@@ -125,7 +126,8 @@ function Dashboard(props: PluginScreenProps) {
     label={details ? "Hide connection details" : "Connection details"} onPress={() => expand(!details)} />;
 
   const statusTone = failed || disconnected ? "danger" : ready ? "success" : "warning";
-  const statusLabel = failed ? "OFFLINE" : disconnected ? "DISCONNECTED" : ready ? `${peers.length + 1} ONLINE` : "STARTING";
+  const statusLabel = failed ? "OFFLINE" : disconnected ? "DISCONNECTED" : privateNetwork ? "LOCAL ONLY"
+    : ready ? `${peers.length + 1} ONLINE` : "STARTING";
 
   return <PulseShell
     theme={theme}
@@ -158,6 +160,8 @@ function Dashboard(props: PluginScreenProps) {
       {disconnected && tab !== "Cockpit" && <StaleLockBanner theme={theme} lastConfirmed={lastConfirmed} onRetry={() => void refetch()} />}
       {!disconnected && staleStream && tab !== "Cockpit" && <Text style={detail}>Reconnecting · showing last confirmed team status</Text>}
 
+      {privateNetwork && (tab === "Cockpit" || tab === "Machines") &&
+        <Text style={detail}>Private network ready on this computer. No other machines are connected.</Text>}
       {tab === "Cockpit" && <CockpitScreen {...props} initialGoalId={routedGoal} initialEscalationId={routedEscalation} openSettings={() => switchTo("Settings")} />}
 
       {tab === "Overview" && <>
@@ -208,7 +212,7 @@ function Dashboard(props: PluginScreenProps) {
           <View style={{ width: 9, height: 9, borderRadius: 5,
             backgroundColor: ready ? colors.statusSuccess : failed ? colors.statusDanger : colors.foregroundMuted }} />
           <Text accessibilityRole="header" style={{ ...title, flexGrow: 1, flexShrink: 1, flexBasis: 150 }}>
-            {ready ? (host.label || "This machine") + " · Online" : failed ? "Mesh unavailable" : "Looking for machines…"}
+            {privateNetwork ? "Private network ready" : ready ? (host.label || "This machine") + " · Online" : failed ? "Mesh unavailable" : "Starting Agent Mesh…"}
           </Text>
         </View>
         {ready ? <>

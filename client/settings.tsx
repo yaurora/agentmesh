@@ -25,13 +25,13 @@ export function Diagnostics() {
   const [checking, setChecking] = useState(false);
   const toast = useToast();
   return <SettingsCard>
-    <SettingsAction label="Check connection" hint="Test the saved configuration on this host."
+    <SettingsAction label="Check connection" hint="Check the local node and its network connection."
       actionLabel={checking ? "Checking…" : "Run checks"} disabled={checking}
       onPress={async () => {
         setChecking(true);
         showChecks([]);
         try { showChecks((await doctor({})).checks); }
-        catch { toast.error("Check the Paseo host and saved settings."); }
+        catch { toast.error("Couldn’t reach the Agent Mesh plugin on this host. Try again when Paseo reconnects."); }
         finally { setChecking(false); }
       }} />
     {checks.map(row => <SettingsRow key={row.check} label={row.check}
