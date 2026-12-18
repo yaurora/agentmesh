@@ -20,7 +20,7 @@ The plugin adds mesh tools and discovery instructions to eligible agent sessions
 
 ### Existing networks and other platforms
 
-Existing node settings take precedence. The plugin leaves external processes and credentials under their current owner’s control. If the existing network is unavailable, the plugin reports the problem and keeps the selected network. Other platforms still require an enrolled external node.
+Existing node settings take precedence. On macOS the plugin also recognizes the previous dedicated Paseo profile when it can verify the existing service and token binding. If the external node rejects a changed network address, the plugin preserves its identity and waits for that node to reconnect. The plugin leaves external processes and credentials under their current owner’s control. If the existing network is unavailable, the plugin reports the problem and keeps the selected network. Other platforms still require an enrolled external node.
 
 The Delivery Anchor uses stock Agent Mesh v0.4.0. Legacy MCP and A2A task delegation requires the peer binding extension on both nodes. An incompatible token exchange stops delegation. External integrations use a loopback bridge on 127.0.0.1:6780 by default. Keep its token private and leave remote services and pairing off until both nodes have passed the identity and bearer checks.
 

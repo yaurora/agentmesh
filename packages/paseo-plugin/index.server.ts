@@ -114,7 +114,9 @@ export default function contribute(server: PluginServerContext) {
   const remove = server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     runtime.host.capture(paseo);
     await runtime.settingsLoaded;
-    const opened = await runtime.rawMcp.attach(request, runtime.values);
+    const opened = runtime.client && !runtime.privateMode
+      ? await runtime.rawMcp.attach(request, runtime.values, runtime.nodeDir)
+      : request;
     const { capabilities } = request;
     // Paseo 0.21.3 Pi reports no general MCP server support, but its built-in
     // Paseo MCP still delivers attached tools and enforces provider policy.

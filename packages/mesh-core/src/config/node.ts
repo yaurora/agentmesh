@@ -1,12 +1,14 @@
-import { readFile, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, readFile, stat } from "node:fs/promises";
 import { isIP } from "node:net";
 import { networkInterfaces, type NetworkInterfaceInfo } from "node:os";
-import { isAbsolute } from "node:path";
-import { parse, stringify } from "yaml";
+import { dirname, isAbsolute, join } from "node:path";
+import { parse, parseDocument, stringify } from "yaml";
 import { z } from "zod";
 import type { AgentMeshClient } from "../client/discovery.js";
+import { MeshError } from "../client/errors.js";
 
-interface NodeConfig {
+export interface NodeConfig {
   bridgePort: number;
   tokenPath: string;
   mcpServiceName: string;
@@ -141,6 +143,58 @@ function services(config: NodeConfig) {
 
 export function generateNodeConfig(config: NodeConfig) {
   return stringify({ version: "v1alpha1", services: services(config) });
+}
+
+async function externalFile(path: string, maxBytes?: number) {
+  const before = await lstat(path);
+  if (!before.isFile()) throw new Error();
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const s = await file.stat();
+    if (!s.isFile() || s.dev !== before.dev || s.ino !== before.ino || s.nlink !== 1 ||
+        s.uid !== process.geteuid!() || (s.mode & 0o7777) !== 0o600) throw new Error();
+    if (maxBytes === undefined) return; // Never read the external identity database.
+    if (s.size > maxBytes) throw new Error();
+    const buffer = Buffer.alloc(s.size + 1);
+    const { bytesRead } = await file.read(buffer);
+    if (bytesRead !== s.size) throw new Error();
+    return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, bytesRead));
+  } finally { await file.close(); }
+}
+
+/** Read-only verification of a selected Unix profile. Socket readiness is a separate check. */
+export async function requireExternalNodeBinding(dataDir: string, config: NodeConfig): Promise<void> {
+  try {
+    if (process.platform === "win32" || !isAbsolute(dataDir)) throw new Error();
+    const [mcp, a2a] = services(config);
+    const dir = await lstat(dataDir);
+    const tokenDir = await lstat(dirname(config.tokenPath));
+    if (!dir.isDirectory() || dir.uid !== process.geteuid!() || (dir.mode & 0o7777) !== 0o700 ||
+        !tokenDir.isDirectory() || tokenDir.uid !== dir.uid || (tokenDir.mode & 0o022)) throw new Error();
+    await externalFile(join(dataDir, "agent.db"));
+    const yaml = await externalFile(join(dataDir, "agentmesh-node.yaml"), 1_048_576);
+    if (!yaml || !mcp || !a2a) throw new Error();
+    const document = parseDocument(yaml, { logLevel: "silent" });
+    if (document.errors.length || document.warnings.length) throw new Error();
+    const doc = document.toJS({ maxAliasCount: 0 });
+    if (doc?.version !== "v1alpha1" || !Array.isArray(doc.services)) throw new Error();
+    const names = new Set<string>();
+    for (const row of doc.services) {
+      if (!row || typeof row.name !== "string" || typeof row.type !== "string" || names.has(row.name)) throw new Error();
+      names.add(row.name);
+      // A generated A2A companion may share the token, never an arbitrary target.
+      const expected = row.name === mcp.name ? mcp : row.target_auth_path === config.tokenPath ? a2a : undefined;
+      if (expected) {
+        if (row.type !== expected.type || row.name !== expected.name || row.target_url !== expected.target_url ||
+            row.target_auth_path !== config.tokenPath || "command" in row || "env" in row || "ingress" in row) throw new Error();
+      } else if (row.target_url === mcp.target_url) throw new Error();
+    }
+    if (!names.has(mcp.name)) throw new Error();
+    const token = await externalFile(config.tokenPath, 64);
+    if (!token || !/^[0-9a-f]{64}$/.test(token)) throw new Error();
+  } catch {
+    throw new MeshError("FORBIDDEN", "External node ownership or static MCP binding could not be verified.", 403);
+  }
 }
 
 // Never echo hostnames, addresses or local paths from the YAML.

@@ -1,4 +1,6 @@
 import type { AgentMeshClient, DiscoveryFilter, MeshError } from "@agentmesh/core";
+import { constants } from "node:fs";
+import { lstat, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -13,6 +15,25 @@ export function nodeDirectory(): string {
   return join(config, "agentmesh");
 }
 
+// The old LaunchAgent exits before opening its socket. Its log is diagnostic
+// evidence only. Never use a URL, key or path from that log to select a network.
+export async function lastAddressRejection(dir: string): Promise<boolean> {
+  try {
+    const owner = process.geteuid!();
+    const root = await lstat(dir);
+    if (!root.isDirectory() || root.uid !== owner || (root.mode & 0o077)) return false;
+    const log = await open(join(dir, "service.log"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = await log.stat();
+      if (!stat.isFile() || stat.uid !== owner || stat.nlink !== 1 || (stat.mode & 0o022)) return false;
+      const tail = Buffer.alloc(Math.min(8192, stat.size));
+      const { bytesRead } = await log.read(tail, 0, tail.length, stat.size - tail.length);
+      const last = tail.toString("utf8", 0, bytesRead).trimEnd().split("\n").at(-1) ?? "";
+      return /--control-plane .*does not match the mesh this node's stored identity was enrolled with/.test(last);
+    } finally { await log.close(); }
+  } catch { return false; }
+}
+
 const externalOffline = "The selected external node is offline. Agent Mesh will reconnect automatically when it returns. Use Run checks in Settings for details.";
 
 function unavailable(cause: MeshError | null) {
@@ -23,10 +44,16 @@ function unavailable(cause: MeshError | null) {
   return status === undefined ? { code, message } : { code, message, status };
 }
 
-type Pending = undefined | null | "BRIDGE_UNAVAILABLE" | "INSTALL_FAILED" | "PRIVATE_UNAVAILABLE";
+type Pending = undefined | null | "EXTERNAL_PROFILE_UNVERIFIED" | "NODE_ADDRESS_MISMATCH" | "BRIDGE_UNAVAILABLE" | "INSTALL_FAILED" | "PRIVATE_UNAVAILABLE";
 type CurrentClient = AgentMeshClient | Pending;
 
 function pending(client: Pending) {
+  if (client === "EXTERNAL_PROFILE_UNVERIFIED" || client === "NODE_ADDRESS_MISMATCH") {
+    const message = client === "NODE_ADDRESS_MISMATCH"
+      ? "The external node rejected a changed network address at startup. Its identity is unchanged. Agent Mesh will reconnect when the original network returns."
+      : "The existing node could not be verified for this Paseo installation. Its network and identity are unchanged.";
+    return { ready: false as const, error: { code: client, message } };
+  }
   if (client === "INSTALL_FAILED" || client === "PRIVATE_UNAVAILABLE") return { ready: false as const, error: {
     code: client, message: client === "INSTALL_FAILED"
       ? "Couldn’t download or verify Agent Mesh. Use Run checks in Settings to retry."
