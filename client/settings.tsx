@@ -7,7 +7,7 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
-  DEFAULT_ALLOWED_VERIFICATION_BINARIES, configRpc, doctorRpc, isAllowedVerificationBinaryName,
+  DEFAULT_ALLOWED_VERIFICATION_BINARIES, configRpc, doctorRpc, repairNodeRpc, isAllowedVerificationBinaryName,
   meshSettings, rolesRpc, type MeshSettings,
 } from "../shared/settings";
 import { anchorIdentityRpc } from "../shared/anchor";
@@ -19,23 +19,62 @@ export function MeshSettingsScreen(props: PluginSurfaceProps) {
   return <Editor key={props.host.id} {...props} />;
 }
 
-export function Diagnostics() {
+export function Diagnostics({ hostId }: { hostId: string }) {
+  const repair = useRpc(repairNodeRpc);
+  const [starting, setStarting] = useState(false);
+  const recovery = useQuery({
+    queryKey: ["agentmesh", hostId, "repair-node"], gcTime: 0, retry: false,
+    queryFn: () => repair({ action: "status" }),
+    refetchInterval: query => {
+      const state = query.state.data?.state;
+      return state === "repairing" || state === "waiting" ? 2000 : false;
+    },
+  });
+  const state = recovery.isError ? undefined : recovery.data?.state;
+  const busy = starting || state === "repairing" || state === "waiting";
   const doctor = useRpc(doctorRpc);
-  const [checks, showChecks] = useState<{ check: string; ok: boolean; detail: string }[]>([]);
+  const [checks, showChecks] = useState<{ check: string; ok: boolean; detail: string; optional?: true }[]>([]);
   const [checking, setChecking] = useState(false);
   const toast = useToast();
   return <SettingsCard>
+    {(state === "available" || state === "failed") && <SettingsAction
+      label="Restore the original network"
+      hint="Verify this Mac’s local hub, renew this node’s credential and save the new address. Your identity and access stay the same."
+      actionLabel="Repair connection" disabled={starting || checking}
+      onPress={async () => {
+        setStarting(true);
+        showChecks([]);
+        try {
+          await repair({ action: "repair", confirm: true });
+          await recovery.refetch();
+        } catch { toast.error("Couldn’t reach the plugin. Run checks to see the current repair status."); }
+        finally { setStarting(false); }
+      }} />}
+    {state === "failed" && <SettingsRow label="Repair stopped"
+      error="Couldn’t verify and renew the original connection. Check that the original local hub is running." />}
+    {busy && <SettingsRow label="Repairing connection" hint={state === "waiting"
+      ? "Credential renewed. Waiting for the same node to restart and attach to a router."
+      : "Verifying the local hub and renewing the existing identity…"} />}
+    {state === "unverified" && <SettingsRow label="Connection not verified"
+      error="The credential was renewed, but the original node and router could not be verified. Use Run checks to retry verification." />}
+    {state === "connected" && <SettingsRow label="Connection restored"
+      hint="The original node is online and connected to a router." />}
     <SettingsAction label="Check connection" hint="Check the local node and its network connection."
-      actionLabel={checking ? "Checking…" : "Run checks"} disabled={checking}
+      actionLabel={checking ? "Checking…" : "Run checks"} disabled={checking || busy}
       onPress={async () => {
         setChecking(true);
         showChecks([]);
-        try { showChecks((await doctor({})).checks); }
+        try {
+          showChecks((await doctor({})).checks);
+          await recovery.refetch();
+        }
         catch { toast.error("Couldn’t reach the Agent Mesh plugin on this host. Try again when Paseo reconnects."); }
         finally { setChecking(false); }
       }} />
-    {checks.map(row => <SettingsRow key={row.check} label={row.check}
-      hint={row.ok ? row.detail : undefined} error={row.ok ? null : row.detail} />)}
+    {checks.filter(row => row.check !== "Node connection" || (!busy && state !== "connected")).map(row =>
+      <SettingsRow key={row.check} label={row.check}
+        hint={row.optional ? "Optional · MCP only on this node." : row.ok ? row.detail : undefined}
+        error={row.ok || row.optional ? null : row.detail} />)}
   </SettingsCard>;
 }
 
@@ -289,7 +328,7 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
   };
   const toolNames = policy.preapproved.map(ref => ref.kind === "tool" ? ref.name : ref.server + ":" + ref.tool);
   return <ScrollView contentContainerStyle={{ padding: layout.compact ? 12 : 24, gap: 16 }}>
-    <Diagnostics key={settings.revision} />
+    <Diagnostics key={settings.revision} hostId={host.id} />
     <SettingsSection title="Remote access" key={"access-" + revision + reset}>
       <SettingsCard>
         {projects.isError && <SettingsAction label="Projects unavailable" actionLabel="Retry" onPress={() => void projects.refetch()} />}
