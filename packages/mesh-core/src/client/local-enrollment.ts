@@ -1,6 +1,5 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey, verify, X509Certificate } from "node:crypto";
-import { lookup } from "node:dns/promises";
 import { constants } from "node:fs";
 import { link, lstat, mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { request } from "node:https";
@@ -8,6 +7,7 @@ import { isIPv4 } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
+import { Worker } from "node:worker_threads";
 import { z } from "zod";
 import { MeshError } from "./errors.js";
 
@@ -65,11 +65,11 @@ async function localEndpoint(raw: string, cert: X509Certificate) {
     requireMatch((name === "localhost" || /^[a-z0-9][a-z0-9-]{0,62}\.local$/i.test(name)) &&
       cert.checkHost(name, { subject: "never", wildcards: false }));
   }
-  const addresses = await lookup(name, { all: true, order: "ipv4first" });
+  const addresses = await resolveHost(name, AbortSignal.timeout(2_000), true);
   const local = new Set(Object.values(networkInterfaces()).flatMap(rows => rows?.map(row => row.address) ?? []));
-  requireMatch(addresses.length && addresses.every(({ address }) => local.has(address) &&
+  requireMatch(addresses && addresses.length && addresses.every(address => local.has(address) &&
     (name !== "localhost" || address === "::1" || address === "127.0.0.1")));
-  return { url, address: addresses[0]!.address };
+  return { url, address: addresses[0]! };
 }
 
 function hubRequest(endpoint: Awaited<ReturnType<typeof localEndpoint>>, cert: X509Certificate, admin: string) {
@@ -395,6 +395,37 @@ function coveredHost(cert: X509Certificate, host: string) {
   return isIPv4(host) ? !!cert.checkIP(host) : !!cert.checkHost(host, { subject: "never", wildcards: false });
 }
 
+const lookupWorker = `
+const { parentPort, workerData } = require("node:worker_threads");
+require("node:dns").lookup(workerData.host, { all: !!workerData.all, order: "ipv4first" }, (error, result) => {
+  if (error) parentPort.postMessage(null);
+  else if (workerData.all) parentPort.postMessage(result.map(row => row.address));
+  else parentPort.postMessage(result);
+});
+`;
+
+async function resolveHost(host: string, signal: AbortSignal, all?: false): Promise<string | undefined>;
+async function resolveHost(host: string, signal: AbortSignal, all: true): Promise<string[] | undefined>;
+async function resolveHost(host: string, signal: AbortSignal, all = false) {
+  if (isIPv4(host)) return all ? [host] : host;
+  const timeout = AbortSignal.any([signal, AbortSignal.timeout(2_000)]);
+  if (timeout.aborted) return undefined;
+  return await new Promise<string | string[] | undefined>(resolve => {
+    let worker: Worker | undefined;
+    const finish = (value?: string | string[] | null) => {
+      timeout.removeEventListener("abort", onAbort);
+      void worker?.terminate();
+      resolve(value ?? undefined);
+    };
+    const onAbort = () => finish();
+    try { worker = new Worker(lookupWorker, { eval: true, workerData: { host, all } }); }
+    catch { finish(); return; }
+    timeout.addEventListener("abort", onAbort, { once: true });
+    worker.once("message", finish);
+    worker.once("error", () => finish());
+  });
+}
+
 function rewriteRouter(address: string, host: string, port: string) {
   const kind = isIPv4(host) ? "ip4" : "dns4";
   return address.replace(/^\/(?:ip4|dns4|dns)\/[^/]+\/tcp\/\d+/i, `/${kind}/${host}/tcp/${port}`);
@@ -404,13 +435,8 @@ export async function legacyHubReachable(origin: string, cert: X509Certificate, 
   const url = new URL(origin);
   const host = url.hostname;
   if (url.protocol !== "https:" || origin.toLowerCase() !== url.origin || !coveredHost(cert, host)) return false;
-  let address = host;
-  if (!isIPv4(host)) {
-    try {
-      const found = await lookup(host, { order: "ipv4first" });
-      address = found.address;
-    } catch { return false; }
-  }
+  const address = await resolveHost(host, signal);
+  if (!address) return false;
   try {
     const body = await new Promise<Buffer>((resolve, reject) => {
       const req = request({
