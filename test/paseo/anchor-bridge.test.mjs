@@ -4,7 +4,7 @@ import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { test } from "node:test";
-import { AnchorRpcClient, AnchorVerifierClient, AnchorWorkerClient, startAnchorServer, TaskCoordinator } from "@agentmesh/core";
+import { AgentMeshClient, AnchorRpcClient, AnchorVerifierClient, AnchorWorkerClient, startAnchorServer, TaskCoordinator } from "@agentmesh/core";
 import { execCommand } from "@getpaseo/plugin/server";
 import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
 import { serverHost } from "./host.mjs";
@@ -66,7 +66,7 @@ async function git(cwd, ...args) {
     "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd })).stdout.trim();
 }
 
-async function fixture(t) {
+async function fixture(t, prepareCockpit) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "am2-")));
   const repo = join(root, "repo");
   const hosts = [];
@@ -160,6 +160,7 @@ async function fixture(t) {
   }
   const list = t.mock.method(AnchorRpcClient.prototype, "listGoals");
   const cockpit = await hostFor("op");
+  prepareCockpit?.(cockpit.node);
   const agent = await hostFor("worker");
   const op = cockpit.host, worker = agent.host;
   const dataDir = join(root, "anchor");
@@ -209,7 +210,7 @@ async function fixture(t) {
     await call.result;
     return call.this;
   }
-  return { op, worker, rpc, registration, goal, submit, start, startVerifier, daemon, starts, stops, repo, workspaces,
+  return { op, cockpit, worker, rpc, registration, goal, submit, start, startVerifier, daemon, starts, stops, repo, workspaces,
     commands, archivedAgents, archivedWorkspaces,
     state: goalId => rpc("goal-state", { goalId }), advance: ms => { clock += ms; }, node: agent.node,
     polls: () => list.mock.callCount(), lastPoll: () => list.mock.calls.at(-1).result };
@@ -595,3 +596,113 @@ for (const scenario of ["valid", "invalid JSON", "non-boolean", "dirty", "timeou
     else assert.match(verdict.summary, /valid JSON verdict/);
   });
 }
+
+function drift(node, routers = ["router"]) {
+  const v4 = "/ip4/192.0.2.77/tcp/5001";
+  const v6 = "/ip6/2001:db8::73/tcp/5002";
+  node.faults.set("/debug/network-info", { status: 200, body: {
+    listen_addresses: [v4, v6], announced_addresses: [v4, v6],
+    directory_addresses: [v6, v4 + "/p2p/router/p2p-circuit/p2p/op"],
+  } });
+  node.faults.set("/debug/mesh-info", { status: 200, body: { attached_routers: routers } });
+}
+
+function assertNoAddresses(value) {
+  assert.doesNotMatch(JSON.stringify(value), /\b(?:\d{1,3}\.){3}\d{1,3}\b|::|(?:[\da-f]{1,4}:){2,}|\/ip[46]\//i);
+}
+
+test("Doctor reports listener drift and detached routers without exposing IPv4 or IPv6", async t => {
+  const node = await stockNode(t, "op");
+  drift(node, []);
+  const host = await serverHost(t, node.dataDir, {
+    settings: { nodeTransport: "tcp", nodePort: node.server.address().port },
+    execCommand: async () => ({ stdout: "v0.4.0" }),
+  });
+  await t.waitFor(async () => assert.equal((await host.rpc("mesh.status")).ready, true));
+  const { checks } = await host.rpc("mesh.doctor");
+  assertNoAddresses(checks);
+  for (const [name, detail] of [
+    ["Node P2P listeners", /2 concrete bindings/],
+    ["Node address drift", /2 stale announced, 1 stale directory/],
+    ["Mesh router attachment", /No attached routers/],
+  ]) {
+    const row = checks.find(item => item.check === name);
+    assert.equal(row?.ok, false, name);
+    assert.match(row.detail, detail);
+  }
+});
+
+test("Anchor throttles network probes and resumes polling on the same discovery client after a drop", async t => {
+  const starts = t.mock.method(AgentMeshClient.prototype, "start");
+  const probes = t.mock.method(AgentMeshClient.prototype, "networkHealth");
+  const f = await fixture(t, drift);
+  const node = f.cockpit.node;
+  const snapshots = [];
+  const latest = () => snapshots.at(-1);
+  const unsubscribe = await f.op.subscribe(events, event => snapshots.push(event));
+  t.after(unsubscribe);
+  await t.waitFor(() => assert.equal(latest()?.nodeNetwork?.status, "degraded"));
+  const health = latest().nodeNetwork;
+  assert.deepEqual(health, {
+    status: "degraded", staleAnnouncedCount: 2, staleDirectoryCount: 1, concreteListenCount: 2,
+    attachedRouterCount: 1, hasRelayCircuit: true, summary: "Node listener bindings or published addresses need attention.",
+  });
+  assertNoAddresses(health);
+  const client = probes.mock.calls.at(-1).this;
+  assert.equal(client.status().localPeerId, "op");
+  const notify = starts.mock.calls.find(call => call.this === client).arguments[0];
+  const initial = probes.mock.callCount();
+  drift(node, []);
+  f.advance(4999);
+  notify();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(probes.mock.callCount(), initial);
+  f.advance(1);
+  notify();
+  await t.waitFor(() => assert.equal(latest().nodeNetwork?.status, "detached"));
+  assert.equal(probes.mock.callCount(), initial + 1);
+  assert.equal(latest().nodeNetwork.attachedRouterCount, 0);
+  assertNoAddresses(latest().nodeNetwork);
+
+  await f.lastPoll();
+  const goalId = await f.submit();
+  const startCount = starts.mock.callCount();
+  node.faults.set("/readyz", { status: 503, body: {} });
+  await assert.rejects(client.refresh());
+  assert.equal(client.status().ready, false);
+  notify();
+  await t.waitFor(() => assert.equal(latest().anchorStatus, "unreachable"));
+  assert.equal(Object.hasOwn(latest(), "nodeNetwork"), false);
+  const polls = f.polls();
+  node.faults.delete("/readyz");
+  drift(node);
+  await client.refresh();
+  notify();
+  await t.waitFor(() => {
+    assert.equal(latest().anchorStatus, "ready");
+    assert.deepEqual(latest().nodeNetwork, health);
+    assert.ok(latest().goals.some(item => item.goalId === goalId));
+  });
+  assert.ok(f.polls() > polls);
+  assert.equal(starts.mock.callCount(), startCount);
+  assert.equal(probes.mock.calls.at(-1).this, client);
+  await f.cockpit.configure({ enabled: false });
+  await t.waitFor(() => assert.equal(latest().anchorStatus, "disabled"));
+  assert.equal(Object.hasOwn(latest(), "nodeNetwork"), false);
+});
+
+test("Anchor still polls when a legacy client has no networkHealth method", async t => {
+  const start = AgentMeshClient.prototype.start;
+  t.mock.method(AgentMeshClient.prototype, "start", function (...args) {
+    this.networkHealth = undefined;
+    return start.apply(this, args);
+  });
+  const f = await fixture(t);
+  const goalId = await f.submit();
+  const snapshots = [];
+  const unsubscribe = await f.op.subscribe(events, event => snapshots.push(event));
+  t.after(unsubscribe);
+  await t.waitFor(() => assert.ok(snapshots.at(-1)?.goals.some(item => item.goalId === goalId)));
+  assert.equal(snapshots.at(-1).anchorStatus, "ready");
+  assert.ok(snapshots.every(event => !Object.hasOwn(event, "nodeNetwork")));
+});

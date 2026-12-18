@@ -92,6 +92,7 @@ export function useAnchorEvents(hostId: string) {
     activeWorkerAttempts: event?.activeWorkerAttempts ?? [],
     activeVerifications: event?.activeVerifications ?? [],
     recentFailovers: event?.recentFailovers ?? [],
+    nodeNetwork: event?.nodeNetwork,
     lastConfirmed: current?.lastUpdatedAt ? new Date(current.lastUpdatedAt).toLocaleTimeString() : undefined,
   };
 }
@@ -274,6 +275,11 @@ export function CockpitScreen({
   const showOnboarding = !live.disconnected &&
     (live.anchorStatus === "disabled" || live.anchorStatus === "unconfigured");
 
+  const nodeNetwork = live.nodeNetwork;
+  const showNodeNetworkBanner = nodeNetwork?.status === "degraded" || nodeNetwork?.status === "detached";
+  const isDetached = nodeNetwork?.status === "detached";
+  const networkTone: Tone = isDetached ? "danger" : "warning";
+
   return (
     <View style={{ gap: 14 }}>
       {(live.disconnected || live.anchorStatus === "unreachable") && (
@@ -284,6 +290,64 @@ export function CockpitScreen({
             ? "Delivery Anchor is unreachable. Goal submission, escalation approvals and worker fleet actions are locked."
             : "Anchor subscription disconnected. Operator controls are locked until reconnection is verified."}
         />
+      )}
+
+      {showNodeNetworkBanner && nodeNetwork && (
+        <AccentCard theme={theme} tone={networkTone}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, flexShrink: 1 }}>
+              <StatusPill
+                theme={theme}
+                label={isDetached ? "Router Detached" : "Network Drift"}
+                tone={networkTone}
+                dot
+              />
+              <Text accessibilityRole="header" style={{ ...styles.heading, flexShrink: 1 }}>
+                {isDetached ? "Local node detached from mesh router" : "Local node address drift detected"}
+              </Text>
+            </View>
+            <PulseButton
+              theme={theme}
+              compact
+              icon="Settings"
+              label="Open Diagnostics"
+              onPress={openSettings}
+            />
+          </View>
+          <Text style={styles.body}>{nodeNetwork.summary}</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            <StatusPill
+              theme={theme}
+              label={`Concrete listeners ${nodeNetwork.concreteListenCount}`}
+              tone={nodeNetwork.concreteListenCount > 0 ? "warning" : "neutral"}
+              mono
+            />
+            <StatusPill
+              theme={theme}
+              label={`Stale announced ${nodeNetwork.staleAnnouncedCount}`}
+              tone={nodeNetwork.staleAnnouncedCount > 0 ? "warning" : "neutral"}
+              mono
+            />
+            <StatusPill
+              theme={theme}
+              label={`Stale directory ${nodeNetwork.staleDirectoryCount}`}
+              tone={nodeNetwork.staleDirectoryCount > 0 ? "warning" : "neutral"}
+              mono
+            />
+            <StatusPill
+              theme={theme}
+              label={`Routers ${nodeNetwork.attachedRouterCount}`}
+              tone={nodeNetwork.attachedRouterCount === 0 ? "danger" : "neutral"}
+              mono
+            />
+            <StatusPill
+              theme={theme}
+              label={nodeNetwork.hasRelayCircuit ? "Relay active" : "No relay"}
+              tone={nodeNetwork.hasRelayCircuit ? "accent" : "neutral"}
+              mono
+            />
+          </View>
+        </AccentCard>
       )}
 
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>

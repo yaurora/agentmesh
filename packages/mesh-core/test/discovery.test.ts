@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { chmod, unlink, writeFile } from "node:fs/promises";
+import type { NetworkInterfaceInfo } from "node:os";
+import { setImmediate as settle } from "node:timers/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { MeshError } from "../src/index.js";
+import { AgentMeshClient, MeshError } from "../src/index.js";
 import { discoverRoute, secret, startNode } from "./seam.js";
 import { clientCredentials, nodeCredentials } from "./certificates.js";
 
@@ -202,8 +204,11 @@ test("repeated full pages fail closed and release the next refresh", async t => 
 test("disposing the polling client cancels the pending refresh before additional requests", async t => {
   const { client, server, requests } = await startNode(t, "tcp");
   server.once("request", () => client.stop());
-  client.start();
+  const notify = t.mock.fn();
+  client.start(notify);
   await assert.rejects(client.refresh(), { code: "UNREACHABLE" });
+  await settle();
+  assert.equal(notify.mock.callCount(), 0);
   assert.deepEqual(requests, ["/healthz"]);
   assert.equal(client.status().ready, false);
 });
@@ -218,4 +223,193 @@ test("the response limit counts UTF-8 bytes", async t => {
   const { client, faults } = await startNode(t, "tcp");
   faults.set("/mesh/identity", { status: 200, body: { peer_id: "local", extra: "界".repeat(350_000) } });
   await assert.rejects(client.refresh(), { code: "INVALID_RESPONSE" });
+});
+
+test("recovery backoff accepts at most 32 delays", () => {
+  const create = (length: number) => new AgentMeshClient({ dataDir: "." }, { recoveryBackoffMs: Array(length).fill(100) });
+  assert.doesNotThrow(() => create(32));
+  assert.throws(() => create(33), { name: "ZodError" });
+});
+
+test("discovery backs off to a capped delay, resets on success and stops without rescheduling", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 0 });
+  const client = new AgentMeshClient({ dataDir: "." }, { networkInterfaces: () => ({}) });
+  const calls: number[] = [];
+  t.mock.method(client, "refresh", async () => {
+    calls.push(Date.now());
+    if (calls.length !== 7) throw new MeshError("UNREACHABLE", "offline");
+  });
+  const notify = t.mock.fn();
+  client.start(notify);
+  client.start(notify);
+  await settle();
+  let elapsed = 0;
+  for (const ms of [2_000, 5_000, 10_000, 30_000, 60_000, 60_000, 60_000, 2_000]) {
+    t.mock.timers.tick(ms - 1);
+    assert.equal(calls.at(-1), elapsed);
+    t.mock.timers.tick(1);
+    await settle();
+    elapsed += ms;
+    assert.equal(calls.at(-1), elapsed);
+  }
+  assert.equal(calls.length, 9);
+  assert.equal(notify.mock.callCount(), calls.length);
+  client.stop();
+  t.mock.timers.tick(120_000);
+  await settle();
+  assert.equal(calls.length, 9);
+});
+
+test("interface fingerprints ignore ordering, MACs and internal addresses, debounce flaps and reset recovery", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const v4: NetworkInterfaceInfo = { family: "IPv4", address: "192.0.2.1", internal: false, mac: "private", netmask: "", cidr: null };
+  const v6: NetworkInterfaceInfo = { ...v4, family: "IPv6", address: "2001:db8::1", scopeid: 1 };
+  let entries = [v4, v6];
+  const read = t.mock.fn(() => ({ en0: entries }));
+  const client = new AgentMeshClient({ dataDir: "." }, {
+    networkInterfaces: read, refreshIntervalMs: 1_000, recoveryBackoffMs: [100, 400],
+    interfacePollIntervalMs: 10, interfaceChangeDebounceMs: 25,
+  });
+  const refresh = t.mock.method(client, "refresh", async () => { throw new MeshError("UNREADY", "offline"); });
+  const notify = t.mock.fn();
+  client.start(notify);
+  await settle();
+  entries = [v6, { ...v4, mac: "ignored" }, { ...v4, internal: true, address: "127.0.0.1" }];
+  t.mock.timers.tick(50);
+  assert.equal(refresh.mock.callCount(), 1);
+  t.mock.timers.tick(50);
+  await settle();
+  assert.equal(refresh.mock.callCount(), 2);
+  entries = [v4];
+  t.mock.timers.tick(10);
+  entries = [{ ...v4, address: "192.0.2.2" }];
+  t.mock.timers.tick(10);
+  entries.push({ ...v6, address: "2001:db8::2" });
+  t.mock.timers.tick(10);
+  t.mock.timers.tick(24);
+  assert.equal(refresh.mock.callCount(), 2);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(refresh.mock.callCount(), 3);
+  t.mock.timers.tick(100);
+  await settle();
+  assert.equal(refresh.mock.callCount(), 4);
+  entries = [];
+  t.mock.timers.tick(10);
+  client.stop();
+  const polls = read.mock.callCount();
+  t.mock.timers.tick(10_000);
+  await settle();
+  assert.equal(read.mock.callCount(), polls);
+  assert.equal(notify.mock.callCount(), 4);
+  assert.equal(refresh.mock.callCount(), 4);
+});
+
+test("stopped discovery cannot notify or reschedule after a restart", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const client = new AgentMeshClient({ dataDir: "." }, { refreshIntervalMs: 100 });
+  let finish!: () => void;
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  const refresh = t.mock.method(client, "refresh", () => gate);
+  const old = t.mock.fn();
+  const current = t.mock.fn();
+  client.start(old);
+  client.stop();
+  client.start(current);
+  t.mock.timers.tick(500);
+  assert.equal(refresh.mock.callCount(), 2);
+  finish();
+  await settle();
+  t.mock.timers.tick(100);
+  await settle();
+  client.stop();
+  assert.equal(refresh.mock.callCount(), 3);
+  assert.equal(old.mock.callCount(), 0);
+  assert.equal(current.mock.callCount(), 2);
+});
+
+test("MCP and role failures preserve errors and share throttled recovery without retrying a call", unix, async t => {
+  const { dataDir, faults, requests } = await startNode(t, "unix");
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const client = new AgentMeshClient({ dataDir }, { callRecoveryCooldownMs: 500, recoveryBackoffMs: [30_000] });
+  const notify = t.mock.fn();
+  client.start(notify);
+  t.after(() => client.stop());
+  await client.refresh();
+  const refreshes = () => requests.filter(route => route === "/healthz").length;
+  const call = () => client.callMcp("builder", "memory", "inspect", {});
+  const evidence = "/mesh/peer/visitor/evidence";
+  faults.set(evidence, { status: 403 });
+  await assert.rejects(client.verifiedRoles("visitor"), { code: "FORBIDDEN", status: 403 });
+  assert.equal(refreshes(), 1);
+  faults.set("/readyz", { status: 503 });
+  await assert.rejects(call(), { code: "UNREADY", status: 503 });
+  await t.waitFor(() => assert.equal(notify.mock.callCount(), 2));
+  assert.equal(client.status().ready, false);
+  faults.delete("/readyz");
+  await assert.rejects(call(), { code: "UNREADY", status: 503 });
+  faults.set(evidence, { status: 502 });
+  now += 499;
+  await assert.rejects(client.verifiedRoles("visitor"), { code: "HTTP_ERROR", status: 502 });
+  assert.equal(refreshes(), 2);
+  now += 1;
+  await assert.rejects(client.verifiedRoles("visitor"), { code: "HTTP_ERROR", status: 502 });
+  await t.waitFor(() => assert.equal(notify.mock.callCount(), 3));
+  assert.equal(client.status().ready, true);
+  assert.equal(refreshes(), 3);
+  assert.ok(!requests.includes("/mesh/builder/mcp/memory"));
+  client.stop();
+  now += 500;
+  await assert.rejects(client.verifiedRoles("visitor"), { code: "HTTP_ERROR", status: 502 });
+  assert.equal(refreshes(), 3);
+});
+
+test("debug endpoints validate bounded data, discard extras and support older nodes", async t => {
+  const { client, faults } = await startNode(t, "tcp");
+  const net = "/debug/network-info";
+  const mesh = "/debug/mesh-info";
+  for (const status of [404, 403, 501]) {
+    for (const route of [net, mesh]) faults.set(route, { status });
+    assert.equal(await client.networkInfo(), null);
+    assert.equal(await client.meshInfo(), null);
+    assert.deepEqual(await client.networkHealth(), { status: "unsupported", staleAnnouncedCount: 0,
+      staleDirectoryCount: 0, concreteListenCount: 0, attachedRouterCount: 0, hasRelayCircuit: false,
+      summary: "Node debug endpoints unavailable.", diagnostics: [] });
+  }
+  const network = { listen_addresses: [], announced_addresses: [], directory_addresses: [] };
+  const info = { peer_id: "local", attached_routers: ["router"], connected_peers: ["peer"],
+    router_peer_id: "router", ingress_urls: ["https://private.example"], local_api_socket: "/socket" };
+  faults.set(net, { status: 200, body: { ...network, extra: secret } });
+  faults.set(mesh, { status: 200, body: { ...info, extra: secret } });
+  assert.deepEqual(await client.networkInfo(), network);
+  assert.deepEqual(await client.meshInfo(), info);
+  for (const body of [{ ...network, listen_addresses: 123 }, { ...network, announced_addresses: false },
+    { ...network, directory_addresses: {} }, ...Object.keys(network).map(field => ({ ...network, [field]: undefined })),
+    { ...network, listen_addresses: ["x".repeat(513)] },
+    { ...network, announced_addresses: Array(129).fill("x") }, { ...network, directory_addresses: [1] }]) {
+    faults.set(net, { status: 200, body });
+    await assert.rejects(client.networkInfo(), { code: "INVALID_RESPONSE" });
+  }
+  assert.deepEqual((await client.networkHealth()).diagnostics.map(d => d.check), ["Mesh router attachment"]);
+  for (const body of [{ ...info, attached_routers: undefined }, { attached_routers: "bad" },
+    { ...info, connected_peers: {} }, { ...info, ingress_urls: false },
+    { attached_routers: Array(65).fill("x") }, { attached_routers: ["x".repeat(129)] },
+    { ...info, connected_peers: Array(257).fill("peer") }, { ...info, ingress_urls: Array(65).fill("url") }]) {
+    faults.set(mesh, { status: 200, body });
+    await assert.rejects(client.meshInfo(), { code: "INVALID_RESPONSE" });
+  }
+  assert.equal((await client.networkHealth()).status, "unsupported");
+  faults.set(net, { status: 401 });
+  await assert.rejects(client.networkHealth(), { code: "UNAUTHORIZED", status: 401 });
+});
+
+test("network health reports an unreachable socket as detached without exposing paths", unix, async t => {
+  const { client, server, dataDir } = await startNode(t, "unix");
+  await promisify(server.close.bind(server))();
+  const health = await client.networkHealth();
+  assert.equal(health.status, "detached");
+  assert.equal(health.diagnostics[0]?.ok, false);
+  assert.match(health.diagnostics[0]!.detail, /--monitor-interval 15s/);
+  assert.ok(!JSON.stringify(health).includes(dataDir));
 });

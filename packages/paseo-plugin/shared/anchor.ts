@@ -298,6 +298,16 @@ export const anchorRecentFailoverSchema = anchorAttemptRecordSchema.pick({
   status: z.enum(["lease_expired", "fenced"]),
 });
 
+export const anchorNodeNetworkSchema = z.strictObject({
+  status: z.enum(["healthy", "degraded", "detached", "unsupported"]),
+  staleAnnouncedCount: count,
+  staleDirectoryCount: count,
+  concreteListenCount: count,
+  attachedRouterCount: count,
+  hasRelayCircuit: z.boolean(),
+  summary: text(240),
+});
+
 export const anchorEventSchema = z.strictObject({
   streamId: uuid,
   revision: count,
@@ -308,6 +318,7 @@ export const anchorEventSchema = z.strictObject({
   activeWorkerAttempts: z.array(anchorActiveWorkerAttemptSchema).max(64),
   activeVerifications: z.array(anchorActiveVerificationSchema).max(64),
   recentFailovers: z.array(anchorRecentFailoverSchema).max(50),
+  nodeNetwork: anchorNodeNetworkSchema.optional(),
 });
 
 export const anchorWorkerRecordSchema = z.strictObject({
@@ -481,4 +492,5 @@ export type AnchorActiveVerification = z.output<typeof anchorActiveVerificationS
 export type AnchorWorkerRecord = z.output<typeof anchorWorkerRecordSchema>;
 export type AnchorWorkerRemoval = z.output<typeof anchorWorkerRemovalSchema>;
 export type AnchorRecentFailover = z.output<typeof anchorRecentFailoverSchema>;
+export type AnchorNodeNetwork = z.output<typeof anchorNodeNetworkSchema>;
 export type AnchorEvent = z.output<typeof anchorEventSchema>;

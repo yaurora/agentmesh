@@ -28,13 +28,21 @@ test("init-config and status expose no secrets and generated node settings suppo
   await runCli(["status", "--data-dir", dir], write);
   assert.equal(JSON.parse(lines[2]!).locked, true);
   const token = await readFile(join(dir, "bridge.token"), "utf8");
-  for (const file of ["agentmesh-anchor.service", "org.agentmesh.anchor.plist", "cloudflare.sh", "anchor.json"]) {
+  for (const file of ["agentmesh-anchor.service", "org.agentmesh.anchor.plist", "cloudflare.sh", "node-resilient.sh", "anchor.json"]) {
     lines.push(await readFile(join(dir, file), "utf8"));
   }
   const visible = [yaml, ...lines].join("\n");
   assert.ok(!visible.includes(token));
   assert.doesNotMatch(visible, /Bearer|PRIVATE KEY|privateKeyPem/i);
-  assert.match(visible, /agentmesh-one --tunnel cloudflare/);
+  assert.match(visible, /agentmesh-one --tunnel cloudflare --no-join-token/);
+  const resilient = lines.at(-2)!;
+  assert.match(resilient, /--config '[^']+agentmesh-node\.yaml'/);
+  assert.match(visible, /--bind-addr ""/);
+  assert.match(visible, /--listen \/ip4\/0\.0\.0\.0\/udp\/0\/quic-v1/);
+  assert.match(visible, /--listen \/ip4\/0\.0\.0\.0\/tcp\/0/);
+  assert.match(visible, /--reachability private/);
+  assert.match(visible, /--announce-private=false/);
+  assert.match(visible, /--monitor-interval 15s/);
   async function rpc(method: string, params: object) {
     const res = await fetch("http://127.0.0.1:" + server.address.port + "/mcp", {
       method: "POST", headers: { authorization: "Bearer " + token, "x-peer-id": "operator", "content-type": "application/json" },

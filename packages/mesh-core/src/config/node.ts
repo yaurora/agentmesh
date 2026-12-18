@@ -1,6 +1,9 @@
 import { readFile, stat } from "node:fs/promises";
+import { isIP } from "node:net";
+import { networkInterfaces, type NetworkInterfaceInfo } from "node:os";
 import { isAbsolute } from "node:path";
 import { parse, stringify } from "yaml";
+import { z } from "zod";
 import type { AgentMeshClient } from "../client/discovery.js";
 
 interface NodeConfig {
@@ -14,6 +17,112 @@ export interface Diagnostic {
   check: string;
   ok: boolean;
   detail: string;
+}
+
+// Go encodes a nil slice as null. Missing required fields must still fail validation.
+const stringSlice = (item: z.ZodString, max: number) =>
+  z.preprocess(value => value === null ? [] : value, z.array(item).max(max));
+const addresses = stringSlice(z.string().max(512), 128);
+const peer = z.string().min(1).max(128);
+export const nodeNetworkInfoSchema = z.object({
+  listen_addresses: addresses, announced_addresses: addresses, directory_addresses: addresses,
+});
+export const nodeMeshInfoSchema = z.object({
+  attached_routers: stringSlice(peer, 64), peer_id: peer.optional(), connected_peers: stringSlice(peer, 256).optional(),
+  router_peer_id: peer.optional(), ingress_urls: stringSlice(z.string().max(2048), 64).optional(),
+  local_api_socket: z.string().max(4096).optional(),
+});
+export type NodeNetworkInfo = z.infer<typeof nodeNetworkInfoSchema>;
+export type NodeMeshInfo = z.infer<typeof nodeMeshInfoSchema>;
+export interface NodeNetworkHealth {
+  status: "healthy" | "degraded" | "detached" | "unsupported";
+  staleAnnouncedCount: number;
+  staleDirectoryCount: number;
+  concreteListenCount: number;
+  attachedRouterCount: number;
+  hasRelayCircuit: boolean;
+  summary: string;
+}
+
+function normalizeIp(address: string) {
+  const ip = address.split("%", 1)[0]!.toLowerCase();
+  // Use the URL parser to compare compressed and expanded IPv6 spellings.
+  return isIP(ip) === 6 ? new URL("http://[" + ip + "]").hostname.slice(1, -1) : ip;
+}
+
+function directIps(addresses: string[]) {
+  const ips: string[] = [];
+  for (const address of addresses) {
+    if (address.includes("/p2p-circuit")) continue;
+    const match = /\/ip([46])\/([^/]+)(?:\/|$)/.exec(address);
+    if (!match) continue;
+    const ip = normalizeIp(match[2]!);
+    if (isIP(ip) === Number(match[1])) ips.push(ip);
+  }
+  return ips;
+}
+
+function privateOrVpn(ip: string) {
+  if (ip.includes(":")) return /^(?:f[cd][\da-f]{2}|fe[89ab][\da-f]):/.test(ip);
+  const [a, b] = ip.split(".").map(Number);
+  return a === 10 || (a === 172 && b! >= 16 && b! <= 31) || (a === 192 && b === 168) ||
+    (a === 100 && b! >= 64 && b! <= 127) || (a === 198 && (b === 18 || b === 19));
+}
+
+export function analyzeNodeNetwork(networkInfo: NodeNetworkInfo | null, meshInfo: NodeMeshInfo | null,
+  hostInterfaces: NodeJS.Dict<NetworkInterfaceInfo[]> = networkInterfaces()): { health: NodeNetworkHealth; diagnostics: Diagnostic[] } {
+  const diagnostics: Diagnostic[] = [];
+  const health: NodeNetworkHealth = {
+    status: "unsupported", staleAnnouncedCount: 0, staleDirectoryCount: 0, concreteListenCount: 0,
+    attachedRouterCount: 0, hasRelayCircuit: false, summary: "Node debug endpoints unavailable.",
+  };
+  if (!networkInfo && !meshInfo) return { health, diagnostics };
+  if (networkInfo) {
+    const { listen_addresses, announced_addresses, directory_addresses } = networkInfo;
+    health.hasRelayCircuit = [listen_addresses, announced_addresses, directory_addresses]
+      .some(entries => entries.some(address => address.includes("/p2p-circuit")));
+    health.concreteListenCount = directIps(listen_addresses).filter(ip => ip !== "0.0.0.0" && ip !== "::").length;
+    diagnostics.push({ check: "Node P2P listeners", ok: !health.concreteListenCount, detail: health.concreteListenCount
+      ? health.concreteListenCount + " concrete bindings. Use wildcard --listen bindings to survive address changes."
+      : "No concrete IP bindings detected." });
+
+    const local = new Set<string>();
+    for (const entries of Object.values(hostInterfaces)) {
+      for (const entry of entries ?? []) if (!entry.internal) local.add(normalizeIp(entry.address));
+    }
+    const nonLoopback = (ip: string) => !ip.startsWith("127.") && ip !== "::1";
+    const announced = new Set(directIps(announced_addresses).filter(nonLoopback));
+    const directory = new Set(directIps(directory_addresses).filter(nonLoopback));
+    const missing = (source: Set<string>, target: Set<string>) => [...source].filter(ip => !target.has(ip)).length;
+    health.staleAnnouncedCount = missing(announced, local);
+    health.staleDirectoryCount = missing(directory, local);
+    const lag = missing(announced, directory);
+    const ok = !health.staleAnnouncedCount && !health.staleDirectoryCount && !lag;
+    let detail = ok ? "Announced and directory addresses match current interfaces."
+      : health.staleAnnouncedCount + " stale announced, " + health.staleDirectoryCount + " stale directory, " +
+        lag + " missing from directory. Allow time for the node to republish after a network change.";
+    if (health.hasRelayCircuit && [...announced].some(privateOrVpn)) {
+      detail += " Private or VPN addresses advertised alongside relay circuits. Consider --announce-private=false on roaming or VPN nodes.";
+    }
+    diagnostics.push({ check: "Node address drift", ok, detail });
+  }
+  if (meshInfo) {
+    health.attachedRouterCount = meshInfo.attached_routers.length;
+    diagnostics.push({ check: "Mesh router attachment", ok: health.attachedRouterCount > 0,
+      detail: health.attachedRouterCount ? health.attachedRouterCount + " attached routers."
+        : "No attached routers. Check node connectivity and --monitor-interval 15s." });
+  }
+  if (meshInfo && !health.attachedRouterCount) {
+    health.status = "detached";
+    health.summary = "Mesh node unreachable or detached from router.";
+  } else if (diagnostics.some(check => !check.ok)) {
+    health.status = "degraded";
+    health.summary = "Node listener bindings or published addresses need attention.";
+  } else {
+    health.status = "healthy";
+    health.summary = "Available node network checks passed.";
+  }
+  return { health, diagnostics };
 }
 
 function services(config: NodeConfig) {
@@ -34,11 +143,11 @@ export function generateNodeConfig(config: NodeConfig) {
   return stringify({ version: "v1alpha1", services: services(config) });
 }
 
-// Only display recognized local targets. YAML can contain unrelated secrets.
+// Never echo hostnames, addresses or local paths from the YAML.
 function observed(value: unknown) {
   if (value === undefined) return "missing";
-  return typeof value === "string" && (/^http:\/\/127\.0\.0\.1:\d+\/(mcp|a2a)$/.test(value)
-    || /^(?:[A-Za-z]:)?[\\/][\w .\\/-]+[\\/]bridge\.token$/.test(value)) ? value : "unrecognized value";
+  const target = typeof value === "string" && /^http:\/\/127\.0\.0\.1:(\d+\/(?:mcp|a2a))$/.exec(value);
+  return target ? "loopback port " + target[1] : "unrecognized value";
 }
 
 export async function diagnoseNode(client: AgentMeshClient, config: NodeConfig, path: string): Promise<Diagnostic[]> {
@@ -47,7 +156,7 @@ export async function diagnoseNode(client: AgentMeshClient, config: NodeConfig, 
   const state = client.status();
   checks.push({ check: "Node connection", ok: state.ready, detail: state.ready
     ? "Transport, /healthz, /readyz, /mesh/identity and peer evidence verified."
-    : [state.error?.code, state.error?.status, state.error?.message].filter(Boolean).join(" ") });
+    : [state.error?.code, state.error?.status, state.error?.message.replaceAll("127.0.0.1", "loopback")].filter(Boolean).join(" ") });
   try {
     const file = await stat(path);
     if (!file.isFile() || file.size > 1_048_576) throw new Error();
@@ -58,16 +167,25 @@ export async function diagnoseNode(client: AgentMeshClient, config: NodeConfig, 
       const row = rows.at(-1);
       const diff = [];
       if (row?.type !== expected.type || rows.some((s: { type: unknown }) => s.type !== expected.type)) {
-        diff.push(`Declare ${expected.name} only as ${expected.type}.`);
+        diff.push("Declare this service only as " + expected.type + ".");
       }
-      for (const key of ["target_url", "target_auth_path"] as const) {
-        if (row?.[key] !== expected[key]) diff.push(`${key}: ${observed(row?.[key])} → ${expected[key]}`);
+      if (row?.target_url !== expected.target_url) {
+        diff.push(`target_url: ${observed(row?.target_url)} → ${observed(expected.target_url)}`);
       }
+      if (row?.target_auth_path !== expected.target_auth_path) diff.push("target_auth_path must match the bridge token path.");
       checks.push({ check: `${expected.type}://${expected.name}`, ok: !diff.length,
         detail: diff.length ? diff.join("\n") + "\nUpdate the static service and restart the node." : "Static target and token path match." });
     }
   } catch {
     checks.push({ check: "agentmesh-node.yaml", ok: false, detail: "Check the node --config file path, permissions and v1alpha1 services list." });
+  }
+  if (state.ready) {
+    try {
+      const network = await client.networkHealth();
+      if (network.status !== "unsupported") checks.push(...network.diagnostics);
+    } catch {
+      checks.push({ check: "Node network inspection", ok: false, detail: "Check access to the node debug endpoints." });
+    }
   }
   return checks;
 }

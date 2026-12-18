@@ -2,14 +2,15 @@ export { PeerLinks, trustLevel, type TrustLevel, type LinkChange } from "./mcp/l
 export { MeshMachines, type MeshMachineRecord, type RemovedMachineRecord, type IntroNotification, type IntroMethod } from "./mcp/machines.js";
 export type { PeerAccess } from "./mcp/access.js";
 export { AgentMeshClient } from "./client/discovery.js";
-export type { DiscoveryFilter, DiscoverySnapshot, MeshPeer, ServiceType } from "./client/discovery.js";
+export type { DiscoveryClientOptions, DiscoveryFilter, DiscoverySnapshot, MeshPeer, ServiceType } from "./client/discovery.js";
 export type { MeshConnection } from "./client/transport.js";
 export { MeshError, type MeshErrorCode } from "./client/errors.js";
 export type { HostProject, HostWorkspace, HostRuntimeAdapter, NativePairingOffer } from "./adapter/host-runtime.js";
 export { startInspectionBridge, type PairingPolicy } from "./mcp/bridge.js";
 export { MeshTaskStore, type MeshTaskRecord, type PendingPermission, type GitStatus } from "./tasks/store.js";
 export { TaskCoordinator, type SpawnRequest, type TaskHost, type Worktree } from "./tasks/coordinator.js";
-export { generateNodeConfig, diagnoseNode, type Diagnostic } from "./config/node.js";
+export { analyzeNodeNetwork, generateNodeConfig, diagnoseNode, type Diagnostic, type NodeNetworkInfo,
+  type NodeMeshInfo, type NodeNetworkHealth } from "./config/node.js";
 export { A2AClient } from "./a2a/delegation.js";
 export { artifactFiles, boundedText } from "./a2a/artifacts.js";
 export { teamPlan, type TeamPlan, type TeamRun } from "./tasks/runs.js";

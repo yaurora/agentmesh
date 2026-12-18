@@ -133,6 +133,9 @@ for name in anchor cockpit worker-b; do
     && rm -f "$RUN/t-$name.txt"
   "$RUN/bin/agentmesh-node" run \
     --data-dir "$RUN/node-$name" \
+    --reachability private \
+    --announce-private=false \
+    --monitor-interval 15s \
     --bind-addr "" \
     --listen /ip4/0.0.0.0/udp/0/quic-v1 \
     --listen /ip4/0.0.0.0/tcp/0 \
@@ -172,6 +175,9 @@ kill "$(cat "$RUN/node-anchor/agentmesh-node.pid")"
 "$RUN/bin/agentmesh-node" run \
   --data-dir "$RUN/node-anchor" \
   --config "$RUN/node-anchor/agentmesh-node.yaml" \
+  --reachability private \
+  --announce-private=false \
+  --monitor-interval 15s \
   --bind-addr "" \
   --listen /ip4/0.0.0.0/udp/0/quic-v1 \
   --listen /ip4/0.0.0.0/tcp/0 \
@@ -197,6 +203,8 @@ mkdir -m 700 "$RUN/node-worker-a"
 "$RUN/bin/agentmesh-node" run \
   --data-dir "$RUN/node-worker-a" \
   --reachability private \
+  --announce-private=false \
+  --monitor-interval 15s \
   --bind-addr "" \
   --listen /ip4/0.0.0.0/udp/0/quic-v1 \
   --listen /ip4/0.0.0.0/tcp/0 \
@@ -207,6 +215,8 @@ WORKER_A_PEER_ID="$(curl -sf --unix-socket "$RUN/node-worker-a/agentmesh.sock" h
 ```
 
 > **Stock `v0.4.0` Handshake Rate-Limit Protection:** Bursting `3` or more short-lived `AnchorRpcClient` CLI invocations from the same node within `< 1s` can trigger stock `google/agentmesh` `v0.4.0`'s `[AuthN] Handshake rate limit exceeded` error. Reuse a single long-lived process (such as `run-scenario`, `worker`, `verifier`) or space sequential short CLI probes (`v1-verify-19`, negative pin checks, manual `AnchorRpcClient` calls) by **`2–3s`**.
+>
+> **IP-Change & Roaming Resilience (`#85`):** Run roaming, VPN, and phone-hotspot nodes under process supervision with wildcard `--listen /ip4/0.0.0.0/udp/0/quic-v1 --listen /ip4/0.0.0.0/tcp/0`, `--bind-addr ""` (or loopback `127.0.0.1`), `--reachability private`, `--announce-private=false`, and `--monitor-interval 15s` so stale LAN/`utun*`/CGNAT/proxy virtual IPs are not advertised alongside `/p2p-circuit`. Startup `Listening on:` logs are a one-time snapshot—diagnose IP or interface transitions via `"$RUN/bin/agentmesh-node" debug network-info --data-dir "$RUN/node-..."` and `debug mesh-info` (see [`agentmesh-capabilities.md`](../architecture/agentmesh-capabilities.md#node-ip--interface-change-resilience-85)).
 
 ### 2.4 Synthetic Target Repository (`init-repo`)
 
