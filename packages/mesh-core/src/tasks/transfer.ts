@@ -18,10 +18,16 @@ const peerIdSchema = z.string().regex(/^[\w-]{1,128}$/);
 export const DEFAULT_MAX_TRANSFER_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_ARTIFACT_CHUNK_BYTES = 32 * 1024;
 
+const disabled = process.platform === "win32" ? "NUL" : "/dev/null";
+
+function git(args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; timeout: number }) {
+  return execFileAsync("git", ["-c", "core.hooksPath=" + disabled, "-c", "core.fsmonitor=false", ...args], options);
+}
+
 function gitEnv() {
   return {
     PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
-    GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: disabled,
     GIT_NO_REPLACE_OBJECTS: "1",
     GIT_NO_LAZY_FETCH: "1",
     GIT_ALLOW_PROTOCOL: "",
@@ -74,18 +80,18 @@ export async function createGitBundle(
   const tmp = join(tmpdir(), `agentmesh-bundle-${randomUUID()}.bundle`);
   try {
     // Verify both commits exist locally
-    const verifiedHead = (await execFileAsync("git", ["rev-parse", "--verify", `${head}^{commit}`], { cwd, env: gitEnv(), timeout: 10_000 })).stdout.trim();
+    const verifiedHead = (await git(["rev-parse", "--verify", `${head}^{commit}`], { cwd, env: gitEnv(), timeout: 10_000 })).stdout.trim();
     if (verifiedHead !== head) throw new MeshError("INVALID_RESPONSE", "Head commit verification failed.");
-    const verifiedBase = (await execFileAsync("git", ["rev-parse", "--verify", `${base}^{commit}`], { cwd, env: gitEnv(), timeout: 10_000 })).stdout.trim();
+    const verifiedBase = (await git(["rev-parse", "--verify", `${base}^{commit}`], { cwd, env: gitEnv(), timeout: 10_000 })).stdout.trim();
     if (verifiedBase !== base) throw new MeshError("INVALID_RESPONSE", "Base commit verification failed.");
 
     // Create a temporary ref so `git bundle create` always emits an explicit head ref
     const bundleRef = `refs/agentmesh-tmp/${randomUUID()}`;
-    await execFileAsync("git", ["update-ref", bundleRef, head], { cwd, env: gitEnv(), timeout: 10_000 });
+    await git(["update-ref", bundleRef, head], { cwd, env: gitEnv(), timeout: 10_000 });
     try {
-      await execFileAsync("git", ["bundle", "create", tmp, `${base}..${bundleRef}`], { cwd, env: gitEnv(), timeout: 20_000 });
+      await git(["bundle", "create", tmp, `${base}..${bundleRef}`], { cwd, env: gitEnv(), timeout: 20_000 });
     } finally {
-      await execFileAsync("git", ["update-ref", "-d", bundleRef], { cwd, env: gitEnv(), timeout: 5_000 }).catch(() => {});
+      await git(["update-ref", "-d", bundleRef], { cwd, env: gitEnv(), timeout: 5_000 }).catch(() => {});
     }
 
     const { size } = await lstat(tmp);
@@ -126,20 +132,20 @@ export async function receiveGitBundle(
   try {
     await writeFile(tmp, bundleBytes, { mode: 0o600 });
     // Verify bundle integrity and prerequisites against local object DB
-    const listOut = (await execFileAsync("git", ["bundle", "list-heads", tmp], { cwd, env: gitEnv(), timeout: 10_000 })).stdout.trim();
+    const listOut = (await git(["bundle", "list-heads", tmp], { cwd, env: gitEnv(), timeout: 10_000 })).stdout.trim();
     const lines = listOut.split("\n").filter(Boolean).map(line => line.trim().split(/\s+/));
     const match = lines.find(([sha]) => sha === head);
     if (!match || !match[1]) {
       throw new MeshError("INVALID_RESPONSE", "Bundle head commit ID mismatch during verification.");
     }
-    await execFileAsync("git", ["bundle", "verify", tmp], { cwd, env: gitEnv(), timeout: 15_000 });
+    await git(["bundle", "verify", tmp], { cwd, env: gitEnv(), timeout: 15_000 });
     // Fetch strictly from the local bundle file (disallowing all network protocols) into refs/agentmesh/<run>/<task>
-    await execFileAsync("git", ["fetch", "--no-tags", tmp, `+${match[1]}:${targetRef}`], {
+    await git(["fetch", "--no-tags", tmp, `+${match[1]}:${targetRef}`], {
       cwd, env: { ...gitEnv(), GIT_ALLOW_PROTOCOL: "file" }, timeout: 15_000,
     });
-    const landed = (await execFileAsync("git", ["rev-parse", "--verify", `${targetRef}^{commit}`], { cwd, env: gitEnv(), timeout: 5_000 })).stdout.trim();
+    const landed = (await git(["rev-parse", "--verify", `${targetRef}^{commit}`], { cwd, env: gitEnv(), timeout: 5_000 })).stdout.trim();
     if (landed !== head) {
-      await execFileAsync("git", ["update-ref", "-d", targetRef], { cwd, env: gitEnv(), timeout: 5_000 }).catch(() => {});
+      await git(["update-ref", "-d", targetRef], { cwd, env: gitEnv(), timeout: 5_000 }).catch(() => {});
       throw new MeshError("INVALID_RESPONSE", "Fetched commit did not match expected head ID.");
     }
     return { ref: targetRef, head: landed, digest: sha256Hex(bundleBytes) };

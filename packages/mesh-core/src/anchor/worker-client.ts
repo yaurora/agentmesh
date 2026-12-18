@@ -6,7 +6,8 @@ import {
 } from "./envelope.js";
 import { DEFAULT_MAX_ANCHOR_TRANSFER_BYTES } from "./git-mirror.js";
 import type { AttemptRecord, GoalRecord, MilestoneRecord, TaskRecord, VerificationFailure } from "./ledger.js";
-import { checkWriteScope, cleanHead, createMilestoneBundle, snapshotWorktreeIfDirty, worktreeHead } from "./worker-git.js";
+import { containsSecret } from "../tasks/brief.js";
+import { checkMilestoneContent, checkWriteScope, cleanHead, createMilestoneBundle, snapshotWorktreeIfDirty, worktreeHead } from "./worker-git.js";
 
 type StopReason = "epoch_fenced" | "lease_expired_offline" | "shutdown" | "canceled";
 type AbandonReason = "closed" | "canceled" | "failed";
@@ -314,6 +315,10 @@ export class AnchorWorkerClient {
         if (!headSha || headSha === task.baseCommit || (!force && headSha === state.lastPushedHeadSha)) return;
         if (!snapshot) await checkWriteScope(cwd, task.baseCommit, task.writeScope);
         await this.live(state);
+        if (containsSecret(metadata.checksSummary ?? "") || containsSecret(metadata.nextStep ?? "")) {
+          throw new MeshError("FORBIDDEN", "Sensitive milestone metadata.", 403);
+        }
+        await checkMilestoneContent(cwd, task.baseCommit, headSha, task.writeScope, !state.anchorHasBaseCommit);
         const bundle = await createMilestoneBundle(cwd, task.baseCommit, headSha,
           { includeBase: !state.anchorHasBaseCommit, maxBytes: this.options.maxTransferBytes });
         await this.live(state);

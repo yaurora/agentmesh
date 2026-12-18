@@ -10,6 +10,7 @@ import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import {
   AgentMeshClient, AnchorGitMirror, AnchorRpcClient, AnchorWorkerClient, assertClassAExecution,
+  createPortableCheckpoint, restorePortableCheckpoint, verifyCheckpointReceipt,
   checkWriteScope, ClassBEffectGuard, computeClassBActionDigest, InstallationIdentity,
   MAX_ANCHOR_CHUNK_BYTES, MeshError, restoreMilestoneBundle, signAnchorEnvelope, startAnchorServer,
   type AnchorWorkerHost, type WorkerClientEvent,
@@ -31,7 +32,10 @@ async function fixture(t: TestContext) {
   const bearer = await readFile(join(dataDir, "bridge.token"), "utf8");
   const cleanup: (() => Promise<void>)[] = [];
   const workers: AnchorWorkerClient[] = [];
-  t.after(async () => {
+  let closed = false;
+  async function dispose() {
+    if (closed) return;
+    closed = true;
     try {
       for (const worker of workers) await worker.stop();
     } finally {
@@ -39,7 +43,8 @@ async function fixture(t: TestContext) {
       await anchor.close();
       await rm(root, { recursive: true, force: true });
     }
-  });
+  }
+  t.after(dispose);
 
   async function connect(peer: string) {
     const dir = join(root, peer);
@@ -161,7 +166,7 @@ async function fixture(t: TestContext) {
     await worker.pollOnce();
     return { worker, host, stopped, events, resumed, repo, first: worker.activeAttempts()[0]! };
   }
-  return { root, dataDir, op, a, b, now, plan, worker, pins, baseCommit, repoId, advance(ms: number) { clock += ms; } };
+  return { root, dataDir, dispose, op, a, b, now, plan, worker, pins, baseCommit, repoId, advance(ms: number) { clock += ms; } };
 }
 
 async function edit(cwd: string, name: string, content = name) {
@@ -497,4 +502,65 @@ test("mirror reads never create a repository and reject invalid lookup keys", as
   assert.equal(await mirror.hasCommit(f.repoId, f.baseCommit), false);
   await assert.rejects(mirror.hasCommit("../unsafe", f.baseCommit));
   await assert.rejects(mirror.hasCommit(f.repoId, "--help"));
+});
+
+test("MS08-07: restore epoch two offline after losing both workers and the entire Anchor mirror", async t => {
+  const f = await fixture(t);
+  const survivor = await mkdtemp(join(tmpdir(), "survivor-"));
+  t.after(() => rm(survivor, { recursive: true, force: true }));
+  const receiver = await InstallationIdentity.open(survivor);
+  const { goalId, taskId } = await f.plan();
+  const a = await f.worker(f.a);
+  await edit(a.first.cwd, "one", "epoch one");
+  const one = (await a.worker.onTurnSettled(a.first.agentId))!;
+  const notes = { taskSummary: "Implement feature", decisions: [], checks: [], nextStep: "Review changes", artifacts: [] };
+  const first = await createPortableCheckpoint({ ...notes, worker: a.worker.activeAttempts()[0]!,
+    identity: f.a.options.identity, domain: "host-a", parent: null });
+  await a.worker.abandonAttempt(a.first.agentId);
+  f.advance(135_001);
+  await t.waitFor(async () => assert.equal((await f.op.rpc.listGoals()).recentFailovers[0]?.epoch, 1));
+  const b = await f.worker(f.b);
+  assert.equal(b.first.anchorHasBaseCommit, true);
+  await edit(b.first.cwd, "two", "epoch two");
+  const two = (await b.worker.onTurnSettled(b.first.agentId))!;
+  assert.equal(two.epoch, 2);
+  const parent = { epoch: one.epoch, seq: one.seq, attemptId: one.attemptId, headSha: one.headSha, revision: first.revision };
+  const copy = await createPortableCheckpoint({ ...notes, worker: b.worker.activeAttempts()[0]!,
+    identity: f.b.options.identity, domain: "host-b", parent });
+  const expected = { goalId, taskId, epoch: 2, seq: 1, parent, attemptId: b.first.attempt.attemptId,
+    repoId: f.repoId, baseCommit: f.baseCommit, headSha: two.headSha, revision: copy.revision, writeScope: ["src"],
+    producer: { peerId: f.b.peer, domain: "host-b", publicKey: f.b.options.identity.publicKey },
+    receiver: { peerId: "survivor", domain: "host-c", publicKey: receiver.publicKey }, anchorDomain: "host-a" };
+  const file = join(survivor, "copy.json");
+  await writeFile(file, JSON.stringify(copy), { mode: 0o600 });
+  await f.dispose();
+  await assert.rejects(stat(f.root), { code: "ENOENT" });
+  const restored = await restorePortableCheckpoint({ checkpoint: JSON.parse(await readFile(file, "utf8")),
+    identity: receiver, dataDir: survivor, expected });
+  assert.equal(verifyCheckpointReceipt(restored.receipt, expected).epoch, 2);
+  assert.equal(await git(restored.cwd, "rev-parse", "HEAD"), two.headSha);
+  assert.equal(await git(restored.cwd, "show", f.baseCommit + ":package.json"), "{}");
+  assert.equal(await git(restored.cwd, "show", one.headSha + ":src/one"), "epoch one");
+  assert.equal(await readFile(join(restored.cwd, "src/two"), "utf8"), "epoch two");
+});
+
+test("MS07-02: a worker must reject a secret before uploading the first milestone chunk", async t => {
+  const f = await fixture(t);
+  await f.plan();
+  const { worker, first } = await f.worker(f.a);
+  await edit(first.cwd, "leak", "api_key=do-not-send");
+  await assert.rejects(worker.onTurnSettled(first.agentId), { code: "FORBIDDEN" });
+  assert.equal(f.a.stats.calls.includes("anchor_put_artifact_chunk"), false);
+  await worker.abandonAttempt(first.agentId, "closed", { flushMilestone: false });
+});
+
+test("a first milestone exceeding the expanded-content cap reports milestone_oversize before upload", async t => {
+  const f = await fixture(t);
+  await f.plan();
+  const { first, worker, events } = await f.worker(f.a);
+  await edit(first.cwd, "large.txt", "a".repeat(8 * 1024 * 1024 + 1));
+  await worker.onTurnSettled(first.agentId);
+  assert.ok(events.some(event => event.type === "milestone_oversize"));
+  assert.equal(f.a.stats.calls.includes("anchor_put_artifact_chunk"), false);
+  await worker.abandonAttempt(first.agentId, "closed", { flushMilestone: false });
 });

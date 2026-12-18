@@ -7,9 +7,10 @@ import { get } from "node:http";
 import { join, isAbsolute } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { MeshError, AgentMeshClient, AnchorRpcClient, InstallationIdentity, startAnchorServer } from "../packages/mesh-core/dist/src/index.js";
+import { createPortableCheckpoint, restorePortableCheckpoint, verifyCheckpointReceipt,
+  MeshError, AgentMeshClient, AnchorRpcClient, InstallationIdentity, startAnchorServer } from "../packages/mesh-core/dist/src/index.js";
 import { generateAnchorNodeConfig } from "../packages/mesh-anchor/dist/src/config.js";
-import { runS3Cockpit } from "./step1d-chaos.mjs";
+import { runS3Cockpit, runS3Worker } from "./step1d-chaos.mjs";
 import { initStep2dRepo, runStep2dScenario, runStep2dWorker, runStep2dVerifier } from "./step2d-chaos.mjs";
 
 const sha = "e0f599ce0a39cba810b71718ae722f9818c27676b193576e28f33bf1962656cf";
@@ -224,32 +225,68 @@ async function lab(archive) {
   }).catch(() => { loss.operatorError = true; });
   const goal = await Promise.race([planned.promise, cockpit]);
   check(goal?.event === "goal_submitted");
-  let checkpoint;
-  async function attempt(p, dir, mode) {
-    // S3 polls indefinitely for work. Bound each worker in its own disposable process.
-    const args = [join(import.meta.dirname, "step1d-chaos.mjs"), "s3-worker",
-      "--node-dir", p.nodeDir, "--identity-dir", p.identityDir, "--anchor-peer", host.peer,
-      "--anchor-key", host.key, "--repo-dir", dir, "--work-dir", join(root, mode), "--mode", mode];
-    if (mode === "producer") args.push("--exit-after-milestones", "2");
-    const result = await promisify(execFile)(process.execPath, args, {
-      ...options(), signal: abort.signal, timeout: mode === "producer" ? 15000 : 50000
-    }).catch(error => error);
-    if (result.killed) loss.timedOut = true;
-    for (const line of result.stdout.trim().split("\n").filter(Boolean)) {
-      const row = JSON.parse(line);
-      check(row.goalId === goal.goalId && row.taskId === goal.taskId && row.epoch === (mode === "producer" ? 1 : 2));
-      if (row.event === "milestone_pushed" && mode === "producer") {
-        check(row.milestone === ++loss.milestones);
-        checkpoint = row.commit;
-      }
-      if (row.event === "milestone_restored") loss.restored = Boolean(checkpoint && checkpoint === row.commit);
-      if (row.event === "attempt_completed") loss.completed = true;
-    }
-    check(!(result instanceof Error));
+  const reader = new AgentMeshClient({ dataDir: op.nodeDir });
+  await reader.refresh();
+  const operator = new AnchorRpcClient({ client: reader, identity: await InstallationIdentity.open(op.identityDir),
+    anchorPeerId: host.peer, anchorPublicKey: host.key, serviceName: "anchor", credentialMode: "stock-v04" });
+  const readGoal = () => operator.getGoalState({ goalId: goal.goalId });
+  const replica = report.replica = { domains: "simulated", physicalProtection: "unproved" };
+  const store = join(op.identityDir, "replica");
+  await mkdir(store);
+  const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+  const nextStep = "Write src/step1d-m3.txt";
+  const pinsFile = join(store, "recovery-pins.json");
+  let parent = null, expected;
+  async function capture({ cwd, milestone }) {
+    phase = "portable_capture";
+    const state = await readGoal();
+    const task = state.tasks.find(t => t.taskId === goal.taskId);
+    const m = task?.latestMilestone;
+    const attempt = state.attempts.find(a => a.attemptId === m?.attemptId);
+    check(m && m.epoch === 1 && m.seq === loss.milestones + 1 && m.headSha === milestone.headSha &&
+      m.bundleDigest === milestone.bundleDigest && attempt?.workerPeerId === worker.peer && attempt.status === "running");
+    const name = "step1d-m" + m.seq + ".txt";
+    const bytes = await readFile(join(cwd, "src", name));
+    check(bytes.toString() === "Step 1D milestone " + m.seq + "\n");
+    const snapshot = await createPortableCheckpoint({
+      identity: await InstallationIdentity.open(worker.identityDir), domain: "lab-producer",
+      worker: { cwd, goal: state.goal, task, attempt }, parent,
+      taskSummary: "Committed " + name, decisions: [], checks: [{ input: name, result: "Exact content matched" }],
+      nextStep: m.seq === 1 ? "Write src/step1d-m2.txt" : nextStep,
+      artifacts: [{ name, bytes, digest: hash(bytes) }]
+    });
+    const { attemptId, epoch, seq, headSha } = m;
+    const position = { attemptId, epoch, seq, headSha, revision: snapshot.revision };
+    loss.milestones = seq;
+    if (seq === 1) { parent = position; return; }
+    check(seq === 2 && parent && parent.attemptId === attemptId);
+    check(state.goal.goalId === goal.goalId && task.repoId === "lab/owner" && task.baseCommit === baseCommit &&
+      task.writeScope.join() === "src");
+    expected = { ...position, parent, goalId: state.goal.goalId, taskId: task.taskId, repoId: task.repoId,
+      baseCommit: task.baseCommit, writeScope: task.writeScope, anchorDomain: "lab-anchor",
+      producer: { peerId: worker.peer, domain: "lab-producer" }, receiver: { peerId: op.peer, domain: "lab-operator" } };
+    // Pin the authenticated assignment separately before receiving any replica bytes.
+    await writeFile(pinsFile, JSON.stringify({ ...expected, producerHash: hash(worker.key), receiverHash: hash(op.key) }),
+      { mode: 0o600, flag: "wx" });
+    phase = "portable_transfer";
+    const wire = JSON.stringify(snapshot);
+    check(!wire.includes(attempt.leaseId));
+    const { digest } = await rpc.uploadBlob({ goalId: goal.goalId, taskId: goal.taskId, bytes: Buffer.from(wire) });
+    const copy = await operator.downloadBlob({ goalId: goal.goalId, digest, maxBytes: 1024 * 1024 });
+    check(hash(copy) === digest);
+    await writeFile(join(store, "m2.json"), copy, { flag: "wx" });
+    replica.transfer = "signed-mesh-blob";
   }
+
   phase = "owner_checkpoints";
-  await attempt(worker, repoDir, "producer");
-  check(loss.milestones === 2 && checkpoint);
+  // Bound polling by shutting down only this lab's producer socket on timeout.
+  const deadline = setTimeout(() => { loss.timedOut = true; void stop(worker.child); }, 15000);
+  try {
+    const produced = await runS3Worker({ ...opts(worker), mode: "producer", exitAfterMilestones: 2,
+      onMilestone: capture });
+    check(!loss.timedOut && produced.ok && produced.epoch === 1 && produced.goalId === goal.goalId &&
+      produced.taskId === goal.taskId && loss.milestones === 2 && expected);
+  } finally { clearTimeout(deadline); }
   phase = "creator_loss";
   const victims = [worker.child, server];
   for (const child of victims) check(children.has(child) && child.kill("SIGKILL"));
@@ -259,7 +296,19 @@ async function lab(archive) {
   let accepted, survivingRouter;
   phase = "standby_resume";
   try {
-    await attempt(verifier, standbyDir, "resumer");
+    const result = await promisify(execFile)(process.execPath, [
+      join(import.meta.dirname, "step1d-chaos.mjs"), "s3-worker",
+      "--node-dir", verifier.nodeDir, "--identity-dir", verifier.identityDir, "--anchor-peer", host.peer,
+      "--anchor-key", host.key, "--repo-dir", standbyDir, "--work-dir", join(root, "resumer"), "--mode", "resumer"
+    ], { ...options(), signal: abort.signal, timeout: 50000 }).catch(error => error);
+    if (result.killed) loss.timedOut = true;
+    for (const line of result.stdout.trim().split("\n").filter(Boolean)) {
+      const row = JSON.parse(line);
+      check(row.goalId === goal.goalId && row.taskId === goal.taskId && row.epoch === 2);
+      if (row.event === "milestone_restored") loss.restored = expected.headSha.slice(0, 12) === row.commit;
+      if (row.event === "attempt_completed") loss.completed = true;
+    }
+    check(!(result instanceof Error));
     check(loss.restored && loss.completed);
     phase = "owner_acceptance";
     accepted = await cockpit;
@@ -273,11 +322,6 @@ async function lab(archive) {
   }
   check(loss.survivingRouter);
   phase = "accepted_goal_read";
-  const reader = new AgentMeshClient({ dataDir: op.nodeDir });
-  await reader.refresh();
-  const operator = new AnchorRpcClient({ client: reader, identity: await InstallationIdentity.open(op.identityDir),
-    anchorPeerId: host.peer, anchorPublicKey: host.key, serviceName: "anchor", credentialMode: "stock-v04" });
-  const readGoal = () => operator.getGoalState({ goalId: goal.goalId });
   const state = await readGoal();
   const task = state.tasks.find(t => t.taskId === goal.taskId);
   check(state.goal.goalId === goal.goalId && state.goal.status === "completed" &&
@@ -312,6 +356,41 @@ async function lab(archive) {
     attached?.length === 1 && attached[0] === survivingRouter;
   check(gap.routerAttached);
   gap.observed = true;
+
+  phase = "portable_m2_restore";
+  expected = undefined;
+  parent = null;
+  for (const dir of [repoDir, standbyDir, join(root, "work"), join(root, "resumer"),
+    worker.nodeDir, worker.identityDir, host.nodeDir, host.identityDir]) {
+    await rm(dir, { recursive: true });
+  }
+  replica.sourceReposRemoved = true;
+  const { producerHash, receiverHash, ...pins } = JSON.parse(await readFile(pinsFile, "utf8"));
+  const identity = await InstallationIdentity.open(op.identityDir);
+  const checkpoint = JSON.parse(await readFile(join(store, "m2.json"), "utf8"));
+  const producerKey = checkpoint?.manifest?.producer?.publicKey;
+  check(typeof producerKey === "string" && producerKey.length > 0);
+  check(hash(producerKey) === producerHash && hash(identity.publicKey) === receiverHash);
+  expected = { ...pins, producer: { ...pins.producer, publicKey: producerKey },
+    receiver: { ...pins.receiver, publicKey: identity.publicKey } };
+  replica.pinsReloaded = true;
+  const restored = await restorePortableCheckpoint({ expected, dataDir: join(store, "restore"), identity, checkpoint });
+  const { cwd, manifest, artifacts, receipt } = restored;
+  const git = (...args) => run("/usr/bin/git", ["-C", cwd, "-c", "core.hooksPath=/dev/null", ...args]);
+  check(await git("rev-parse", "HEAD") === expected.headSha);
+  check(await git("rev-parse", "HEAD^") === expected.parent.headSha);
+  check(await git("show", expected.baseCommit + ":src/step2d-target.txt") === "INIT");
+  for (const n of [1, 2]) check(await readFile(join(cwd, "src", "step1d-m" + n + ".txt"), "utf8") ===
+    "Step 1D milestone " + n + "\n");
+  check(manifest.goal.objective === "Step 1D failover chaos verification" && manifest.taskId === expected.taskId &&
+    manifest.taskSummary === "Committed step1d-m2.txt" && manifest.nextStep === nextStep);
+  const digest = hash(Buffer.from("Step 1D milestone 2\n"));
+  check(manifest.artifacts?.length === 1 && artifacts?.length === 1);
+  check(manifest.artifacts[0]?.digest === digest && typeof artifacts[0]?.path === "string" && artifacts[0].path.length > 0);
+  check(hash(await readFile(artifacts[0].path)) === digest);
+  check(verifyCheckpointReceipt(receipt, expected).revision === expected.revision);
+  check(!("leaseToken" in restored) && !("leaseId" in manifest) && !await git("for-each-ref", "refs/agentmesh/accepted"));
+  Object.assign(replica, { restoredMilestone: 2, receiptVerified: true, executionAuthority: false });
 }
 
 process.umask(0o077);
