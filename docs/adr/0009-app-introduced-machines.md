@@ -2,7 +2,7 @@
 
 **Accepted · 2026-12-16 · Design target, not implemented. Supersedes [ADR-0006](0006-consent-based-machine-connections.md) once delivered. Scope amended by [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md) (2026-12-17, Phases 1–3 target).**
 
-Paseo app introduction is retained as a fast-path onboarding UX for Paseo hosts, not an exclusive discovery wall: under [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md), Plane 2 also admits non-Paseo `acp://` headless workers and `a2a://` experts on the owner's `google/agentmesh`. [ADR-0011](0011-hub-free-paseo-collaboration.md) was rejected and superseded by [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md).
+Paseo app introduction provides fast-path machine pairing for already-enrolled Paseo hosts, not an exclusive discovery wall or enrollment mechanism: under [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md), Plane 2 also admits non-Paseo `acp://` headless workers and `a2a://` experts on the owner's `google/agentmesh`. [ADR-0011](0011-hub-free-paseo-collaboration.md) was rejected and superseded by [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md). App introduction establishes machine relationship only; it cannot enroll a host or approve a first project or task ([PRD FR-8.3](../product/prd.md#fr-8-setup-config-generation--diagnostics)).
 
 ## Context
 
@@ -10,7 +10,7 @@ Paseo app introduction is retained as a fast-path onboarding UX for Paseo hosts,
 
 ## Decision
 
-1. **Adding a host to the app is the trust decision.** A *mesh machine* is a host running this plugin that a Paseo app has introduced to the other mesh machines it is connected to. There is no separate connect, accept, trust level or per-machine project sharing. A host someone else added to your app counts the same as your own.
+1. **Adding a host to the app establishes the machine relationship only.** A *mesh machine* is an already-enrolled host running this plugin that a Paseo app has introduced to the other mesh machines it holds. There is no extra machine-level connect, accept, trust screen, or per-machine trust tier between hosts in the same app, and a host someone else added to your app counts the same as your own. App introduction cannot itself enroll a node into `google/agentmesh`, replace pre-enrolled or external nodes, or approve a particular first project or task ([PRD FR-8.3](../product/prd.md#fr-8-setup-config-generation--diagnostics)).
 2. **Introduction exchanges identities, never credentials.** Each plugin installation in the app registers itself in a registry on `globalThis`. The installation for one host reads another host's mesh peer ID and Paseo server ID through that host's own plugin RPC, then asks both hosts to record each other. Both hosts confirm the peer IDs with the existing mesh challenge. No daemon password, relay key or pairing link leaves its host.
 3. **Fallback with supported APIs only.** If the registry is unavailable, a host matches app hosts from `useHosts()` against mesh peers that report the same server ID and sends an introduction request. The other host raises a Paseo notification in the same app; opening it calls that host's own RPC to accept. A peer that only claims a server ID cannot produce that notification in the user's app.
 4. **The bridge admits only mesh machines.** Remote inspection, task, recovery, callback and A2A operations require the authenticated caller to be a mesh machine on the receiving host. Anything else fails closed with an actionable error. Local callers are unchanged.
@@ -19,8 +19,8 @@ Paseo app introduction is retained as a fast-path onboarding UX for Paseo hosts,
 
 ## Consequences
 
-- No trust screen or tap is needed for machines the app already holds. The first introduction requires the app to be open with both hosts online. A headless machine must be added to the app first.
-- Any mesh machine can dispatch work to any other. Run approval, provider permission prompts and the launch mode chosen per team member remain the controls; there is no machine-level trust level.
+- No extra machine-level trust screen or tap is needed for already-enrolled machines the app holds; introduction establishes only the machine relationship and never performs mesh enrollment. The first introduction requires the app to be open with both hosts online, and a headless machine must be added to the app first.
+- Once related, mesh machines do not gain automatic permission for a particular first project or task: explicit first-use project and execution approval ([PRD FR-8.3](../product/prd.md#fr-8-setup-config-generation--diagnostics)), run approval, provider permission prompts, and per-member launch modes govern execution, with no machine-level trust level.
 - The registry depends on undocumented app behavior. Introduction reports when it is unavailable and uses the notification fallback; existing mesh machines keep working.
 - Phone apps should work because no stored host list is read, but this is unverified.
 - ADR-0006's offers, trust levels, per-pair shares and repository fingerprints are removed once this ships. Relationships between hosts in the same app become mesh machines; their trust levels and shares are discarded.

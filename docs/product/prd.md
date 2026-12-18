@@ -1,10 +1,10 @@
 # Product Requirements Document — Agent Mesh Bridge (`agentmesh`)
 
-- **Status:** M1–M3 features under local verification; Phase 1 Always-On Delivery Anchor (`#77`–`#79`, `#3` Anchor/Cloudflare separate-NAT, `#56` isolated package check, `16` Anchor tools) implemented and live two-Mac Step 1D verified at `44a2300` ([evidence](../architecture/design.md#step-1d-live-two-mac-chaos-evidence-2026-12-17)). Cross-platform discovery is governed by [ADR-0004](../adr/0004-cross-platform-discovery.md); Phase 2 (`#82`–`#84`, D1–D4 confirmed design target with Step 2A `#82` in progress — not yet implemented or live-verified) and Phase 3 target delivery architecture are governed by [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md).
+- **Status:** M1–M3 features under local verification; Phase 1 Always-On Delivery Anchor (`#77`–`#79`, `#3` Anchor/Cloudflare separate-NAT, `#56` isolated package check, `16` Anchor tools) is live two-Mac Step 1D verified at `44a2300` ([evidence](../architecture/design.md#step-1d-live-two-mac-chaos-evidence-2026-12-17)). Phase 2 (`#82`–`#84`, `19` Anchor tools, D1–D4) is implemented locally on `3fd2627` without live two-Mac sign-off (`V2–V7` and `#55` pending); Phase 3 remains target architecture under [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) and [ADR-0004](../adr/0004-cross-platform-discovery.md). **First-use priority ([§7](#revised-p0-first-delivery-roadmap-target)):** UI-only onboarding from clean Macs (`P0`–`P4` target, distinct from the current Git preview) comes before live `V2–V7` / `P6`.
 - **Target v1 Platform:** Paseo (`>=0.21.3`, desktop/standalone/Docker daemon + Desktop/Web/Mobile clients)
 - **Underlying Mesh Transport:** [google/agentmesh](https://github.com/google/agentmesh) (`v0.4.0+`, pinned at `2cd63a2` — `agentmesh-node`, `agentmesh-one` / control plane + router)
 - **Future Platforms (v2+):** Orca (`trusted-worker` plugin), standalone headless CLI adapter
-- **Last Updated:** 2026-12-17
+- **Last Updated:** 2026-12-18
 
 ---
 
@@ -44,7 +44,8 @@ The [Agent Mesh redesign](../specs/mesh-team-redesign.md) makes the run the unit
 | Distribution (#16) and acceptance (#17) | Standalone npm packaging, live delegation, permission denial, queued wakeups and external A2A passed. [Release checks](../architecture/design.md#two-mac-release-checks-for-17) remain incomplete. | Release |
 | `@agentmesh/orca` (`trusted-worker` adapter) | Deferred to v2 | M4 |
 | Delivery Anchor & autonomous failover ([ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md)) | Phase 1 Delivery Anchor (`16` MCP tools), stock `v0.4.0` compat, Class A failover, and Class B guardrails live two-Mac verified across S1–S7 at `44a2300` ([evidence](../architecture/design.md#step-1d-live-two-mac-chaos-evidence-2026-12-17)). | Phase 1 |
-| Autonomous verification, bounded repair & Paseo Cockpit UI (`#82`–`#84`) | Confirmed design target (`ADR-0012` D1–D4, target `19` Anchor MCP tools); Step 2A (`#82`) in progress (`#83`, `#84` blocked); not yet implemented or live-verified. | Phase 2 |
+| Autonomous verification, bounded repair & Paseo Cockpit UI (`#82`–`#84`) | Implemented locally on `3fd2627` (`19` Anchor tools, D1–D4); live two-Mac verification (`Step 2D` `V2–V7`) and `#55` visual sign-off pending. | Phase 2 |
+| Zero-terminal first-use onboarding (`P0`–`P4`) | **Target requirement (`FR-8.3`); not yet implemented.** Distinct from the current `paseo-plugin` Git preview (requires manual node setup) and single-host proofs; clean two-Mac `P4` gate pending `P0`–`P3`. | P0–P4 |
 
 ### Post-release priorities
 
@@ -174,6 +175,7 @@ The following platform journeys support those outcomes.
   - Paseo plugin version & `requirements.paseo` compatibility
   - Optional Tailscale / Paseo relay readiness for hybrid pairing.
 - **FR-8.2:** Guide operators through installing and rotating node and client credentials. Keep keys and tokens outside Paseo settings, generated snippets, RPC responses and logs. Report the failed setup step and how to correct it.
+- **FR-8.3 (Target — Zero-terminal first-use lifecycle, `P0`–`P4`):** From two clean Macs with only Paseo installed, users MUST complete first use through the UI — **trusted node acquisition -> first network creation or join -> verified peer -> explicit project and execution approval -> real first task result** — with zero terminal commands, manual file paths, or manual daemon maintenance. Preserve identities, grants, and history across update, rollback, reboot, and roaming network changes; manage only plugin-owned services and binaries (uninstall stops only owned services) while preserving pre-enrolled and external installations untouched; protect all credentials outside UI/logs/discovery; and fail closed with an **actionable failure-recovery UI**. [ADR-0009](../adr/0009-app-introduced-machines.md) app introduction establishes the machine relationship only and cannot enroll a node or approve a first project/task. *(Specific distribution, bootstrap/relay, and supervision choices remain open pending P0.)*
 
 ### FR-9 — Teams and continuity across machines (post-release)
 
@@ -236,14 +238,26 @@ The [redesign delivery order](../specs/mesh-team-redesign.md#delivery-order-and-
 
 ### Target Delivery Phases (Phase 0–3 under [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md))
 
-*Phase 1 (`16` Anchor tools) is implemented and live two-Mac Step 1D verified across S1–S7 at `44a2300` ([evidence](../architecture/design.md#step-1d-live-two-mac-chaos-evidence-2026-12-17)). Phase 2 (`#82`–`#84`, D1–D4) is a confirmed design target with Step 2A (`#82`) in progress (not yet implemented or live-verified); Phase 3 remains target scope. Historical `M0`–`M4` and `#17` release criteria remain intact above.*
+*Phase 1 (`16` Anchor tools) is live two-Mac Step 1D verified across S1–S7 at `44a2300` ([evidence](../architecture/design.md#step-1d-live-two-mac-chaos-evidence-2026-12-17)). Phase 2 (`#82`–`#84`, `19` Anchor tools, D1–D4) is implemented locally on `3fd2627` without live two-Mac sign-off (`V2–V7` and `#55` pending); Phase 3 remains target scope. Historical `M0`–`M4` and `#17` release criteria remain intact above.*
 
 | Phase | Scope | Target Exit Criteria |
 | :--- | :--- | :--- |
 | **Phase 0 — Architecture Calibration** | Canonical docs, ADRs (`0005`, `0007`–`0009`, `0011`, `0012`), PRD, design, and acceptance gates aligned to Three-Plane Delivery Anchor architecture on clean `9237b84`. | Docs synced cleanly; `PL-02` acceptance harness passes; zero unverified Phase 1–3 code claims. |
 | **Phase 1 — Delivery Anchor Kernel & Stock `v0.4.0` Compat** | Always-On Delivery Anchor (`16` MCP tools) co-located with `agentmesh-one`, authoritative Goal/Run/Task/Attempt state, monotonic fencing epochs, heartbeat leases, off-device `refs/agentmesh/<run>/<task>/<attempt>`, `<512 KiB` SHA-256 chunks, durable `(sender, requestId)` dedup, and stock `v0.4.0` (`X-Peer-Id` + Anchor-signed tokens) compatibility. | **Live-verified (`44a2300`, Step 1D S1–S7):** Stock `google/agentmesh` `v0.4.0` nodes execute anchored tasks without custom Go patches; chunked transfers, Class A failover, and Class B guardrails pass across separate NATs. |
-| **Phase 2 — Autonomous Verification, Bounded Repair & Cockpit UI (`#82`–`#84`, Step 2A in progress)** | **Step 2A (`#82`):** `19`-tool Anchor state machine (`+anchor_claim_verification`, `+anchor_submit_verdict`, `+anchor_list_workers`), `LeaseToken.role` (`execution \| verification`), `verifying` lease watchdog, D2 `prefer_different_peer` (`same_peer_fresh_worktree` / `strict_different_peer`), D3 `maxRepairRounds = 2` (`(maxRepairRounds + 1) * maxAttempts` + `maxWallClockMs`), and 5-kind `anchor_resolve_escalation`. **Step 2B (`#83`, blocked by `#82`):** Paseo Bridge `hybrid` isolated-worktree `argv` verifier (`shell: false`, hooks disabled, optional agent review; `command_only`/`agent_only`) + Cockpit evidence/worker RPCs. **Step 2C (`#84`, blocked by `#83`):** Paseo `MeshScreen` `Cockpit` default primary tab (`Cockpit \| Overview \| Teams \| Machines \| Settings`), `{ goalId, escalationId }` deep links, 5-kind exception inbox, and `settings.tsx` Anchor config/identity card. | Independent verifier favors a different peer (`same_peer_fresh_worktree` marked when sole worker), runs clean isolated checks without shell injection/hooks, drives bounded repair (`<= 2` rounds), resolves all 5 escalation kinds, and passes Seam 1/2 + live multi-Mac Cockpit verification. *(Target; not yet implemented or live-verified.)* |
+| **Phase 2 — Autonomous Verification, Bounded Repair & Cockpit UI (`#82`–`#84`)** | `19`-tool Anchor verification state machine (`anchor_claim_verification`, `anchor_submit_verdict`, `anchor_list_workers`), `LeaseToken.role`, `verifying` watchdog, D2 `prefer_different_peer`, D3 `maxRepairRounds = 2`, 5-kind `anchor_resolve_escalation`, D1 `hybrid` isolated-worktree `argv` verifier, and D4 `Cockpit` UI (`Cockpit \| Overview \| Teams \| Machines \| Settings`). | Implemented locally on `3fd2627`; live two-Mac `Step 2D` (`V2–V7`) and `#55` Cockpit visual sign-off pending after `P0`–`P4`. |
 | **Phase 3 — Pluggable Plane 3 Teams & Multi-Node Admission** | Pluggable Persistent Agent Teams ([ADR-0008](../adr/0008-persistent-agent-teams.md)) over Plane 2 kernel, non-Paseo `acp://`/`a2a://` worker admission, Class B `egress://` policy hardening, and live multi-machine power-loss/partition acceptance. | Multi-machine live failover passes across Paseo, headless Linux/GPU `acp://`, and `a2a://` peers; partitioned workers cannot mutate Class B `egress://` targets. *(Target; not yet implemented.)* |
+
+### Revised P0-First Delivery Roadmap (Target)
+
+*Sequences UI-only clean-machine onboarding (`P0`–`P4`) ahead of live `V2–V7` (`Step 2D`) and `P6`. Separates required capabilities from Git preview installs and single-host vs. live clean-Mac evidence.*
+
+| Stage | Required Scope | Verification / Live Evidence Boundary |
+| :--- | :--- | :--- |
+| **P0 — Minimal Vertical Proof** | Validate SDK boundaries, trusted node acquisition, network bootstrap/join, separate-NAT transport, and credential/trust isolation before building managed automation. | Vertical proof records feasibility and constraints; concrete mechanism choices stay open until P0 settles them. |
+| **P1 — Owned Runtime Lifecycle** | Acquire and supervise only owned services/binaries (uninstall stops only owned services); preserve external installations, identity, grants, and history across update, rollback, reboot, and roaming; protect credentials and fail closed. | Automated single-host tests verify lifecycle safety and isolation against external nodes. *(Does not satisfy P4 live evidence.)* |
+| **P2–P3 — Guided First-Use UI & First Task** | Zero-terminal UI for node acquisition, network create/join, verified peer, explicit project/execution approval, real first task result, and actionable failure-recovery UI (keeping [ADR-0009](../adr/0009-app-introduced-machines.md) separate from enrollment and project approval). | Automated single-host Seam 1/2 UI/bridge proofs pass with zero leaked credentials or manual paths. *(Does not satisfy P4 live evidence.)* |
+| **P4 — Real Two-Mac Clean-Machine Gate** | End-to-end UI-only run from two clean Macs with only Paseo installed, plus continuity across reboot, roaming, update/rollback, and clean uninstall. | Live evidence required on two physical Macs (distinct from Git preview package startup or simulated harnesses). |
+| **V2–V7 / P6 — Step 2D Live Chaos & Rollout** | Live two-Mac `Step 2D` verification (`V2–V7`) and follow-on rollout (`P6`). | Executed after `P0`–`P4`; live observations recorded separately from local `#82`–`#84` tests. |
 
 ---
 

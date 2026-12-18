@@ -76,6 +76,15 @@ See the [implementation gap analysis at 0d319bc](../architecture/implementation-
 - **Phase 3 — Multi-Node Admission & Class B `egress://` Hardening (target, not yet implemented):**
   - Class B mutations (PRs, merges, deploys) enforce Anchor epoch, short-lived attenuated Biscuit credentials, and `egress://` policy end-to-end; non-Paseo `acp://` headless workers and `a2a://` experts join the owner's mesh alongside Paseo app-introduced hosts.
 
+### First-use zero-terminal onboarding & P0-first gates (Target)
+
+*Target criteria for [PRD FR-8.3](../product/prd.md#fr-8-setup-config-generation--diagnostics) and the [revised roadmap](../product/prd.md#revised-p0-first-delivery-roadmap-target), keeping the 56-criterion BDD inventory unchanged. Distinguish **required gates** from **live evidence**: current `paseo-plugin` Git preview (package startup only) and automated single-host proofs (`P1`–`P3`) cannot substitute for the live clean-Mac `P4` gate.*
+
+- **P0 (Minimal Vertical Proof — Target):** Exercises SDK boundaries, trusted node acquisition, network bootstrap/join, separate-NAT transport, and credential isolation before P1; records constraints without locking speculative mechanisms.
+- **P1–P3 (Managed Runtime & UI — Automated Single-Host Proof):** Verifies in host harnesses that: (1) uninstall stops only owned services while external installations, identities, grants, and history survive update, rollback, reboot, and roaming; (2) fail-closed acquisition/enrollment/credential/peer/policy errors render an **actionable failure-recovery UI** with zero leaked secrets; (3) [ADR-0009](../adr/0009-app-introduced-machines.md) establishes only machine relationship (separate from enrollment and project/task approval); and (4) UI completes acquisition -> network create/join -> verified peer -> explicit project/execution approval -> first task with zero terminal/path/daemon steps.
+- **P4 (Real Two-Mac Clean-Machine Gate — Required Live Evidence):** Two clean Macs with only Paseo installed pass the full UI-only journey plus reboot, roaming, update/rollback preservation, and owned-only uninstall without terminal use, path entry, or manual daemon maintenance.
+- **V2–V7 / P6 (Post-P4 Live Verification):** Live Step 2D scenarios (`V2–V7`) and rollout (`P6`) execute after `P0`–`P4`; simulated local runs on `#82`–`#84` never substitute for live `V2–V7` evidence.
+
 ### Persistent teams
 
 [Team scenarios](bdd/teams.feature)
