@@ -56,7 +56,7 @@ function pending(client: Pending) {
   }
   if (client === "LEGACY_HUB_UNAVAILABLE") return { ready: false as const, error: {
     code: client,
-    message: "Couldn’t reach your original mesh hub or router. Your saved identity and permissions are unchanged; Agent Mesh will retry automatically when the network returns.",
+    message: "Couldn’t reach your original mesh hub or router. Your saved identity and permissions are unchanged. Agent Mesh will retry automatically when the network returns.",
   } };
   if (client === "INSTALL_FAILED" || client === "PRIVATE_UNAVAILABLE") return { ready: false as const, error: {
     code: client, message: client === "INSTALL_FAILED"

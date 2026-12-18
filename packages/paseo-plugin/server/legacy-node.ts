@@ -138,7 +138,7 @@ export class LegacyNode {
   private session?: Session;
   private peer?: string;
   private stateFailure?: LegacyNodeFailure;
-  private blocked = false;
+  private isBlocked = false;
   private attempt = 0;
   private retryTimer?: ReturnType<typeof setTimeout>;
   private lastAttemptEndedAt = 0;
@@ -148,6 +148,7 @@ export class LegacyNode {
   get peerId(): string | undefined { return this.peer; }
   get failure(): LegacyNodeFailure | undefined { return this.stateFailure; }
   get running(): boolean { return !!this.session; }
+  get blocked(): boolean { return this.isBlocked; }
 
   private clearTimer() {
     if (!this.retryTimer) return;
@@ -156,6 +157,7 @@ export class LegacyNode {
   }
 
   noteReady() {
+    if (this.isBlocked) return;
     this.clearTimer();
     this.attempt = 0;
     if (!this.session) this.stateFailure = undefined;
@@ -163,7 +165,7 @@ export class LegacyNode {
 
   retry() {
     if ((this.stateFailure === "LEGACY_HUB_UNAVAILABLE" || this.stateFailure === "INSTALL_FAILED") &&
-        !this.job && !this.session && !this.blocked && this.lastOptions) {
+        !this.job && !this.session && !this.isBlocked && this.lastOptions) {
       this.clearTimer();
       this.ensure(this.lastOptions, true);
     }
@@ -180,7 +182,7 @@ export class LegacyNode {
     this.session = undefined;
     this.peer = undefined;
     this.stateFailure = undefined;
-    this.blocked = false;
+    this.isBlocked = false;
     this.attempt = 0;
     this.lastAttemptEndedAt = 0;
     this.lastOptions = undefined;
@@ -194,7 +196,7 @@ export class LegacyNode {
   ensure(options: LegacyNodeOptions, force = false) {
     this.lastOptions = options;
     if (process.platform !== "darwin" || process.arch !== "arm64") return;
-    if (this.job || this.session || this.blocked) return;
+    if (this.job || this.session || this.isBlocked) return;
     if (!force && (this.retryTimer || Date.now() - this.lastAttemptEndedAt < COOLDOWN_MS)) return;
     this.clearTimer();
 
@@ -236,7 +238,13 @@ export class LegacyNode {
 
       let session: Session;
       try {
-        session = await startLegacyNode({ dataDir: options.dir, nodePath, signal, config: options.config });
+        session = await startLegacyNode({
+          dataDir: options.dir,
+          nodePath,
+          signal,
+          config: options.config,
+          canStart: checkSignal => eligible(options.dir, options.config, checkSignal),
+        });
       } catch (error) {
         if (signal.aborted || this.controller !== controller) return;
         if (error instanceof MeshError && error.code === "UNREACHABLE") {
@@ -244,7 +252,7 @@ export class LegacyNode {
           this.scheduleRetry(options, controller);
         } else {
           this.stateFailure = "EXTERNAL_PROFILE_UNVERIFIED";
-          this.blocked = true;
+          this.isBlocked = true;
         }
         options.onChange();
         return;
@@ -258,6 +266,16 @@ export class LegacyNode {
       this.peer = session.peerId;
       this.stateFailure = undefined;
       this.attempt = 0;
+      const onExit = () => {
+        if (signal.aborted || this.controller !== controller || this.session !== session) return;
+        this.clearTimer();
+        this.session = undefined;
+        this.peer = undefined;
+        this.isBlocked = true;
+        this.stateFailure = "EXTERNAL_PROFILE_UNVERIFIED";
+        options.onChange();
+      };
+      void session.done.then(onExit, onExit);
       options.onChange();
     })().finally(() => {
       if (this.job === done) this.job = undefined;

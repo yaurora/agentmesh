@@ -62,17 +62,7 @@ export function registerBridge(server: PluginServerContext) {
   let generation = 0;
   let pending = Promise.resolve();
 
-  function update(state?: PluginSettingsState<typeof meshSettings.schema>) {
-    const current = ++generation;
-    failure = undefined;
-    selectedDir = undefined;
-    rejectedAddress = false;
-    install?.abort();
-    install = undefined;
-    const retiring = managed;
-    const repairing = repair.cancel();
-    const retiringLegacy = legacyNode.cancel();
-    managed = undefined;
+  function detachActive() {
     a2a?.dispose();
     a2a = undefined;
     tasks?.stop();
@@ -86,6 +76,21 @@ export function registerBridge(server: PluginServerContext) {
     const closing = bridge?.close();
     bridge = undefined;
     client = undefined;
+    return Promise.all([closing, stopped, stoppedMachines]);
+  }
+
+  function update(state?: PluginSettingsState<typeof meshSettings.schema>) {
+    const current = ++generation;
+    failure = undefined;
+    selectedDir = undefined;
+    rejectedAddress = false;
+    install?.abort();
+    install = undefined;
+    const retiring = managed;
+    const repairing = repair.cancel();
+    const retiringLegacy = legacyNode.cancel();
+    managed = undefined;
+    const detached = detachActive();
     values = state?.status === "ready" ? state.values : undefined;
     if (values?.exposeRawMeshMcp) rawMcp.configure(values);
     notifyState();
@@ -94,9 +99,7 @@ export function registerBridge(server: PluginServerContext) {
       await repairing;
       await retiringLegacy;
       await retiring?.stop();
-      await closing;
-      await stopped;
-      await stoppedMachines;
+      await detached;
       if (current !== generation) return;
       if (state?.status !== "ready") {
         if (state) client = null;
@@ -208,25 +211,33 @@ export function registerBridge(server: PluginServerContext) {
       };
       const onLegacyChange = () => {
         if (current !== generation) return;
+        if (legacyNode.blocked) {
+          failure = "EXTERNAL_PROFILE_UNVERIFIED";
+          const detached = detachActive();
+          pending = pending.then(() => detached.then(() => {}, () => {}));
+          notifyState();
+          return;
+        }
         if (legacyNode.running) void client?.refresh().catch(() => {});
         notifyState();
       };
       client.start(async () => {
-        if (legacy && current === generation) {
-          const rejected = client?.status().ready ? false : await lastAddressRejection(dir);
-          if (current !== generation) return;
+        if (current !== generation || legacyNode.blocked || !client) return;
+        if (legacy) {
+          const rejected = client.status().ready ? false : await lastAddressRejection(dir);
+          if (current !== generation || legacyNode.blocked || !client) return;
           rejectedAddress = rejected;
         }
-        if (autoLegacy && current === generation) {
-          if (client?.status().ready) {
+        if (autoLegacy) {
+          if (client.status().ready) {
             legacyNode.noteReady();
           } else if (rejectedAddress || repair.renewed) {
             void legacyNode.cancel();
-          } else if (client?.status().error?.code === "UNREACHABLE") {
+          } else if (client.status().error?.code === "UNREACHABLE") {
             legacyNode.ensure({ dir, pluginDir: dataDir, config: legacyConfig, onChange: onLegacyChange });
           }
         }
-        if (current === generation) {
+        if (current === generation && !legacyNode.blocked) {
           for (const listener of listeners) listener();
           notifyState();
         }
@@ -330,6 +341,7 @@ export function registerBridge(server: PluginServerContext) {
     },
     get discoveryClient() {
       if (!repair.renewed && rejectedAddress && client?.status().error?.code === "UNREACHABLE") return "NODE_ADDRESS_MISMATCH" as const;
+      if (legacyNode.blocked && legacyNode.failure) return legacyNode.failure;
       if (managed && client) {
         const status = client.status();
         if (status.ready ? status.localPeerId !== managed.peerId : status.error?.code === "UNREACHABLE") {
