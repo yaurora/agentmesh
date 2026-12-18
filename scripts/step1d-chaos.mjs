@@ -348,6 +348,7 @@ export async function runS3Worker(o) {
       const m = await worker.onTurnSettled(agentId);
       check(m && m.headSha === await git(cwd, "rev-parse", "HEAD"));
       emit("milestone_pushed", { milestone: n, seq: m.seq, commit: m.headSha.slice(0, 12) });
+      await o.onMilestone?.({ cwd, milestone: m });
     }
     if (resume) {
       const result = await worker.completeAttempt(agentId, { outcome: "completed", checksPassed: true });

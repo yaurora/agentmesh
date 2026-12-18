@@ -29,6 +29,28 @@ async function initRepo(dir: string) {
   return git(dir, ["rev-parse", "HEAD"]);
 }
 
+test("bundle creation disables hooks even when Git ignores environment config", {
+  skip: process.platform === "win32",
+}, async t => {
+  const worker = await mkdtemp(join(tmpdir(), "mesh-bundle-hooks-"));
+  t.after(() => rm(worker, { recursive: true, force: true }));
+  const base = await initRepo(worker);
+  await writeFile(join(worker, "app.txt"), "change");
+  await git(worker, ["commit", "-am", "change"]);
+  const head = await git(worker, ["rev-parse", "HEAD"]);
+  await git(worker, ["config", "core.hooksPath", worker]);
+  await writeFile(join(worker, "reference-transaction"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  // Simulate Git versions that predate GIT_CONFIG_COUNT.
+  await writeFile(join(worker, "git"), '#!/bin/sh\nunset GIT_CONFIG_COUNT\nPATH=${PATH#*:}\nexec git "$@"\n', { mode: 0o700 });
+  const path = process.env.PATH;
+  try {
+    process.env.PATH = worker + ":" + path;
+    assert.equal((await createGitBundle(worker, base, head)).head, head);
+  } finally {
+    process.env.PATH = path;
+  }
+});
+
 test("Git bundle transfers commits strictly into refs/agentmesh/<run>/<task>, tolerates duplicates, and rejects corruption or oversize", async t => {
   const worker = await mkdtemp(join(tmpdir(), "mesh-bundle-w-"));
   const receiver = await mkdtemp(join(tmpdir(), "mesh-bundle-r-"));
