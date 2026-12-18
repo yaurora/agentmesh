@@ -139,9 +139,15 @@ async function fixture(t, { explicit = false, invalid, offline = false, follower
             if (follower.offline) throw new core.MeshError("UNREACHABLE", "CANARY https://hub.local " + home);
             if (follower.stale) await rm(socket);
             await listen();
-            return { peerId: "original-peer", async stop() {
+            const done = Promise.withResolvers();
+            async function finish(unexpected) {
+              if (node.server.listening) await new Promise(resolve => node.server.close(resolve));
+              done.resolve(unexpected);
+            }
+            follower.refuseRespawn = () => finish(true);
+            return { peerId: "original-peer", done: done.promise, async stop() {
               stops.push(options);
-              await new Promise(resolve => node.server.close(resolve));
+              await finish(false);
             } };
           } : deny("legacy start"),
           repairLocalEnrollment: repair ? async options => {
@@ -392,6 +398,22 @@ test("lost job with offline hub keeps the original binding and retries without p
   await t.waitFor(async () => assert.deepEqual(await f.host.rpc("mesh.status"), ready), { timeout: 15000 });
   assert.ok(f.calls.length >= 2);
   assert.ok(f.calls.every(call => call.dataDir === f.legacy && call.config.tokenPath === f.host.tokenFile));
+});
+
+test("lost job supervisor refusing respawn leaves the profile unverified without restarting", async t => {
+  const follower = {};
+  const f = await fixture(t, { offline: true, follower });
+  await t.waitFor(async () => assert.deepEqual(await f.host.rpc("mesh.status"), ready));
+  await follower.refuseRespawn();
+  await t.waitFor(async () => {
+    const state = await f.host.rpc("mesh.status");
+    assert.equal(state.ready, false);
+    assert.equal(state.error?.code, "EXTERNAL_PROFILE_UNVERIFIED");
+  });
+  await f.host.rpc("mesh.doctor");
+  assert.equal((await f.host.rpc("mesh.peers")).error?.code, "EXTERNAL_PROFILE_UNVERIFIED");
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.acquisitions.length, 1);
 });
 
 test("lost job startup cannot supersede a later explicit node selection", async t => {

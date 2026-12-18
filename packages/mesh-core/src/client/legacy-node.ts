@@ -11,7 +11,13 @@ import { MeshError } from "./errors.js";
 import { inspectLegacyEnrollment, readProfileFile } from "./local-enrollment.js";
 import { attached, launch, supervise } from "./private-mesh.js";
 
-type Options = { dataDir: string; nodePath: string; config: NodeConfig; signal: AbortSignal };
+type Options = {
+  dataDir: string;
+  nodePath: string;
+  config: NodeConfig;
+  signal: AbortSignal;
+  canStart: (signal: AbortSignal) => Promise<boolean>;
+};
 
 const legacyConfig = z.strictObject({
   version: z.literal("v1alpha1"),
@@ -76,7 +82,7 @@ async function staleSocket(path: string, signal: AbortSignal) {
 }
 
 /** Resume one pre-enrolled, dedicated Unix node. The host selects the profile and verifies the managed binary. */
-export async function startLegacyNode({ dataDir, nodePath, config, signal }: Options) {
+export async function startLegacyNode({ dataDir, nodePath, config, signal, canStart }: Options) {
   const cancel = new AbortController();
   const lifetime = AbortSignal.any([signal, cancel.signal]);
   const db = join(dataDir, "agent.db"), yaml = join(dataDir, "agentmesh-node.yaml"), socket = join(dataDir, "agentmesh.sock");
@@ -119,6 +125,7 @@ export async function startLegacyNode({ dataDir, nodePath, config, signal }: Opt
       await requireExternalNodeBinding(dataDir, config);
       check(file.version === (await readProfileFile(yaml, 1_048_576)).version &&
         enrollment.version === (await readProfileFile(db, 64 * 1024 * 1024)).version);
+      check(await canStart(startup) === true);
       await binary.verify();
       child = launch(nodePath, ["run", "--data-dir", dataDir, "--config", configPath, "--ca-cert", crt,
         "--bind-addr", "", "--operator-socket-path", "", "--socket-path", "agentmesh.sock",
@@ -145,7 +152,7 @@ export async function startLegacyNode({ dataDir, nodePath, config, signal }: Opt
     const first = await session();
     const done = supervise(first, session, lifetime, async () => lock?.close(),
       error => error instanceof MeshError && error.code === "UNREACHABLE");
-    return { peerId: first.peerId, async stop() {
+    return { peerId: first.peerId, done, async stop() {
       cancel.abort();
       if (!await done) throw new MeshError("UNREACHABLE", "Node shutdown failed.", 503);
     } };

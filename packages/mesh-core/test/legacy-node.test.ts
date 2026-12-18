@@ -15,7 +15,7 @@ test("startLegacyNode restores only the existing enrolled node, including after 
   const tokenPath = join(root, "bridge.token");
   await writeFile(tokenPath, "c".repeat(64), { mode: 0o600 });
   const config = { tokenPath, bridgePort: 7123, mcpServiceName: "paseo", a2aServiceName: "chat" };
-  const input = { config, dataDir, nodePath, signal: t.signal };
+  const input = { config, dataDir, nodePath, signal: t.signal, canStart: async () => true };
   const path = join(dataDir, "agentmesh-node.yaml");
   const service = { name: "paseo", type: "mcp", target_url: "http://127.0.0.1:7123/mcp", target_auth_path: tokenPath };
   const data = { version: "v1alpha1", labels: { runtime: "paseo", host: "fixture" }, services: [service],
@@ -43,6 +43,11 @@ test("startLegacyNode restores only the existing enrolled node, including after 
   assert.equal((await once(stale, "close"))[0], 0);
   assert.ok((await lstat(socket)).isSocket());
   await chmod(socket, 0o600);
+  const before = await lstat(socket);
+  await assert.rejects(startLegacyNode({ ...input, canStart: async () => false }), denied);
+  await assert.rejects(startLegacyNode({ ...input, canStart: async () => { throw new Error(root); } }), denied);
+  assert.equal((await lstat(socket)).ino, before.ino);
+  assert.ok((await readFile(db)).equals(original));
   const abort = new AbortController();
   const child = await startLegacyNode({ ...input, signal: abort.signal });
   t.after(() => child.stop());
@@ -56,6 +61,7 @@ test("startLegacyNode restores only the existing enrolled node, including after 
   assert.ok(addresses.every(a => a === "/p2p-circuit" || a.startsWith("/ip4/127.0.0.1/tcp/")));
   abort.abort();
   await child.stop();
+  assert.equal(await child.done, true);
   await child.stop();
   await assert.rejects(client.meshInfo());
   await state("export", "restored");
