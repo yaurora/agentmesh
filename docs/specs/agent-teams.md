@@ -1,5 +1,7 @@
 # Persistent agent teams across your machines
 
+> **Scope Reconciliation (2026-12-18):** This specification defines Plane 3 persistent team structure under [ADR-0008](../adr/0008-persistent-agent-teams.md). Hub-free app-only transport ([ADR-0011](../adr/0011-hub-free-paseo-collaboration.md)) was rejected and superseded by [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) and the modular target specs in [`docs/specs/mesh/README.md`](mesh/README.md). Under [ADR-0009](../adr/0009-app-introduced-machines.md) and [`03-pairing-access.md`](mesh/03-pairing-access.md), app introduction establishes only the machine relationship for already-enrolled hosts without replacing enrollment or explicit first-use project and execution consent, while Plane 2 also admits enrolled non-Paseo `acp://` and `a2a://` peers.
+
 ## Problem Statement
 
 I work across several machines that are all in my Paseo app. I want one agent team that lives across them: a lead, a reviewer, implementers, each running wherever the right provider, hardware or repository is. Today a team exists only inside one run, each member is pinned to one machine and one provider, and nothing the team learns survives the goal. Connecting machines needs a separate request, acceptance and trust level even though I already added every host to my app. Repositories sit at different paths on each machine, and moving work between machines is limited to checkpoints.
@@ -37,7 +39,7 @@ Machines in one Paseo app connect automatically; adding a host to the app is the
 
 ### Machines and capabilities
 
-**Hub-free target.** Two compatible hosts connected to one Paseo app must be able to collaborate without operating a Google AgentMesh hub. [ADR-0011](../adr/0011-hub-free-paseo-collaboration.md) proposes the app path and its two-Mac acceptance checks. The existing registry and notification flow below still depends on node discovery.
+**Hub-free target (Superseded by [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) — see [`02-discovery-enrollment.md`](mesh/02-discovery-enrollment.md) and [`03-pairing-access.md`](mesh/03-pairing-access.md)).** Historical reference below proposed Paseo-app-only transport under rejected [ADR-0011](../adr/0011-hub-free-paseo-collaboration.md). The existing registry and notification flow below remains scoped to already-enrolled machines.
 
 - Follow [ADR-0009](../adr/0009-app-introduced-machines.md). Plugin installations in one app introduce their hosts to each other through the shared app registry and record mesh machines on each host. Fall back to the introduction notification when the registry is unavailable. Never copy daemon passwords, relay keys or pairing links.
 - The bridge admits only mesh machines. Mesh discovery and the Machines view list only mesh machines and the local host.

@@ -1,6 +1,6 @@
 # Agent Mesh Bridge (`agentmesh`)
 
-Zero-trust, multi-machine autonomous SDLC delivery network for **Paseo** (with a reusable mesh core for future **Orca** and CLI adapters), built on [google/agentmesh](https://github.com/google/agentmesh) (`v0.4.0+`) across three planes: **Plane 1** (`google/agentmesh` zero-trust multi-device network), **Plane 2** (`@agentmesh/core` delivery kernel + target Always-On Delivery Anchor in [ADR-0012](docs/adr/0012-delivery-anchor-and-autonomous-failover.md)), and **Plane 3** (pluggable autonomous organization strategies such as [Persistent Agent Teams](docs/specs/agent-teams.md) + the Paseo Cockpit UI).
+Zero-trust, multi-machine autonomous SDLC delivery network for **Paseo** (with a reusable mesh core for future **Orca** and CLI adapters), built on [google/agentmesh](https://github.com/google/agentmesh) (`v0.4.0+`) across three planes: **Plane 1** (`google/agentmesh` zero-trust multi-device network), **Plane 2** (`@agentmesh/core` delivery kernel and Delivery Anchor in [ADR-0012](docs/adr/0012-delivery-anchor-and-autonomous-failover.md)), and **Plane 3** (pluggable autonomous organization strategies such as [Persistent Agent Teams](docs/specs/agent-teams.md) + the Paseo Cockpit UI).
 
 The [product redesign](docs/specs/mesh-team-redesign.md) starts with one goal and keeps work recoverable as machines change. The [local implementation](docs/architecture/design.md#planning-through-verified-results) at `9237b84` includes editable proposals, reviewed first dispatch, handoffs and combined evidence, while stock Paseo still requires the original worker host to confirm retirement and coordinator succession runs in the host harness only.
 
@@ -73,9 +73,11 @@ To find advertised egress destinations, use `mesh_discover_peers` with `{"type":
 
 ## Documentation map
 
+- [End-to-end product specifications](docs/specs/mesh/README.md) — Follow a project from first enrollment to verified delivery. Each module describes its handoff, failure behavior and acceptance checks. These are targets. See the [acceptance index](docs/specs/acceptance.md) for evidence requirements.
+
 - [Implementation gaps at `0d319bc`](docs/architecture/implementation-gaps.md) — Source, harness and release evidence by acceptance criterion.
 
-- [Product acceptance criteria and traceability](docs/specs/acceptance.md) — PRD and user stories mapped to [Gherkin scenarios](docs/specs/bdd/) and independent evidence gates.
+- [Product acceptance criteria and traceability](docs/specs/acceptance.md) — Existing requirements and stories mapped to [Gherkin scenarios](docs/specs/bdd/) and independent evidence gates.
 
 - [Persistent agent teams](docs/specs/agent-teams.md) — Target design for teams across the machines in one Paseo app, with placement, repositories, file exchange and machine-native providers.
 - [Distributed team state](docs/specs/distributed-team-state.md) — Offline updates, replica reconciliation and protected execution boundaries.
