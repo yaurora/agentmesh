@@ -18,6 +18,7 @@ const credential = z.object({
   control_plane_url: z.string().max(512), biscuit: z.base64().min(1),
   trusted_keys: z.array(z.object({ public_key: key })).min(1).max(64),
   issued_under_keys: z.array(key).min(1).max(64), oidc_session: z.never().optional(),
+  router_addresses: z.array(z.string().max(1024)).max(128).optional(),
 });
 function requireMatch(ok: unknown): asserts ok {
   if (!ok) throw new Error();
@@ -34,7 +35,7 @@ async function owned(path: string, kind: "dir" | "secret" | "public" = "secret",
   return s;
 }
 
-async function read(path: string, limit: number, publicFile = false) {
+export async function readProfileFile(path: string, limit: number, publicFile = false) {
   const before = await owned(path, publicFile ? "public" : "secret");
   const fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -48,7 +49,7 @@ async function read(path: string, limit: number, publicFile = false) {
 }
 
 async function certificate(dir: string) {
-  const { data } = await read(join(dir, "hub.crt"), 16384, true);
+  const { data } = await readProfileFile(join(dir, "hub.crt"), 16384, true);
   const cert = new X509Certificate(data);
   requireMatch(data.toString().replace(/\s/g, "") === cert.toString().replace(/\s/g, "") &&
     cert.subject === cert.issuer && cert.verify(cert.publicKey));
@@ -162,6 +163,17 @@ function signedBy(value: z.infer<typeof credential>, peerId: string, allowed: Se
     value.issued_under_keys.includes(k) && verify(null, payload, publicKey(Buffer.from(k, "base64")), signature)));
 }
 
+function memberPublicKey(identity: Buffer) {
+  // libp2p's Ed25519 private key holds a 32-byte seed followed by its public key.
+  requireMatch(identity.length === 68 &&
+    identity.subarray(0, 4).toString("hex") === "08011240");
+  const priv = createPrivateKey({ type: "pkcs8", format: "der",
+    key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), identity.subarray(4, 36)]) });
+  const pub = createPublicKey(priv).export({ type: "spki", format: "der" }).subarray(-32);
+  requireMatch(pub.equals(identity.subarray(36)));
+  return Buffer.concat([Buffer.from("08011220", "hex"), pub]);
+}
+
 async function authority(hubDir: string, member: string, identity: Buffer) {
   const path = join(hubDir, "agentmesh.db");
   const before = await owned(path);
@@ -176,14 +188,7 @@ async function authority(hubDir: string, member: string, identity: Buffer) {
       ON n.peer_id = e.peer_id AND n.public_key = e.public_key WHERE e.status = 2 AND n.peer_id = ?
       AND n.enrollment_type = 'BOOTSTRAP' AND n.role = 'mesh:role:node' AND n.banned = 0
       AND (n.expires_at = -62135596800000 OR n.expires_at > ?)`).get(member, Date.now());
-    // libp2p's Ed25519 private key holds a 32-byte seed followed by its public key.
-    requireMatch(row?.public_key instanceof Uint8Array && identity.length === 68 &&
-      identity.subarray(0, 4).toString("hex") === "08011240");
-    const priv = createPrivateKey({ type: "pkcs8", format: "der",
-      key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), identity.subarray(4, 36)]) });
-    const pub = createPublicKey(priv).export({ type: "spki", format: "der" }).subarray(-32);
-    requireMatch(pub.equals(identity.subarray(36)) &&
-      Buffer.from(row.public_key).equals(Buffer.concat([Buffer.from("08011220", "hex"), pub])));
+    requireMatch(row?.public_key instanceof Uint8Array && Buffer.from(row.public_key).equals(memberPublicKey(identity)));
     const known = new Set<string>(), valid = new Set<string>();
     let current: string | undefined;
     for (const k of db.prepare("SELECT public_key, expiration FROM keyring LIMIT 65").all()) {
@@ -199,6 +204,26 @@ async function authority(hubDir: string, member: string, identity: Buffer) {
   } finally { db.close(); }
 }
 
+function stateFiles(nodePath: string, dir: string, stage: string, signal: AbortSignal) {
+  async function state(action: "export" | "import", name: string, target = stage) {
+    const { stdout } = await promisify(execFile)(nodePath, ["state", action, join(dir, name),
+      "--data-dir", target, ...(action === "import" ? ["--yes"] : [])],
+      { cwd: dir, env: { HOME: dir, TMPDIR: dir, PATH: "/usr/bin:/bin" }, signal, timeout: 8000, maxBuffer: 65536 });
+    const peer = /^(?:Exported|Imported) (12D3KooW[1-9A-HJ-NP-Za-km-z]{44}) /.exec(stdout)?.[1];
+    requireMatch(peer);
+    return peer;
+  }
+  async function exported(name: string) {
+    const folder = join(dir, name);
+    await owned(folder, "dir");
+    const identity = await readProfileFile(join(folder, "identity.key"), 128);
+    const json = await readProfileFile(join(folder, "credential.json"), 1024 * 1024);
+    const value = credential.parse(JSON.parse(json.data.toString()));
+    return { identity: identity.data, value, stamp: identity.version + json.version };
+  }
+  return { state, exported };
+}
+
 async function repair(input: Repair, dir: string, signal: AbortSignal) {
   const { nodePath, hubDir, dataDir } = input;
   requireMatch(process.platform !== "win32" && [nodePath, hubDir, dataDir].every(isAbsolute));
@@ -211,28 +236,13 @@ async function repair(input: Repair, dir: string, signal: AbortSignal) {
   const endpoint = await localEndpoint(input.controlPlaneUrl, ca);
   // Stock compares saved URL spelling, including hostname case, on the next run.
   const controlPlaneUrl = input.controlPlaneUrl;
-  const original = () => read(join(dataDir, "agent.db"), 64 * 1024 * 1024);
+  const original = () => readProfileFile(join(dataDir, "agent.db"), 64 * 1024 * 1024);
   const snapshot = await original();
   const stage = join(dir, "stage");
   await mkdir(stage, { mode: 0o700 });
   await writeFile(join(stage, "agent.db"), snapshot.data, { mode: 0o600, flag: "wx" });
   const options = { cwd: dir, env: { HOME: dir, TMPDIR: dir, PATH: "/usr/bin:/bin" }, signal };
-  async function state(action: "export" | "import", name: string, target = stage) {
-    const { stdout } = await promisify(execFile)(nodePath, ["state", action, join(dir, name),
-      "--data-dir", target, ...(action === "import" ? ["--yes"] : [])],
-      { ...options, timeout: 8000, maxBuffer: 65536 });
-    const peer = /^(?:Exported|Imported) (12D3KooW[1-9A-HJ-NP-Za-km-z]{44}) /.exec(stdout)?.[1];
-    requireMatch(peer);
-    return peer;
-  }
-  async function exported(name: string) {
-    const folder = join(dir, name);
-    await owned(folder, "dir");
-    const identity = await read(join(folder, "identity.key"), 128);
-    const json = await read(join(folder, "credential.json"), 1024 * 1024);
-    const value = credential.parse(JSON.parse(json.data.toString()));
-    return { identity: identity.data, value, stamp: identity.version + json.version };
-  }
+  const { state, exported } = stateFiles(nodePath, dir, stage, signal);
   const peerId = await state("export", "before");
   const old = await exported("before");
   const prior = new URL(old.value.control_plane_url);
@@ -241,7 +251,7 @@ async function repair(input: Repair, dir: string, signal: AbortSignal) {
     ca.checkIP(prior.hostname));
   const hub = await authority(hubDir, peerId, old.identity);
   signedBy(old.value, peerId, hub.known);
-  const admin = (await read(join(hubDir, "admin-token"), 256)).data.toString().trim();
+  const admin = (await readProfileFile(join(hubDir, "admin-token"), 256)).data.toString().trim();
   requireMatch(/^mesh_adm_[a-f0-9]{32}$/.test(admin));
   const call = hubRequest(endpoint, ca, admin);
   verifyKeys(await call("/keys", signal), hub.current, hub.valid);
@@ -340,4 +350,36 @@ export async function repairLocalEnrollment(input: Repair): Promise<{ peerId: st
   } catch {
     throw new MeshError("FORBIDDEN", "Local enrollment could not be verified or repaired safely.", 403);
   }
+}
+
+/** Verify a stopped follower's enrollment offline. Never open the original store with the CLI. */
+export async function inspectLegacyEnrollment(dataDir: string, nodePath: string, signal: AbortSignal,
+  verifyExecutable: () => Promise<void>) {
+  const ca = await certificate(dataDir);
+  const snapshot = await readProfileFile(join(dataDir, "agent.db"), 64 * 1024 * 1024);
+  const dir = await mkdtemp(join(tmpdir(), "mesh-enrollment-"));
+  try {
+    await writeFile(join(dir, "agent.db"), snapshot.data, { mode: 0o600, flag: "wx" });
+    const { state, exported } = stateFiles(nodePath, dir, dir, signal);
+    await verifyExecutable();
+    const peerId = await state("export", "member");
+    const { value, identity } = await exported("member");
+    memberPublicKey(identity);
+    signedBy(value, peerId, new Set(value.issued_under_keys));
+    const url = new URL(value.control_plane_url);
+    const name = url.hostname;
+    requireMatch(url.protocol === "https:" && value.control_plane_url.toLowerCase() === url.origin &&
+      Date.now() >= Date.parse(ca.validFrom) && Date.now() < Date.parse(ca.validTo));
+    if (isIPv4(name)) {
+      requireMatch(/^(?:127\.0\.0\.1$|10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)/.test(name) && ca.checkIP(name));
+    } else {
+      requireMatch((name === "localhost" || /^[a-z0-9][a-z0-9-]{0,62}\.local$/.test(name)) &&
+        ca.checkHost(name, { subject: "never", wildcards: false }));
+    }
+    const routers = new Set(value.router_addresses?.map(address => /\/p2p\/([A-Za-z0-9]{32,128})$/.exec(address)?.[1]));
+    const [router] = routers;
+    requireMatch(routers.size === 1 && router);
+    return { peerId, router, ca, origin: value.control_plane_url, version: snapshot.version,
+      loopback: name === "127.0.0.1" || name === "localhost" };
+  } finally { await rm(dir, { recursive: true, force: true }); }
 }
