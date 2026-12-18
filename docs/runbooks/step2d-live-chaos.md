@@ -370,7 +370,7 @@ node scripts/step2d-chaos.mjs worker \
   --max-completions 1
 ```
 
-2. **V3a — Live `409 EPOCH_FENCED` zombie verifier path:** Run `verifier --mode zombie-fence --heartbeat-ms 3000` on Mac B; wait for `{"event":"verification_claimed","epoch":2,...}`, then from Mac B Cockpit call `anchor_remove_worker` followed by `anchor_readmit_worker` (`AnchorRpcClient.removeWorker` + `readmitWorker`) on `WORKER_B_PEER_ID` *before* the `30s` local lease deadline expires.
+2. **V3a — Live `409 EPOCH_FENCED` zombie verifier path:** Run `verifier --mode zombie-fence --heartbeat-ms 3000` on Mac B; wait for `{"event":"verification_claimed","epoch":2,...}` followed by `{"event":"verification_running"}` (confirming bundle download completed and the abort listener is registered), then from Mac B Cockpit call `anchor_remove_worker` followed by `anchor_readmit_worker` (`AnchorRpcClient.removeWorker` + `readmitWorker`) on `WORKER_B_PEER_ID` *before* the `30s` local lease deadline expires.
 
 ```sh
 node scripts/step2d-chaos.mjs verifier \
