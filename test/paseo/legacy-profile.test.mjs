@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { connect } from "node:net";
 import * as os from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,7 +13,7 @@ import { freePort, serverHost } from "./host.mjs";
 
 const mismatch = "CANARY --control-plane https://hub.local:8443 does not match the mesh this node's stored identity was enrolled with (https://192.168.4.12:8443)\n";
 
-async function fixture(t, { explicit = false, invalid, offline = false, log = mismatch, repair } = {}) {
+async function fixture(t, { explicit = false, invalid, offline = false, follower, log = follower ? "" : mismatch, repair } = {}) {
   // Keep the actual Unix socket path below Darwin's 104-byte limit.
   const home = await mkdtemp("/tmp/mesh-legacy-");
   const paseo = join(home, ".paseo");
@@ -58,6 +59,26 @@ async function fixture(t, { explicit = false, invalid, offline = false, log = mi
     if (invalid === "config mode") await chmod(config, 0o644);
     if (invalid === "directory mode") await chmod(dir, 0o755);
 
+    const probes = [], stops = [];
+    if (follower) {
+      if (follower.coLocated) await mkdir(hubDir, { mode: 0o700 });
+      if (!follower.noPin) await writeFile(join(dir, "hub.crt"), "fixture pin", { mode: 0o600 });
+      if (follower.plist) {
+        await mkdir(agents, { recursive: true, mode: 0o700 });
+        await writeFile(plist, "existing job", { mode: 0o600 });
+      }
+    }
+    function launchctl(command, args, options, callback) {
+      const uid = process.getuid();
+      probes.push([command, args]);
+      if (command !== "/bin/launchctl" || JSON.stringify(args) !== JSON.stringify(["print", "gui/" + uid + "/" + label])) {
+        return deny("unexpected launchctl command")();
+      }
+      if (follower.job === "active") return callback(null, { stdout: "running", stderr: "" });
+      const missing = follower.job !== "unknown";
+      const stderr = missing ? 'Bad request.\nCould not find service "' + label + '" in domain for user gui: ' + uid : "Permission denied";
+      callback(Object.assign(new Error("launchctl failed"), { code: missing ? 113 : 1, stderr }), "", stderr);
+    }
     if (repair) {
       await mkdir(agents, { recursive: true, mode: 0o700 });
       await mkdir(hubDir, { mode: 0o700 });
@@ -85,31 +106,62 @@ async function fixture(t, { explicit = false, invalid, offline = false, log = mi
       await once(node.server, "listening");
       await chmod(socket, 0o600);
     };
+    const socket = join(dir, "agentmesh.sock");
+    if (follower?.stale) {
+      // Closing a Node server unlinks the original socket name. Keep a refused inode at the selected path.
+      const original = join(dir, "old.sock");
+      node.server.listen(original);
+      await once(node.server, "listening");
+      await rename(original, socket);
+      await new Promise(resolve => node.server.close(resolve));
+      await chmod(socket, 0o600);
+      const probe = connect(socket);
+      try { await assert.rejects(once(probe, "connect"), { code: "ECONNREFUSED" }); }
+      finally { probe.destroy(); }
+    }
+    if (follower?.apiFailure) node.faults.set("/readyz", { status: 503, body: {} });
     if (!offline) await listen();
     t.mock.method(globalThis, "fetch", deny("download"));
     const settings = explicit ? { bridgePort, nodeDataDir: legacy, nodeConfigPath: config,
       nodePath: repair ? executable : join(home, "bin", "agentmesh-node") } : { bridgePort };
-    host = await serverHost(t, null, { home: paseo, platform: "darwin", arch: "arm64", settings,
+    host = await serverHost(t, follower?.env ? legacy : null, { home: paseo, platform: "darwin", arch: "arm64", settings,
       modules: {
         "node:os": { ...os, homedir: () => home },
-        "./managed-runtime": { acquireRuntime: repair ? async dir => {
+        "./managed-runtime": { acquireRuntime: repair || follower ? async dir => {
           acquisitions.push(dir);
+          await follower?.acquire?.();
           return { nodePath: join(dir, "agentmesh-node"), onePath: join(dir, "agentmesh-one") };
         } : deny("acquisition") },
         "@agentmesh/core": { ...core, startPrivateMesh: deny("private start"),
+          startLegacyNode: follower ? async options => {
+            calls.push(options);
+            await follower.pending;
+            if (follower.offline) throw new core.MeshError("UNREACHABLE", "CANARY https://hub.local " + home);
+            if (follower.stale) await rm(socket);
+            await listen();
+            return { peerId: "original-peer", async stop() {
+              stops.push(options);
+              await new Promise(resolve => node.server.close(resolve));
+            } };
+          } : deny("legacy start"),
           repairLocalEnrollment: repair ? async options => {
             calls.push(options);
             return repair(options);
           } : deny("automatic repair") },
-        "node:child_process": { spawn: deny("spawn"), execFile: repair ? plutil : deny("execFile") },
+        "node:child_process": { spawn: deny("spawn"), execFile: repair ? plutil : follower ? launchctl : deny("execFile") },
       } });
     t.after(async () => {
       assert.ok(db.equals(await readFile(join(dir, "agent.db"))), "external DB changed");
       if (invalid === "missing token") await assert.rejects(stat(tokenPath), { code: "ENOENT" });
       else assert.ok((await readFile(tokenPath, "utf8")) === tokenBytes, "bridge token changed");
       assert.deepEqual(forbidden, []);
+      if (follower) {
+        assert.equal(await readFile(config, "utf8"), stringify(yaml));
+        assert.ok(!node.requests.includes("/mesh/service/authorize"));
+        await assert.rejects(stat(join(plugin, "private")), { code: "ENOENT" });
+      }
     });
-    return { host, listen, node, home, calls, acquisitions, legacy, hubDir, plugin, url };
+    return { host, listen, node, home, calls, acquisitions, probes, stops, bridgePort, legacy, hubDir, plugin, url };
   } finally {
     t.after(() => rm(home, { recursive: true, force: true }));
   }
@@ -270,4 +322,92 @@ test("repair errors never expose the hub URL, local paths or credentials", async
   const response = await repairRpc(host, confirmRepair);
   assert.ok(["repairing", "failed"].includes(response.state));
   await t.waitFor(async () => assert.deepEqual(await repairRpc(host), { state: "failed" }));
+});
+
+test("lost job restores the enrolled follower on a refused socket and stops only its session", async t => {
+  const f = await fixture(t, { offline: true, follower: { stale: true } });
+  await t.waitFor(async () => assert.deepEqual(await f.host.rpc("mesh.status"), ready));
+  assert.ok(f.probes.length >= 2);
+  assert.deepEqual(f.acquisitions, [join(f.plugin, "runtime")]);
+  assert.equal(f.calls.length, 1);
+  const [start] = f.calls;
+  assert.equal(start.dataDir, f.legacy);
+  assert.equal(start.nodePath, join(f.plugin, "runtime", "agentmesh-node"));
+  assert.equal(start.config.tokenPath, f.host.tokenFile);
+  assert.equal(start.config.bridgePort, f.bridgePort);
+  assert.ok(start.signal instanceof AbortSignal && !start.signal.aborted);
+  await agreement(f.host, ready);
+  await f.host.dispose();
+  assert.equal(f.stops.length, 1);
+  assert.equal(f.stops[0], start);
+});
+
+for (const [name, options] of [
+  ["healthy socket", { offline: false }],
+  ["API failure on live socket", { offline: false, follower: { apiFailure: true } }],
+  ["explicit settings", { explicit: true }],
+  ["environment override", { follower: { env: true } }],
+  ["existing plist", { follower: { plist: true } }],
+  ["co-located hub", { follower: { coLocated: true, stale: true } }],
+  ["active job", { follower: { job: "active" } }],
+  ["unknown job status", { follower: { job: "unknown" } }],
+  ["missing certificate", { follower: { noPin: true } }],
+  ["address mismatch", { log: mismatch }],
+]) {
+  test("lost job cannot take over " + name, async t => {
+    const f = await fixture(t, { offline: true, follower: {}, ...options });
+    const state = await status(t, f.host);
+    assert.equal(state.ready, name === "healthy socket");
+    if (options.log) assert.equal(state.error.code, "NODE_ADDRESS_MISMATCH");
+    if (options.follower?.job) await t.waitFor(() => assert.ok(f.probes.length));
+    await f.host.dispose();
+    assert.deepEqual(f.acquisitions, []);
+    assert.deepEqual(f.calls, []);
+  });
+}
+
+test("lost job is rechecked after acquisition before the follower can start", async t => {
+  const follower = { acquire() { follower.job = "active"; } };
+  const f = await fixture(t, { offline: true, follower });
+  await t.waitFor(() => assert.ok(f.probes.length >= 2));
+  await f.host.dispose();
+  assert.equal(f.acquisitions.length, 1);
+  assert.deepEqual(f.calls, []);
+});
+
+test("lost job with offline hub keeps the original binding and retries without private fallback", async t => {
+  const follower = { offline: true };
+  const f = await fixture(t, { offline: true, follower });
+  let state;
+  await t.waitFor(async () => {
+    state = await f.host.rpc("mesh.status");
+    assert.match(state.error?.message, /hub|router/i);
+  });
+  assert.equal(state.ready, false);
+  assert.notEqual(state.error.code, "UNREACHABLE");
+  assert.ok(f.calls.length);
+  assert.doesNotMatch(JSON.stringify(state), /CANARY|https?:|\/tmp|run agentmesh|setup|configure/i);
+  await agreement(f.host, state);
+  follower.offline = false;
+  await t.waitFor(async () => assert.deepEqual(await f.host.rpc("mesh.status"), ready), { timeout: 15000 });
+  assert.ok(f.calls.length >= 2);
+  assert.ok(f.calls.every(call => call.dataDir === f.legacy && call.config.tokenPath === f.host.tokenFile));
+});
+
+test("lost job startup cannot supersede a later explicit node selection", async t => {
+  const external = await startNode(t, "unix", "selected-peer");
+  const gate = Promise.withResolvers();
+  const f = await fixture(t, { offline: true, follower: { pending: gate.promise } });
+  let update;
+  try {
+    await t.waitFor(() => assert.equal(f.calls.length, 1));
+    update = f.host.update({ nodeDataDir: external.dataDir });
+    await t.waitFor(() => assert.equal(f.calls[0].signal.aborted, true));
+  } finally { gate.resolve(); }
+  await update;
+  await t.waitFor(async () => assert.deepEqual(await f.host.rpc("mesh.status"),
+    { ready: true, localPeerId: "selected-peer" }));
+  assert.equal(f.stops.length, 1);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.node.requests, []);
 });

@@ -10,6 +10,7 @@ import { isAbsolute, join } from "node:path";
 import { meshSettings, type MeshSettings } from "../shared/settings";
 import { RawMeshMcp } from "./raw-mcp";
 import { NodeRepair } from "./node-repair";
+import { LegacyNode } from "./legacy-node";
 import { acquireRuntime } from "./managed-runtime";
 import { lastAddressRejection, nodeDirectory } from "./discovery";
 import { PaseoRuntimeAdapter } from "./runtime";
@@ -31,6 +32,7 @@ export function registerBridge(server: PluginServerContext) {
   const useDefaults = !process.env.AGENTMESH_DATA_DIR?.trim();
   let selectedDir: string | undefined;
   const repair = new NodeRepair();
+  const legacyNode = new LegacyNode();
   let rejectedAddress = false;
   let install: AbortController | undefined;
   let managed: Awaited<ReturnType<typeof startPrivateMesh>> | undefined;
@@ -69,6 +71,7 @@ export function registerBridge(server: PluginServerContext) {
     install = undefined;
     const retiring = managed;
     const repairing = repair.cancel();
+    const retiringLegacy = legacyNode.cancel();
     managed = undefined;
     a2a?.dispose();
     a2a = undefined;
@@ -89,6 +92,7 @@ export function registerBridge(server: PluginServerContext) {
     let stage: Failure = "BRIDGE_UNAVAILABLE";
     pending = pending.then(async () => {
       await repairing;
+      await retiringLegacy;
       await retiring?.stop();
       await closing;
       await stopped;
@@ -103,6 +107,7 @@ export function registerBridge(server: PluginServerContext) {
       await host.configure(state.values.paseoPort, state.values.paseoPath);
       if (current !== generation) return;
       let dir = nodeDataDir ?? defaultDir;
+      let autoLegacy = false;
       // Explicit settings always win. A default directory created after enrollment
       // must not silently replace a private identity. Core verifies the entire binding.
       if (legacyDir && useDefaults && nodeTransport === "auto" && !nodeDataDir && !state.values.nodeConfigPath && !state.values.nodePath) {
@@ -118,6 +123,7 @@ export function registerBridge(server: PluginServerContext) {
           if (current !== generation) return;
           stage = "BRIDGE_UNAVAILABLE";
           dir = legacyDir;
+          autoLegacy = process.arch === "arm64";
         } else if (!platformNode && process.arch === "arm64") {
           install = new AbortController();
           const { signal } = install;
@@ -194,11 +200,31 @@ export function registerBridge(server: PluginServerContext) {
       });
       if (current !== generation) return next?.close();
       bridge = next;
+      const legacyConfig = {
+        bridgePort,
+        tokenPath: join(dataDir, "bridge.token"),
+        mcpServiceName: state.values.mcpServiceName,
+        a2aServiceName: state.values.a2aServiceName,
+      };
+      const onLegacyChange = () => {
+        if (current !== generation) return;
+        if (legacyNode.running) void client?.refresh().catch(() => {});
+        notifyState();
+      };
       client.start(async () => {
         if (legacy && current === generation) {
           const rejected = client?.status().ready ? false : await lastAddressRejection(dir);
           if (current !== generation) return;
           rejectedAddress = rejected;
+        }
+        if (autoLegacy && current === generation) {
+          if (client?.status().ready) {
+            legacyNode.noteReady();
+          } else if (rejectedAddress || repair.renewed) {
+            void legacyNode.cancel();
+          } else if (client?.status().error?.code === "UNREACHABLE") {
+            legacyNode.ensure({ dir, pluginDir: dataDir, config: legacyConfig, onChange: onLegacyChange });
+          }
         }
         if (current === generation) {
           for (const listener of listeners) listener();
@@ -211,6 +237,9 @@ export function registerBridge(server: PluginServerContext) {
       tasks.start(() => outbound.reconcile());
       for (const listener of listeners) listener();
       notifyState();
+      if (autoLegacy && !rejectedAddress && !repair.renewed) {
+        legacyNode.ensure({ dir, pluginDir: dataDir, config: legacyConfig, onChange: onLegacyChange });
+      }
     }).catch(async () => {
       if (current !== generation) return;
       links = host.links = undefined;
@@ -245,6 +274,9 @@ export function registerBridge(server: PluginServerContext) {
     get nodeDir() { return selectedDir ?? values?.nodeDataDir ?? defaultDir; },
     get privateMode() { return !!install; },
     get privatePeer() { return managed?.peerId; },
+    retryLegacy() {
+      legacyNode.retry();
+    },
     retrySetup() {
       if (!install || (!failure && !managed)) return;
       const previous = generation;
@@ -302,6 +334,15 @@ export function registerBridge(server: PluginServerContext) {
         const status = client.status();
         if (status.ready ? status.localPeerId !== managed.peerId : status.error?.code === "UNREACHABLE") {
           return "PRIVATE_UNAVAILABLE" as const;
+        }
+      }
+      if (client) {
+        const status = client.status();
+        if (legacyNode.peerId && status.ready && status.localPeerId !== legacyNode.peerId) {
+          return "EXTERNAL_PROFILE_UNVERIFIED" as const;
+        }
+        if (!status.ready && legacyNode.failure) {
+          return legacyNode.failure;
         }
       }
       return failure ?? client;

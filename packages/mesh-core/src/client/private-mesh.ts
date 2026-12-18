@@ -114,7 +114,11 @@ async function admin(port: number, token: string, signal: AbortSignal, action: "
   return JSON.parse(body);
 }
 
-function launch(bin: string, args: string[], cwd: string, end: AbortController) {
+export function launch(bin: string, args: string[], cwd: string, end: AbortController): {
+  exited: AbortSignal;
+  match(pattern: RegExp, signal: AbortSignal): Promise<RegExpExecArray>;
+  stop(): Promise<void>;
+} {
   const child = spawn(bin, args, { cwd, stdio: ["ignore", "pipe", "ignore"],
     env: { HOME: cwd, TMPDIR: cwd, PATH: "/usr/bin:/bin" } });
   const exited = new AbortController();
@@ -145,7 +149,7 @@ function launch(bin: string, args: string[], cwd: string, end: AbortController) 
   };
 }
 
-async function attached(dataDir: string, peerId: string, router: string, signal: AbortSignal) {
+export async function attached(dataDir: string, peerId: string, router: string, signal: AbortSignal) {
   while (true) {
     signal.throwIfAborted();
     const socket = await connect({ dataDir, transport: "unix" });
@@ -363,29 +367,9 @@ export async function startPrivateMesh({ root, onePath, nodePath, signal }: Opti
       dataDir = join(alias, "node");
       await symlink(node, dataDir);
     }
-    let current = await session();
+    const current = await session();
     const peerId = current.peerId;
-    const done = (async () => {
-      try {
-        let retries = 0;
-        while (true) {
-          const started = Date.now();
-          if (!current.running.aborted) {
-            await new Promise<void>(resolve => current.running.addEventListener("abort", () => resolve(), { once: true }));
-          }
-          await current.close();
-          if (Date.now() - started >= 60_000) retries = 0;
-          while (true) {
-            if (lifetime.aborted || retries >= 4) return;
-            try {
-              await sleep(500 * 2 ** retries++, undefined, { signal: lifetime });
-              current = await session();
-              break;
-            } catch { /* A failed session has already stopped both owned children. */ }
-          }
-        }
-      } finally { await release(); }
-    })().then(() => true, () => false);
+    const done = supervise(current, session, lifetime, release);
     return { dataDir, configPath, peerId, async stop() {
       cancel.abort();
       if (!await done) throw new MeshError("UNREADY", "Private network cleanup failed.", 503);
@@ -394,4 +378,36 @@ export async function startPrivateMesh({ root, onePath, nodePath, signal }: Opti
     await release().catch(() => {});
     throw new MeshError("UNREADY", "Private network could not start safely.", 503);
   }
+}
+
+interface Session {
+  running: AbortSignal;
+  close(): Promise<void>;
+}
+
+export function supervise(current: Session, session: () => Promise<Session>, lifetime: AbortSignal,
+  release: () => Promise<void>, retryable?: (error: unknown) => boolean) {
+  return (async () => {
+    try {
+      let retries = 0;
+      while (true) {
+        const started = Date.now();
+        if (!current.running.aborted) {
+          await new Promise<void>(resolve => current.running.addEventListener("abort", () => resolve(), { once: true }));
+        }
+        await current.close();
+        if (Date.now() - started >= 60_000) retries = 0;
+        while (true) {
+          if (lifetime.aborted || (!retryable && retries >= 4)) return;
+          try {
+            await sleep(Math.min(60_000, 500 * 2 ** Math.min(retries++, 7)), undefined, { signal: lifetime });
+            current = await session();
+            break;
+          } catch (error) {
+            if (retryable && !retryable(error)) return;
+          }
+        }
+      }
+    } finally { await release(); }
+  })().then(() => true, () => false);
 }

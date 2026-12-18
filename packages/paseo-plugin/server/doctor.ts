@@ -65,11 +65,20 @@ export function registerSetup(server: PluginServerContext, runtime: ReturnType<t
       diagnoseNode(client, { ...values, tokenPath }, values.nodeConfigPath ?? join(runtime.nodeDir, "agentmesh-node.yaml")),
     ]);
     const connection = diagnostics.find(row => row.check === "Node connection");
-    if (connection?.detail.startsWith("UNREACHABLE")) {
-      const status = discoveryStatus(runtime.discoveryClient);
-      connection.detail = !status.ready && status.error.code === "NODE_ADDRESS_MISMATCH"
-        ? status.error.message
-        : "The selected external node is offline. Automatic reconnection is active. Your saved network and identity are unchanged.";
+    const status = discoveryStatus(runtime.discoveryClient);
+    if (!status.ready && (status.error.code === "LEGACY_HUB_UNAVAILABLE" || status.error.code === "INSTALL_FAILED")) {
+      runtime.retryLegacy();
+    }
+    if (connection && !status.ready && (
+      status.error.code === "NODE_ADDRESS_MISMATCH" ||
+      status.error.code === "LEGACY_HUB_UNAVAILABLE" ||
+      status.error.code === "EXTERNAL_PROFILE_UNVERIFIED" ||
+      status.error.code === "INSTALL_FAILED"
+    )) {
+      connection.ok = false;
+      connection.detail = status.error.message;
+    } else if (connection?.detail.startsWith("UNREACHABLE")) {
+      connection.detail = "The selected external node is offline. Automatic reconnection is active. Your saved network and identity are unchanged.";
     }
     const mcp = diagnostics.some(row => row.check === "mcp://" + values.mcpServiceName && row.ok);
     const checks = diagnostics.map(row =>

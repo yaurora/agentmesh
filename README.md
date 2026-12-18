@@ -22,7 +22,7 @@ Use the [two-machine validation runbook](docs/runbooks/m0.md) for #3. The isolat
 
 **First launch in this branch.** On an Apple Silicon Mac with no existing node configuration, installing the plugin prepares a private network on that computer. The plugin downloads the pinned AgentMesh v0.4.0 release, verifies the archive and both executables, and manages the local node and router. **LOCAL ONLY** means that this computer is ready. Two separate installations do not yet form a shared network. The [two-Mac first-use gate](docs/specs/acceptance.md#first-use-zero-terminal-onboarding--p0-first-gates-target) remains open.
 
-**Published preview.** The Git build from source revision `3fd2627` requires an externally enrolled node. Installing that revision does not include this branch’s automatic startup.
+**Upgrading an existing Mac.** On Apple Silicon, the plugin can restart a [previously enrolled Paseo node](docs/architecture/design.md#persistent-two-mac-discovery) when its login service is gone. This applies to the dedicated, automatically detected profile on a computer that connects to a separate Hub. The plugin verifies the saved binding and certificate, keeps the original identity and permissions, and retries if the original network is offline. Explicitly configured nodes remain externally managed.
 
 On a Paseo 0.21.3 or later host with plugins enabled, enter `https://github.com/yaurora/agentmesh.git` in the Git installer or run the following commands.
 
