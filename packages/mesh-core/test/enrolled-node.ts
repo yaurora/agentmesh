@@ -11,7 +11,7 @@ import { promisify } from "node:util";
 import forge from "node-forge";
 
 const binaries = process.env.AGENTMESH_STOCK_BIN_DIR;
-export async function enrolledNode(t: TestContext, rotate = false, extraIps: string[] = []) {
+export async function enrolledNode(t: TestContext, rotate = false, extraIps: string[] = [], extraDns: string[] = []) {
   const root = await mkdtemp(join(tmpdir(), "am-repair-"));
   const hubDir = join(root, "hub"), dataDir = join(root, "node");
   const nodePath = join(binaries!, "agentmesh-node");
@@ -47,6 +47,7 @@ export async function enrolledNode(t: TestContext, rotate = false, extraIps: str
   cert.setExtensions([{ name: "basicConstraints", cA: true }, { name: "subjectAltName", altNames: [
     { type: 7, ip: "127.0.0.1" }, { type: 7, ip: "192.168.12.34" }, { type: 2, value: "localhost" },
     ...extraIps.map(ip => ({ type: 7 as const, ip })),
+    ...extraDns.map(value => ({ type: 2 as const, value })),
   ] }]);
   cert.sign(keys.privateKey, forge.md.sha256.create());
   const ca = forge.pki.certificateToPem(cert);

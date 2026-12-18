@@ -186,8 +186,12 @@ export async function startLegacyNode({ dataDir, nodePath, config, signal, canSt
       void watchAddress(dataDir, peerId, origin, ca, router, running, end);
       return { peerId, running, close };
     } catch (error) {
+      const launched = !!child;
+      const timedOut = startup.aborted && !running.aborted;
       await close();
-      if (child && !(error instanceof MeshError && error.code === "FORBIDDEN")) {
+      if (lifetime.aborted) check(false);
+      if (error instanceof MeshError && error.code === "FORBIDDEN") throw error;
+      if (launched || timedOut || (error instanceof MeshError && error.code === "UNREACHABLE")) {
         throw new MeshError("UNREACHABLE", "The enrolled node could not attach. Check the original hub, router and signing-key rotation.", 503);
       }
       check(false);

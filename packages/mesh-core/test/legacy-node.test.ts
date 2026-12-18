@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { chmod, lstat, readFile, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
@@ -7,6 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { stringify } from "yaml";
+import { legacyHubReachable } from "../src/client/local-enrollment.js";
 import { AgentMeshClient, MeshError, startLegacyNode } from "../src/index.js";
 import { enrolledNode } from "./enrolled-node.js";
 
@@ -81,6 +83,20 @@ test("startLegacyNode restores only the existing enrolled node, including after 
   await hub.stop();
   await assert.rejects(startLegacyNode(input), (error: unknown) =>
     error instanceof MeshError && error.code === "UNREACHABLE" && !error.message.includes(root));
+});
+
+test("legacy hub lookup times out instead of hanging on an unresolved .local name", {
+  skip: !process.env.AGENTMESH_STOCK_BIN_DIR || process.platform === "win32", timeout: 15_000,
+}, async t => {
+  const { dataDir, hub, state, root } = await enrolledNode(t, false, [], ["missing-hub.local"]);
+  await state("export", "now");
+  const credential = JSON.parse(await readFile(join(root, "now", "credential.json"), "utf8"));
+  const router = /\/p2p\/([A-Za-z0-9]+)$/.exec(credential.router_addresses[0])?.[1];
+  assert.ok(router);
+  const ca = new X509Certificate(await readFile(join(dataDir, "hub.crt")));
+  const started = Date.now();
+  assert.equal(await legacyHubReachable("https://missing-hub.local:" + hub.value, ca, router, t.signal), false);
+  assert.ok(Date.now() - started < 5_000);
 });
 
 test("startLegacyNode updates a stale hub address after the same pinned hub moves", {
