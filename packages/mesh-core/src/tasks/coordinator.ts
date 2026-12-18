@@ -838,8 +838,11 @@ export class TaskCoordinator {
 
   async respondPermission(input: { meshTaskId: string; permissionId: string; decision: "allow" | "deny"; reason?: string }) {
     const { meshTaskId, ...args } = input;
-    if (input.decision === "allow") this.#checkEffects(meshTaskId);
-    if (this.#outbound(meshTaskId).pendingPermission?.permissionId !== input.permissionId) denied();
+    // A wakeup can arrive before its callback commits the pending permission.
+    await this.#exclusive(meshTaskId, async () => {
+      if (args.decision === "allow") this.#checkEffects(meshTaskId);
+      if (this.#outbound(meshTaskId).pendingPermission?.permissionId !== args.permissionId) denied();
+    });
     return this.#sync(meshTaskId, "mesh_respond_permission", args);
   }
 
