@@ -1,6 +1,8 @@
 # Repository delivery in Paseo Explorer
 
-**Approved target.** [Delivery / 01–03](../design/README.md) cover matching, drafting and review. See [UI-02–04](acceptance.md#pulse-mesh) for acceptance. This specification concerns repository deliverables. Runtime checkpoints still follow the [recovery contract](interrupted-task-recovery.md).
+**Scope · 2026-12-19.** Under [ADR-0013](../adr/0013-mesh-product-boundary.md), the milestones, source mapping, drafting and review flows below document the existing plugin. Preserve their safeguards and regression checks without expanding them. SpecWeft owns future SDLC semantics. Mesh owns authorized dispatch, task inspection, recovery and the return of results. The team requirement below applies only to the existing specialist workflow.
+
+**Existing design.** [Delivery / 01–03](../design/README.md) cover matching, drafting and review. See [UI-02–04](acceptance.md#pulse-mesh) for acceptance. This specification concerns repository deliverables. Runtime checkpoints still follow the [recovery contract](interrupted-task-recovery.md).
 
 ## User stories
 

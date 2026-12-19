@@ -4,6 +4,8 @@
 
 Supersedes [ADR-0011](0011-hub-free-paseo-collaboration.md); concretely realizes [ADR-0005](0005-exclusive-coordinator-succession.md); refines boundaries for [ADR-0007](0007-distributed-team-state.md), [ADR-0008](0008-persistent-agent-teams.md), and [ADR-0009](0009-app-introduced-machines.md).
 
+**Scope clarification · 2026-12-19.** [ADR-0013](0013-mesh-product-boundary.md) narrows the original product direction to distributed execution. The Anchor authority and safety decisions below remain in force.
+
 ## Context
 
 **Product North Star.** `agentmesh` targets a fault-tolerant, autonomous SDLC delivery network built on `google/agentmesh` (`v0.4.0+`) where a human can drive any capable device from anywhere, any individual node or agent can go offline or lose power at any moment without losing or stopping goals or tasks, and human attention is reserved for business expectations, executable acceptance criteria, and final result review.

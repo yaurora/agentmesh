@@ -1,5 +1,7 @@
 # Product acceptance and behavior specifications
 
+**Mesh boundary.** [ADR-0013](../adr/0013-mesh-product-boundary.md) governs the [PRD](../product/prd.md) and linked scenarios. Directly delegate an authorized task to an eligible peer without SpecWeft, a project standard or a persistent team. Inspect the attempt, tested revision and results. Missing required execution evidence must block a successful verdict. A passing check alone makes no claim about coverage of a changed requirement. Existing SDLC scenarios retain regression and safety coverage while their surfaces remain.
+
 **Scope: the entire [PRD](../product/prd.md) and its linked product specifications.** This is the acceptance contract, not a test report. The [Gherkin features](bdd/) define Given/When/Then examples. The [discovery bindings](../../test/acceptance/discovery.mjs) cover simulated PL-02. The [Pulse Mesh bindings](../../test/acceptance/pulse-mesh.mjs) cover the seven SDK examples tagged `@paseo` in [pulse-mesh.feature](bdd/pulse-mesh.feature). Parsing a feature, compiling its examples or passing an unrelated test does not verify behavior.
 
 Run `npm run acceptance -- PL-02:core PL-02:paseo` for the discovery harness. The runner expands all features and writes `dist/acceptance.json` with a separate result per example and evidence environment. It records the source revision (including a dirty marker), a SHA-256 of the harness inputs and compiled core, platform, Node and SDK versions, date and observations. The OS names in the core examples are synthetic provider labels, not live platform tests. The Paseo harness uses the SDK host, public peers RPC and discovery tool; it is not an app transport trial.
@@ -81,6 +83,8 @@ See the [implementation gap analysis at 0d319bc](../architecture/implementation-
 ### Pulse Mesh
 
 [Final canvas](../design/README.md) · [User journeys J5–J7 and FR-11](../product/prd.md#fr-11--pulse-mesh) · [BDD cases](bdd/pulse-mesh.feature)
+
+UI-02–04 cover the existing Explorer workflow. New Mesh work in that surface is limited to execution and handoff. All applicable design and safety gates still apply.
 
 **Mandatory design gate.** For each affected criterion, identify the approved frame, compare the rendered wide and compact layouts, and exercise the interaction through its result. Record the evidence and any differences. A mismatch fails that criterion. Missing evidence leaves it unverified. Either outcome blocks acceptance of the affected UI, even when automated checks pass. Resolve differences in the implementation unless the product owner explicitly approves a revised design. Keep the approved canvas and related requirements in sync.
 

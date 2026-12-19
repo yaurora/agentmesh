@@ -12,7 +12,7 @@ The test of the redesign is whether I can shut down a machine mid-run and return
 
 ## Solution
 
-A **run** is the durable record of a goal. The Delivery panel follows project milestones, and Teams shows the people and work behind a run. Agents and machines can change during a run. The run keeps the relationship between each decision, deliverable, owner and check. A machine contributes only capabilities its owner chooses to share.
+A **run** is the durable record of a goal. Teams shows the agents and work behind a run when a team is used. Direct delegation is independent of team setup and project milestones under [ADR-0013](../adr/0013-mesh-product-boundary.md). Agents and machines can change during a run. The run keeps the relationship between each decision, deliverable, owner and check. A machine contributes only capabilities its owner chooses to share.
 
 ### Example — fix duplicate checkout charges
 
@@ -43,7 +43,7 @@ On wide screens, place the team graph beside the selected member’s inspector. 
 | Surface | What the user sees and can do |
 | --- | --- |
 | Overview | Show decisions first, then authorized projects, active work, team and machine counts, recent results and recovery gaps. Open the corresponding project, task or decision. Hide inapplicable metrics. |
-| Explorer · Delivery | [Match existing repository evidence, draft selected gaps and review changes](repository-delivery.md) alongside the open file or chat. |
+| Explorer · Delivery | Preserve the [existing panel](repository-delivery.md). Mesh links authorized tasks and results to native files, diffs and chat. |
 | Teams | Start with a template or existing profiles. Open the org chart by default. Switch to Live or Member library. See [member and activity rules](agent-teams.md#teams-and-members). |
 | Machines | Use an interactive map centered on the local host. Pulse each discovered machine awaiting connection, even when it is not selected. Stop the pulse when it connects or becomes unavailable. Keep a visible status label and use a static highlight when reduced motion is enabled. Select any node, including this machine, to edit its friendly name or restore its reported name. Use the friendly name consistently across the map, team views and task inspectors. Keep the reported name and verified peer ID available in the inspector. Select a machine to inspect its services and access. Use the [connection and trust states](#machine-connection-and-trust) for each pair. Guide enrollment, show verified identity and capabilities, distinguish unavailable discovery from an empty result, and explain why a host cannot take a role. Keep optional native pairing separate from sharing a project or executing work. |
 | Teams · Plan | Review a proposal originating in Paseo chat or an explicit repository drafting request. Show the proposed lead, roles, dependencies, input and output boundaries, machines, providers and placement reasons. Edit any assignment or use the existing manual roster. Review differences before approving. |
