@@ -141,13 +141,13 @@ For #55, record the target UI observations below in addition to the existing rel
 
 | ID | PRD | Required observable result |
 | --- | --- | --- |
-| UI-01 | J5, FR-11.1 | One Mesh entry, Overview first, four global destinations in order. Decisions and projects open the right authorized context. No fifth tab, duplicate setup, global goal form or fictitious progress. |
+| UI-01 | J5, FR-11.1 | One Mesh entry, Overview first, four global destinations in order. Link, clone or initialize a Git repository with no initial grants. Project overview owns machine read and run access, optional team, tasks and evidence. Blockers open the right attempt. No fifth tab, duplicate setup, global goal form or fictitious progress. |
 | UI-02 | J5, FR-11.2 | Exactly one Mesh tasks panel in Explorer. Show only the authorized workspace and project. Keep native files, diff and chat. Opening tasks never scans or drafts repository documents. |
 | UI-05 | J6, FR-10.3, FR-11.3 | Create reusable teams and members, customize role, avatar, optional stack, skills, tools, prompt and memory. Preserve hierarchy, pinned work and isolation. |
 | UI-06 | J6, FR-11.3 | Live shows real assignment and communication evidence with direction and age. Preserve the selected task across wide and compact layouts and protect private messages. |
-| UI-07 | J7, FR-10.1, FR-11.4 | Map shows verified connection states and accessible discovery pulse. Node selection owns connection, disconnection, removal and approved project/skill assignment. |
+| UI-07 | J7, FR-10.1, FR-11.4 | Map shows verified connection states and accessible discovery pulse. Node selection owns connection, disconnection, removal and skills. Inspect executor readiness and follow read-only links to projects. |
 | UI-08 | J7, FR-11.4 | Edit, cancel and restore a personal friendly name. Preserve the reported name, verified identity, permissions and routing, including with duplicate labels. |
-| UI-09 | FR-5.3, FR-11.5 | Everyday settings contain agent, tool request policy and notifications. Advanced is collapsed. Saved defaults, validation and explicit consent survive navigation. |
+| UI-09 | FR-5.3, FR-11.5 | Show Notifications, collapsed Advanced and About Agent Mesh. No global executor, project permissions or tool prompts. Invalid edits preserve saved values and grants. |
 
 ### Persistent teams
 
@@ -160,7 +160,7 @@ For #55, record the target UI observations below in addition to the existing rel
 | TM-03 | FR-10.4, FR-9.1 | Placement ranks eligible hosts, honors pins and limits, rechecks before launch and reuses exactly one current session per task. |
 | TM-04 | FR-10.5, FR-7.2 | Normalize and bind the intended origin; reject ambiguous assignment until resolved. Project instructions can only narrow authority. |
 | TM-05 | FR-10.5 | Interrupted transfers resume. Only verified declared outputs land in the reserved ref or run store; no partial publication or unauthorized path read. |
-| TM-06 | FR-10.6, FR-7.3 | Native launches honor member choices, host defaults and mode policy without wrapping or shared credentials; record actual settings and unknown usage honestly. |
+| TM-06 | FR-10.6, FR-7.3 | Require independent receiver consent and verified unattended execution within task and member constraints. Reject interactive or unknown modes. Unexpected tool prompts block without escalation. Record actual settings and unknown usage honestly. |
 | TM-07 | FR-10.1, FR-10.4, FR-10.5 | Verify node-backed registry and notification paths separately, including removal and rejection of a false claimant. #55 needs desktop task and bundle return plus independent phone introduction. |
 
 ### Continuity and operations — [continuity.feature](bdd/continuity.feature) · [operations.feature](bdd/operations.feature)

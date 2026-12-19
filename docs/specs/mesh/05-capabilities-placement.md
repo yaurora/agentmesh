@@ -4,7 +4,7 @@
 
 ## Responsibilities
 
-- Filter eligible candidate peers strictly by live freshness, project/repo grant (`03`), execution consent (`03`), required runtime/tools, and machine-native provider availability ([ADR-0010](../../adr/0010-machine-native-providers.md)).
+- Filter eligible candidate peers strictly by live freshness, project/repo grant (`03`), execution consent (`03`), required runtime/tools, and verified unattended machine-native provider availability ([ADR-0010](../../adr/0010-machine-native-providers.md)).
 - Rank filtered peers deterministically while honoring operator pinned placement vs. automatic placement.
 - Disallow silent fallback from an unavailable or unconfigured requested provider to another unapproved model or external provider.
 - Require **receiving-side authorization and capability recheck** on the target host immediately before spawning or resuming any task attempt.

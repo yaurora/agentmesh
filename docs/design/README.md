@@ -7,11 +7,15 @@ The approved canvas defines layout, navigation, controls and visual states. Name
 | Frame group | Review path | Acceptance |
 | --- | --- | --- |
 | 01–04 | Overview → Teams → Machines → Settings | UI-01, UI-05–09 |
+| Projects / 01–03 | Project overview, Add project and Machine access under Overview. Only the project edits repository and execution grants. | UI-01, TM-06 |
 | Teams / 01–04 | Template, member library, live activity, task inspector. The org chart is the global Teams landing page. | UI-05–06 |
-| Machines / 01–03 | Discovery, assignments, friendly names. The selected node appears on the global Machines page. | UI-07–08 |
+| Machines / 01–03 | Discovery, executor readiness, skills and friendly names. Linked projects open the project for access changes. The selected node appears on the global Machines page. | UI-07–08 |
 | Mobile / 01–04 | Compact equivalents of the four global destinations | UI-01, UI-05–09 |
+| Mobile / Projects | Project overview, Add project and Machine access with separate read and run controls. | UI-01, TM-06 |
 
-The canvas has 15 frames. Open tasks uses Paseo’s native workspace with a single Mesh tasks panel (UI-02). The three former Delivery frames are retired under [ADR-0013](../adr/0013-mesh-product-boundary.md).
+The canvas has 21 frames. Open tasks uses Paseo’s native workspace with a single Mesh tasks panel (UI-02). The three former Delivery frames are retired under [ADR-0013](../adr/0013-mesh-product-boundary.md).
+
+**Project access revision (design target).** New bindings grant no access. The task inspector shows why an unattended attempt is blocked. A profile may express an executor preference. Settings contains Notifications, Advanced and About Agent Mesh. These screens do not establish support in a released build.
 
 Change the canonical canvas and affected contracts together. Review compact behavior for flows with desktop-only detail frames too. Keep implementation evidence separate from the design.
 
