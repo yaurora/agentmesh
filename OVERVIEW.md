@@ -26,7 +26,7 @@ The plugin adds mesh tools and discovery instructions to eligible agent sessions
 
 Existing node settings take precedence. On macOS the plugin also recognizes the previous dedicated Paseo profile when it can verify the existing service and token binding. If the external node rejects a changed network address, the plugin preserves its identity and waits for that node to reconnect. The plugin leaves external processes and credentials under their current owner’s control. If the existing network is unavailable, the plugin reports the problem and keeps the selected network. Other platforms still require an enrolled external node.
 
-If Agent Mesh reports a missing local bridge token, choose **Open settings → Restore bridge token** on the affected host. This action is available for a stopped, unmanaged Apple Silicon Mac node with a matching saved configuration. It keeps the same identity and project access. Open **Machines** to check whether the node has reconnected.
+On an Apple Silicon Mac, Agent Mesh automatically restores a missing local bridge token for a stopped, unmanaged node with a verified saved configuration. It keeps the same identity and project access. If the plugin cannot save the token, check the plugin folder permissions and use **Settings → Restore bridge token** to retry.
 
 The Delivery Anchor uses stock Agent Mesh v0.4.0. Legacy MCP and A2A task delegation requires the peer binding extension on both nodes. An incompatible token exchange stops delegation. External integrations use a loopback bridge on 127.0.0.1:6780 by default. Keep its token private and leave remote services and pairing off until both nodes have passed the identity and bearer checks.
 
