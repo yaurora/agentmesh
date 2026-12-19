@@ -124,7 +124,12 @@ async function eligible(dir: string, config: NodeConfig, signal: AbortSignal): P
   } catch {
     return false;
   }
-  if (signal.aborted || !(await pinnedCertificate(dir))) return false;
+  return inactiveFollower(dir, signal);
+}
+
+export async function inactiveFollower(dir: string, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted || process.platform !== "darwin" || process.arch !== "arm64") return false;
+  if (!(await pinnedCertificate(dir))) return false;
   if (signal.aborted || (await lastAddressRejection(dir))) return false;
   if (signal.aborted || !(await noLocalHub())) return false;
   if (signal.aborted || !(await socketInactive(dir, signal))) return false;

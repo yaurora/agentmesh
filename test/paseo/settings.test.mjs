@@ -199,7 +199,8 @@ test("Diagnostics requires a repair gesture and treats only absent optional A2A 
   const host = await serverHost(t);
   const values = host.definition.schema.parse({});
   const client = new query.QueryClient();
-  const requests = [];
+  const requests = [], notices = [];
+  let state = "missing-token";
   const checks = [
     { check: "a2a://paseo", ok: false, optional: true, detail: "A2A missing" },
     { check: "Node connection", ok: false, detail: "Address mismatch" },
@@ -214,7 +215,7 @@ test("Diagnostics requires a repair gesture and treats only absent optional A2A 
     "@getpaseo/plugin/client/ui": {
       SettingsCard: "SettingsCard", SettingsSection: "SettingsSection", SettingsInput: "SettingsInput",
       SettingsSelect: "SettingsSelect", SettingsAction: "SettingsAction", SettingsRow: "SettingsRow",
-      SettingsSwitch: "SettingsSwitch", ScrollView: "ScrollView", useToast: () => ({ error: assert.fail }),
+      SettingsSwitch: "SettingsSwitch", ScrollView: "ScrollView", useToast: () => ({ error: assert.fail, show: message => notices.push(message) }),
     },
     "@getpaseo/plugin/client": {
       usePaseo: () => api, useSubscription: () => ({ status: "live" }),
@@ -222,8 +223,13 @@ test("Diagnostics requires a repair gesture and treats only absent optional A2A 
       useRpc: contract => async input => {
         if (contract.name === "mesh.doctor") return { checks };
         if (contract.name !== "mesh.repair-node") return {};
-        if (input.action === "repair") { requests.push(input); return { state: "repairing" }; }
-        return { state: requests.length ? "connected" : "available" };
+        if (input.action === "restore-token") {
+          requests.push(input);
+          state = "unavailable";
+          return { state: "token-restored" };
+        }
+        if (input.action === "repair") { requests.push(input); state = "connected"; return { state: "repairing" }; }
+        return { state };
       },
     },
   })({ onNotificationOpen: add, addWorkspacePanel: add, addComposerPillItem: add, addScreen: add,
@@ -240,6 +246,15 @@ test("Diagnostics requires a repair gesture and treats only absent optional A2A 
   assert.equal(row("a2a://paseo").error, null);
   assert.equal(row("Node connection").error, "Address mismatch");
   assert.deepEqual(requests, []);
+  assert.equal(action("Repair connection"), undefined);
+  await act(async () => action("Restore bridge token").props.onPress());
+  assert.deepEqual(requests.splice(0), [{ action: "restore-token", confirm: true }]);
+  assert.match(notices[0], /Bridge token restored/);
+  assert.equal(action("Restore bridge token"), undefined);
+  assert.equal(row("Connection restored"), undefined);
+  assert.equal(row("Node connection"), undefined);
+  state = "available";
+  await act(async () => action("Run checks").props.onPress());
   await act(async () => action("Repair connection").props.onPress());
   assert.deepEqual(requests, [{ action: "repair", confirm: true }]);
   assert.match(row("Connection restored").hint, /original node.*router/);

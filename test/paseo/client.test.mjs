@@ -138,6 +138,23 @@ test("wide and compact Mesh screens show the local ID, verified labels and adver
   }
 });
 
+test("Cockpit and Machines surface a blocked discovery with a direct path to Settings on mobile and desktop", async t => {
+  const host = clientHost(t, async () => ({ ready: false, peers: [], error: {
+    code: "BRIDGE_TOKEN_MISSING", message: "Choose Restore bridge token in Settings to retry discovery.",
+  } }));
+  for (const compact of [true, false]) {
+    const view = await host.render(host.screens.get("mesh").Component,
+      { ...props(compact), host: { id: compact ? "phone" : "desktop" } });
+    await expectText(t, view, /BRIDGE_TOKEN_MISSING/);
+    for (const tab of ["Cockpit", "Machines", "Overview"]) {
+      if (tab !== "Cockpit") await press(view, tab);
+      assert.match(visible(view), /Restore bridge token/);
+      assert.match(visible(view), /Open settings/);
+      assert.doesNotMatch(visible(view), /Add a machine|No other machines|Checking mesh/);
+    }
+  }
+});
+
 test("the screen distinguishes startup, failure and zero matches across host switches", async t => {
   let data = { ready: false, peers: [], error: { code: "STARTING", message: "Mesh discovery is starting." } };
   const host = clientHost(t, async () => data);
