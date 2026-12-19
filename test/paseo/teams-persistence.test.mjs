@@ -54,10 +54,18 @@ test("server persists teams in TeamStateReplica, imports paseo-agent-team JSON, 
     repositories: ["github.com/acme/checkout-api"],
     members: [
       { id: "lead", name: "Lead Architect", instructions: "Coordinate.", providerChoices: [{ provider: "claude" }], placement: { kind: "auto" }, maxConcurrent: 2 },
-      { id: "be", name: "Backend Engineer", instructions: "Ship API.", reportsTo: "lead", providerChoices: [{ provider: "codex" }], placement: { kind: "auto" }, maxConcurrent: 3 },
+      { id: "be", name: "Nova", role: "Backend Engineer", avatar: "Code", stack: "PostgreSQL", memoryInstructions: "Remember conventions.", instructions: "Ship API.", reportsTo: "lead", providerChoices: [{ provider: "codex" }], placement: { kind: "auto" }, maxConcurrent: 3 },
     ],
   });
   assert.equal(saved.name, "Core Engineering");
+  const { revision, ...copy } = saved;
+  assert.equal(saved.members[1].stack, "PostgreSQL");
+  assert.equal(saved.members[1].memoryInstructions, "Remember conventions.");
+  const edited = await host.rpc("mesh.teams.save", { ...copy, expectedRevision: revision,
+    members: [copy.members[0], { ...copy.members[1], role: "Reviewer" }] });
+  assert.equal(edited.members[1].role, "Reviewer");
+  await assert.rejects(host.rpc("mesh.teams.save", { ...copy, expectedRevision: revision }));
+  await assert.rejects(host.rpc("mesh.teams.save", { ...copy, members: [copy.members[0], { ...copy.members[1], reportsTo: "be" }] }));
 
   // One-time import from paseo-agent-team JSON
   const imported = await host.rpc("mesh.teams.import", {
@@ -78,7 +86,7 @@ test("server persists teams in TeamStateReplica, imports paseo-agent-team JSON, 
   assert.deepEqual(listed.teams.map(item => item.slug).sort(), ["core-eng", "mobile-qa"]);
 });
 
-test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 4-tab Inspector, and Fleet Matrix", async t => {
+test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 4-tab Inspector, and machine inspector", async t => {
   const client = new query.QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   const resolved = [];
   let Screen, push;
@@ -169,10 +177,9 @@ test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 
     });
   };
 
-  // Switch to Machines -> Fleet Capability Matrix
+  // Inspect hardware from the selected machine
   await press("Machines");
-  await press("Matrix");
-  assert.match(text(), /Fleet Capability Matrix/i);
+  await press("Inspect machine · Mac Studio");
   assert.match(text(), /Mac Studio/);
   assert.match(text(), /darwin · arm64/);
 
@@ -196,6 +203,14 @@ test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 
     assert.match(text(), /Team-state edit conflict/);
   });
 
+  await press("Live");
+  assert.match(text(), /Last 15 minutes/);
+  assert.match(text(), /Guard retries/);
+  assert.doesNotMatch(text(), /Backend Engineer → Lead Architect/);
+  await press("Member library");
+  assert.match(text(), /New profile/);
+  await press("Org chart");
+  assert.match(text(), /Lead Architect/);
   await press("Keep high (mbp)");
   assert.equal(resolved.length, 1);
   assert.equal(resolved[0].value, "high");

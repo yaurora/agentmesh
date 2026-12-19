@@ -184,3 +184,28 @@ test("same-millisecond local removal supersedes a cleared tombstone and propagat
   assert.equal(a.machines.admits("beta"), false);
   await assert.rejects(a.machines.introduce(peer), { code: "FORBIDDEN" });
 });
+
+test("disconnection survives automatic introduction and scoped assignments cannot expand host access", async t => {
+  const { a } = await meshPair(t);
+  const peer = { local: "alpha", peerId: "beta" };
+  await a.machines.introduce(peer);
+  assert.equal(a.machines.blocksDispatch("unknown", "alpha"), true);
+  assert.equal(a.machines.blocksDispatch("alpha", "alpha"), true);
+  await assert.rejects(a.machines.configure({ ...peer, projects: ["unapproved"] }));
+  await assert.rejects(a.machines.configure({ ...peer, skills: ["unavailable"] }));
+  await a.machines.configure({ ...peer, projects: ["alpha"] });
+  assert.deepEqual(a.machines.projectsFor("beta"), ["alpha"]);
+  assert.equal(a.machines.blocksDispatch("beta", "alpha"), false);
+  assert.equal(a.machines.blocksDispatch("beta", "other"), true);
+  await a.machines.configure({ ...peer, disconnected: true });
+  assert.equal(a.machines.blocksDispatch("beta", "alpha"), true);
+  await a.machines.introduce(peer);
+  assert.equal(a.machines.list("alpha").length, 1);
+  assert.equal(a.machines.admits("beta"), false);
+  assert.deepEqual(a.machines.projectsFor("beta"), []);
+  await a.machines.configure({ ...peer, disconnected: false });
+  assert.deepEqual(a.machines.projectsFor("beta"), ["alpha"]);
+  await a.machines.remove(peer);
+  await assert.rejects(a.machines.configure({ ...peer, disconnected: false }));
+  assert.equal(a.machines.admits("beta"), false);
+});

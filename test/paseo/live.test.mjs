@@ -9,7 +9,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 query.notifyManager.setScheduler(queueMicrotask);
 
 const task = {
-  meshTaskId: "task1", state: "input_required", projectId: "sample", peerId: "builder", protocol: "mcp",
+  meshTaskId: "task1", state: "input_required", projectId: "repo", peerId: "builder", protocol: "mcp",
   direction: "outbound", agentId: "agent1", workspaceId: "workspace1", git: { branch: "topic", dirty: true },
   pendingPermission: { kind: "tool", permissionId: "pending", toolName: "review", title: "Check changes" },
 };
@@ -20,13 +20,15 @@ function install(t, authorityStatus, peers = []) {
   const parts = new Map();
   const calls = [];
   let notify, push, root, status = "live";
+  const opened = [];
   const add = item => { parts.set(item.id, item.Component); return () => parts.delete(item.id); };
   const contribute = entry("index.client.tsx", {
     "@tanstack/react-query": query,
     "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
     "@getpaseo/plugin/client/ui": { ComposerPill: "ComposerPill", ScrollView: "ScrollView", SettingsInput: "SettingsInput", useToast: () => ({}) },
     "@getpaseo/plugin/client": {
-      useWorkspace: (id, select) => select({ id, name: "Workspace" }),
+      useWorkspaceLayout: () => ({ open: target => opened.push(target) }),
+      useWorkspace: (id, select) => select({ id, name: "Workspace", projectId: "repo" }),
       useAgent: (id, select) => select({ id, title: "Review", workspaceId: "workspace1", metadata: {} }),
       useSettings: () => ({ status: "ready", values: {} }),
       useSubscription(contract, input, onEvent) {
@@ -36,6 +38,8 @@ function install(t, authorityStatus, peers = []) {
         return { status };
       },
       useRpc: contract => async input => {
+        if (contract.name === "mesh.delivery") return { project: "Repo", revision: "b".repeat(40), fingerprint: "a".repeat(64),
+          scannedAt: Date.now(), items: [], documents: [], history: [] };
         calls.push([contract.name, input]);
         if (contract.name === "mesh.run-authority") return contract.output.parse(authorityStatus(input));
         if (contract.name === "mesh.run-result") return contract.output.parse({
@@ -93,7 +97,7 @@ function install(t, authorityStatus, peers = []) {
     assert.equal(notify, undefined);
   });
   return {
-    calls, notify, connection(value) { status = value; },
+    calls, opened, notify, connection(value) { status = value; },
     send: (tasks, runs, version) => act(async () => push(tasks, runs, version)),
     async show(id, compact = false, extra = {}) {
       const Component = typeof id === "string" ? parts.get(id) : id;
@@ -102,6 +106,10 @@ function install(t, authorityStatus, peers = []) {
         agentId: "agent1", workspaceId: "workspace1", ...extra });
       const element = h(query.QueryClientProvider, { client }, child);
       await act(async () => { if (root) root.update(element); else root = create(element); });
+      if (id === "mesh-tasks") {
+        const work = root.root.findAllByType("Pressable").find(n => n.props.accessibilityLabel === "Show workspace tasks");
+        if (work) await act(async () => work.props.onPress());
+      }
       return root;
     },
   };
@@ -556,4 +564,29 @@ for (const compact of [true, false]) test("named machines and the selected attem
   assert.match(text(view), /Confirmed · pi/);
   await press(view, "Machine identity");
   assert.match(text(view), /Peer ID · builder/);
+});
+
+test("Delivery traces only this workspace's draft to native diff, chat and exact task", async t => {
+  const ui = install(t);
+  const routed = [];
+  const view = await ui.show("mesh-tasks", true, {
+    navigation: { openAgent: target => routed.push(target) }, openScreen: target => routed.push(target),
+  });
+  await act(async () => view.root.findByProps({ accessibilityLabel: "Hide workspace tasks" }).props.onPress());
+  const sha = "b".repeat(40);
+  const draft = { ...decisionRun, id: crypto.randomUUID(), lead: "lead", title: "Draft",
+    schedule: { delivery: { teamId: "eng", revision: "r1", fingerprint: "a".repeat(64) },
+      source: "Delivery", digest: "c".repeat(64), maxParallel: 1, requirements: [] },
+    tasks: [{ ...decisionRun.tasks[1], title: "Draft docs/brd.md", state: "completed", outputHead: sha }] };
+  await ui.send([], [draft, { ...draft, id: "other", workspaceId: "elsewhere" }]);
+  assert.equal((text(view).match(/Draft docs\/brd.md/g) ?? []).length, 1);
+  for (const label of ["Open diff", "Open lead chat", "Inspect draft"]) {
+    await act(async () => view.root.findByProps({ accessibilityLabel: label }).props.onPress());
+  }
+  assert.deepEqual(ui.opened, [{ panelId: "paseo/commit-diff", params: { sha } }]);
+  assert.deepEqual(routed, [{ agentId: "lead" }, { screenId: "mesh", params: {
+    view: "teams", runId: draft.id, taskId: "api", meshTaskId: draft.tasks[0].meshTaskId,
+  } }]);
+  await ui.send([], [{ ...draft, tasks: [{ ...draft.tasks[0], stale: true }] }]);
+  assert.doesNotMatch(text(view), /Open diff|Open lead chat/);
 });

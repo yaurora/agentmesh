@@ -67,7 +67,7 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
       const value = snapshot();
       for (const publish of subscribers) publish(value);
     }
-    if (record) void notify(server, record).catch(() => console.warn("Mesh notification delivery failed."));
+    if (record && runtime.values?.notifications !== false) void notify(server, record).catch(() => console.warn("Mesh notification delivery failed."));
   });
   const worker = registerWorkerInspection(server, runtime);
   server.handle(authorityRpc, async ({ runId, revision }) => {
@@ -176,12 +176,12 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
       return { entries: [] };
     }
     if (record.protocol !== "mcp") throw new Error("Activity is only available for MCP tasks.");
-    const { assignment } = record;
+    const { assignment, calleePeerId, projectId } = record;
     function currentLead() {
       if (!assignment) return;
       const run = tasks?.teams().find(r => r.id === assignment.runId);
       const selected = run?.tasks.find(t => t.id === assignment.taskId);
-      if (!run || selected?.meshTaskId !== meshTaskId || selected.stale || selected.pendingEffect)
+      if (runtime.machines?.blocksDispatch(calleePeerId, projectId) || !run || selected?.meshTaskId !== meshTaskId || selected.stale || selected.pendingEffect)
         throw new Error("Refresh the current attempt.");
       return run.lead;
     }

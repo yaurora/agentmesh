@@ -90,9 +90,7 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   await press("Details");
   assert.match(visible(), /Machine ID · builder/);
   assert.equal(lines().length, 0);
-  await press("List");
   assert.match(visible(), /Available/);
-  await press("Map");
   await press("Connect");
   assert.match(visible(), /Ask before each task/);
   assert.match(visible(), /Codex Full Access/);

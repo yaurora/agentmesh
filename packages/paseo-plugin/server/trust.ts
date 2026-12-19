@@ -85,6 +85,8 @@ export function registerTrust(server: PluginServerContext, runtime: Runtime) {
     const rows = links.list(local);
     const list = await projects(paseo).catch(() => undefined);
     return {
+      members: runtime.machines?.list(local) ?? [], removed: runtime.machines?.removed(local).map(r => r.peerId) ?? [],
+      approved: runtime.meshProjects,
       links: await suggestions(local, rows, list ?? []),
       projects: (list ?? []).map(project => ({ id: project.projectId, name: project.name || project.projectId })),
       projectsUnavailable: !list,
@@ -109,6 +111,7 @@ export function registerTrust(server: PluginServerContext, runtime: Runtime) {
   });
 
   return runtime.subscribeLinks(({ row, event, remote }) => {
+    if (runtime.values?.notifications === false) return;
     const message = remote && messages[event]?.(row.name, row);
     if (!message) return;
     const params = { view: "machines", peerId: row.peerId };

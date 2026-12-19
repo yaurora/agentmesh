@@ -21,6 +21,9 @@ const machineRecordSchema = z.strictObject({
   service: serviceSchema,
   introducedAt: z.number().int().nonnegative(),
   introducedBy: methodSchema,
+  disconnected: z.boolean().optional(),
+  projects: z.array(z.string().regex(/^[\w.-]{1,128}$/)).max(256).optional(),
+  skills: z.array(z.string().regex(/^[\w.:-]{1,64}$/)).max(64).optional(),
   verifiedAt: z.number().int().nonnegative().optional(),
 });
 
@@ -224,12 +227,39 @@ export class MeshMachines implements PeerAccess {
     return [...this.pendingNotifications.values()].filter(n => n.local === local);
   }
 
+  /** Local preferences can only narrow a verified membership. */
+  async configure(input: Pick<MeshMachineRecord, "local" | "peerId" | "disconnected" | "projects" | "skills">) {
+    const { local, peerId, ...changes } = machineRecordSchema.pick({
+      local: true, peerId: true, disconnected: true, projects: true, skills: true,
+    }).parse(input);
+    await this.persist(({ machines }) => {
+      const peers = this.requireLocal(local);
+      const machine = machines.get(key(local, peerId));
+      if (!machine) deny();
+      const online = peers.find(p => p.peerId === peerId && p.services.some(s => s.name === machine.service));
+      if (!online && changes.disconnected !== true) deny("Machine is offline.");
+      if (changes.projects?.some(id => !this.options.getLocalProjects?.().includes(id))) deny("Choose an approved project.");
+      const available = online?.labels.skills?.split(",").map(s => s.trim()) ?? [];
+      if (changes.skills?.some(id => !available.includes(id))) deny("Choose an advertised skill.");
+      machines.set(key(local, peerId), { ...machine, ...changes });
+    });
+  }
+
+  blocksDispatch(peerId: string, projectId: string) {
+    const local = this.localPeer();
+    if (!local) return true;
+    const id = key(local, peerId);
+    const member = this.machines.get(id);
+    return !this.admits(peerId) ||
+      (!!member?.projects && !this.projectsFor(peerId).includes(projectId));
+  }
+
   /** True if caller is an introduced mesh machine (or unmigrated accepted legacy link) and not removed. */
   admits(peerId: string): boolean {
     const local = this.localPeer();
     if (!local || peerId === local) return false;
     if (this.tombstones.has(key(local, peerId))) return false;
-    if (this.machines.has(key(local, peerId))) return true;
+    if (this.machines.has(key(local, peerId))) return !this.machines.get(key(local, peerId))?.disconnected;
     return this.options.legacyLinks?.admits(peerId) ?? false;
   }
 
@@ -238,8 +268,10 @@ export class MeshMachines implements PeerAccess {
     const local = this.localPeer();
     if (!local || peerId === local) return [];
     if (this.tombstones.has(key(local, peerId))) return [];
-    if (this.machines.has(key(local, peerId))) {
-      return [...new Set(this.options.getLocalProjects?.() ?? [])];
+    const machine = this.machines.get(key(local, peerId));
+    if (machine) {
+      if (machine.disconnected) return [];
+      return [...new Set(this.options.getLocalProjects?.() ?? [])].filter(id => !machine.projects || machine.projects.includes(id));
     }
     return this.options.legacyLinks?.projectsFor(peerId) ?? [];
   }
@@ -301,7 +333,7 @@ export class MeshMachines implements PeerAccess {
     await this.persist(draft => {
       this.requireNotRemoved(local, peerId);
       draft.tombstones.delete(key(local, peerId));
-      draft.machines.set(key(local, peerId), record);
+      draft.machines.set(key(local, peerId), { ...draft.machines.get(key(local, peerId)), ...record });
       if (reply.removed) {
         for (const r of reply.removed) {
           if (r.peerId !== peerId && r.peerId !== local) {
@@ -381,7 +413,7 @@ export class MeshMachines implements PeerAccess {
     await this.persist(draft => {
       this.requireNotRemoved(local, peerId);
       draft.tombstones.delete(key(local, peerId));
-      draft.machines.set(key(local, peerId), record);
+      draft.machines.set(key(local, peerId), { ...draft.machines.get(key(local, peerId)), ...record });
     });
     if (this.pendingNotifications.get(key(local, peerId)) === pending) this.pendingNotifications.delete(key(local, peerId));
     return record;
@@ -482,7 +514,7 @@ export class MeshMachines implements PeerAccess {
       await this.persist(draft => {
         this.requireNotRemoved(local, caller);
         draft.tombstones.delete(key(local, caller));
-        draft.machines.set(key(local, caller), record);
+        draft.machines.set(key(local, caller), { ...draft.machines.get(key(local, caller)), ...record });
       });
       if (this.outgoingNotifications.get(key(local, caller)) === msg.requestId) this.outgoingNotifications.delete(key(local, caller));
       return introReplySchema.parse({

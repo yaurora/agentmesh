@@ -1,3 +1,4 @@
+import { checkWorkerDraft } from "../delivery/milestones.js";
 import { integrateChanges } from "../delivery/release.js";
 import { evaluateOutputs, integrationChoices } from "./outputs.js";
 import { plainText } from "./brief.js";
@@ -76,6 +77,7 @@ interface Config {
   access?: PeerAccess | undefined;
   recovery?: readonly RecoveryGrant[];
   coordination?: CoordinationPolicy | undefined;
+  verifyDraft?(scope: { projectId: string; workspaceId: string }, draft: NonNullable<NonNullable<TeamPlan["schedule"]>["delivery"]>, id: string, destination: string, peer: string, index: number): Promise<string>;
   scheduledCapacity?: number;
   serviceName: string;
 }
@@ -396,7 +398,7 @@ export class TaskCoordinator {
           : !dispatchBase ? "Waiting for one verified combined revision" : undefined;
         return {
           ...task, ...outputs.get(task.id), dispatchBase, dispatchBlocker, waiting, similarGoal, workBlocked: row?.workBlocked, state: row?.workBlocked || dispatchBlocker ? "blocked" : row?.state ?? (waiting.length ? "blocked" : "ready"),
-          protocol: row?.protocol, projectId: row?.projectId ?? task.projectId,
+          assignmentRevision: row?.assignment?.revision, protocol: row?.protocol, projectId: row?.projectId ?? task.projectId,
           meshTaskId: row?.meshTaskId, agentId: row?.remoteAgentId, confirmedProvider: row?.confirmedProvider,
           stale: row?.stale === true, relayed: row?.relayed,
           currentPeer: row?.calleePeerId, checkpoint: row && this.#recovery.coverage(row),
@@ -575,13 +577,19 @@ export class TaskCoordinator {
       const selected = ready.slice(0, Math.max(0, available));
       return Promise.allSettled(selected.map(async task => {
         const member = run.members.find(m => m.id === task.memberId)!;
-        if (run.schedule?.proposal) {
-          const { workers } = await this.#placement(task, member);
-          if (!workers.some(w => w.peerId === member.peerId && w.provider === member.provider)) denied();
+        let profile: string | undefined;
+        if (run.schedule?.proposal || run.schedule?.delivery) {
+          const ranked = await this.#placement(task, member);
+          if (!ranked.workers.some(w => w.peerId === member.peerId && w.provider === member.provider)) denied();
+        }
+        if (run.schedule?.delivery) {
+          if (!run.workspaceId || !this.config.verifyDraft || task.writes?.length !== 1) denied();
+          profile = await this.config.verifyDraft({ projectId: task.projectId, workspaceId: run.workspaceId },
+            run.schedule.delivery, task.id, task.writes[0]!, member.peerId, run.tasks.indexOf(task));
         }
         if (!this.store.runs.approved(this.#local(), id, revision, operator)) denied();
         const assignment = { runId: id, taskId: task.id, revision };
-        const prompt = [run.title, task.title, "No production writes, deployment or release authorized.", "Acceptance criteria", ...task.criteria!,
+        const prompt = [run.title, task.title, ...(profile ? [member.role, profile] : []), "No production writes, deployment or release authorized.", "Acceptance criteria", ...task.criteria!,
           "Declared changes", ...(task.writes ?? []), ...(task.contracts ?? [])].join("\n");
         return this.#dispatch(run.lead, {
           peerId: member.peerId, serviceName: member.service ?? "paseo", projectId: task.projectId, assignment,
@@ -600,12 +608,13 @@ export class TaskCoordinator {
     const calleePeerId = identifier(request.peerId);
     const calleeServiceName = identifier(request.serviceName ?? "paseo");
     const projectId = identifier(request.projectId);
+    if (this.config.access?.blocksDispatch?.(calleePeerId, projectId)) denied();
     const policy = this.config.coordination;
     const mapping = policy?.projects.find(p => p.peerId === calleePeerId && p.projectId === projectId);
     if (policy && (!mapping || request.createWorktree?.action !== "branch-off" || !request.createWorktree.baseBranch)) denied();
     const assignment = request.assignment && assignmentSchema.parse(request.assignment);
     let writes = request.writes, contracts = request.contracts, workReceipts = request.workReceipts;
-    let provider: string | undefined, base: string | undefined;
+    let provider: string | undefined, base: string | undefined, draftId: string | undefined;
     if (assignment) {
       const run = this.teams().find(r => r.id === assignment.runId);
       const task = run?.tasks.find(t => t.id === assignment.taskId);
@@ -620,6 +629,7 @@ export class TaskCoordinator {
             p.peerId === calleePeerId && p.services.some(s => s.name === calleeServiceName))) denied();
         if (!task.dispatchBase || task.dispatchBase !== request.createWorktree?.baseBranch || task.dispatchBlocker) denied();
         base = task.dispatchBase;
+        if (run.schedule?.delivery) draftId = task.id;
       }
       if (policy && (!task.baseCommit || request.createWorktree?.baseBranch !== (base ?? task.baseCommit))) denied();
       workReceipts = task.workReceipts;
@@ -657,7 +667,7 @@ export class TaskCoordinator {
       const goalDigest = goal(request.title);
       const args = { meshTaskId, projectId, goalDigest, authority: policy?.authority, repository: mapping?.repositoryId, session: callerAgentId, writes, contracts, workReceipts,
         requestDigest: instructions(request.title, request.prompt), callerServiceName: this.config.serviceName,
-        ...(assignment ? { assignment, provider, base } : {}) };
+        ...(assignment ? { assignment, provider, base, draftId } : {}) };
       const call = async (tool: string, input: object) => {
         let spawnDispatched = false;
         try {
@@ -1128,6 +1138,18 @@ export class TaskCoordinator {
         if (!workspace || !await host.verifyBase(workspace, expectedBase)) {
           await this.#refused(task);
           denied();
+        }
+        if (args.draftId !== undefined) {
+          try {
+            if (typeof args.draftId !== "string" || args.draftId !== assignment?.taskId ||
+                !Array.isArray(args.writes) || args.writes.length !== 1) denied();
+            // Recheck the workspace at spawn, even if the earlier creation check succeeded.
+            await checkWorkerDraft(workspace.cwd, expectedBase, args.draftId, args.writes[0]);
+            if (!callerProjects(this.config, callerPeerId).includes(projectId)) denied();
+          } catch {
+            await this.#refused(task);
+            denied();
+          }
         }
       }
       if (name === "mesh_create_workspace") return task;

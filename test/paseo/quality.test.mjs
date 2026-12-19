@@ -1,3 +1,4 @@
+import { openWorkspaceTasks, workspaceScan } from "./client-host.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
@@ -163,9 +164,10 @@ test("wide and compact team panels disclose evidence details and bind the action
     "react-native": { Text: "Text", Pressable: "Pressable", View: "View" },
     "@getpaseo/plugin/client/ui": { ScrollView: "ScrollView" },
     "@getpaseo/plugin/client": {
-      useWorkspace: (id, select) => select({ id, name: "Workspace" }),
+      useWorkspace: (id, select) => select({ projectId: "app", id, name: "Workspace" }),
       useSubscription: (_, input, onEvent) => { push = onEvent; return { status: "live" }; },
       useRpc: contract => async input => {
+        if (contract.name === "mesh.delivery") return workspaceScan();
         calls.push([contract.name, contract.input.parse(input)]);
         if (contract.name === "mesh.review-changes") {
           if (denied) throw new Error("denied");
@@ -192,6 +194,7 @@ test("wide and compact team panels disclose evidence details and bind the action
       host: { id: "host" }, theme: { colors }, layout: { compact }, workspaceId: "ws",
     });
     await act(async () => { root = create(h(query.QueryClientProvider, { client }, child)); });
+    await openWorkspaceTasks(root);
     await act(async () => push({ tasks: [], runs: [run] }));
     const choose = label => act(async () => {
       const action = root.root.findAllByType("Pressable").find(node => node.props.accessibilityLabel === label);

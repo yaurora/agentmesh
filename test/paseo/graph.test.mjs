@@ -1,3 +1,4 @@
+import { openWorkspaceTasks, workspaceScan } from "./client-host.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { act, createElement as h } from "react";
@@ -16,12 +17,12 @@ async function panel(t) {
     "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
     "@getpaseo/plugin/client/ui": { ScrollView: "ScrollView", SettingsCard: "SettingsCard", SettingsInput: "SettingsInput", SettingsAction: "SettingsAction" },
     "@getpaseo/plugin/client": {
-      useWorkspace: (id, select) => select({ id }),
+      useWorkspace: (id, select) => select({ projectId: "repo", id }),
       useSubscription(contract, _, push) {
         receive = runs => push(contract.event.parse({ tasks: [], runs }));
         return { status: "live" };
       },
-      useRpc: () => assert.fail,
+      useRpc: contract => contract.name === "mesh.delivery" ? workspaceScan : assert.fail,
     },
   });
   const noop = () => () => {};
@@ -35,6 +36,7 @@ async function panel(t) {
     return act(async () => { if (root) root.update(element); else root = create(element); });
   }
   await render(false);
+  await openWorkspaceTasks(root);
   const buttons = () => root.root.findAllByType("Pressable");
   const button = label => buttons().find(item => item.props.accessibilityLabel === label);
   return {

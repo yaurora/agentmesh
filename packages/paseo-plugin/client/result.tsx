@@ -1,25 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import type { Run } from "../shared/events";
+import { deliveryRpc } from "../shared/delivery";
 import { resultRpc } from "../shared/quality";
 import { CandidateChanges } from "./changes";
 
 type Props = PluginSurfaceProps & { run: Run };
-
-export function RunResult(props: Props) {
-  const [open, toggle] = useState(false);
-  const { run, theme: { colors } } = props;
-  return <View style={{ gap: 8 }}>
-    <Pressable accessibilityRole="button" accessibilityLabel={"Result · " + run.title}
-      accessibilityState={{ expanded: open }} onPress={() => toggle(!open)}
-      style={{ paddingHorizontal: 12, paddingVertical: 12, borderRadius: 10, backgroundColor: colors.surface2 }}>
-      <Text style={{ color: colors.foreground, fontWeight: "600" }}>{open ? "Hide result" : "Result · Review checks and handoffs"}</Text>
-    </Pressable>
-    {open && <ResultReport {...props} />}
-  </View>;
-}
 
 function useResult({ host, run }: Props) {
   const inspect = useRpc(resultRpc);
@@ -31,18 +19,31 @@ function useResult({ host, run }: Props) {
   });
 }
 
-export function VerifiedDeliverables(props: Props) {
+export function ProjectOutcomes(props: Props & { projectId: string; workspaceId: string }) {
+  const read = useRpc(deliveryRpc);
+  const { host, projectId, workspaceId } = props;
+  const query = useQuery({
+    queryKey: ["agentmesh", host.id, deliveryRpc.name, projectId, workspaceId],
+    queryFn: () => read({ projectId, workspaceId }), retry: false, gcTime: 0, refetchInterval: 30000,
+  });
+  if (!query.isSuccess || query.isFetching || !query.isFetchedAfterMount) return null;
+  return <VerifiedDeliverables {...props} revision={query.data.revision} />;
+}
+
+export function VerifiedDeliverables(props: Props & { revision?: string; projectId?: string }) {
   const { run, theme } = props;
   const { data, isError, isFetching } = useResult(props);
   const current = !isFetching && !isError && data?.lead === run.lead && data.runId === run.id && data.revision === run.revision;
   const verified = current && run.tasks.filter(task => {
-    if (!data.candidateDigest || task.state !== "completed" || task.stale || task.pendingEffect || !task.meshTaskId ||
+    if ((props.projectId && task.projectId !== props.projectId) || !data.candidateDigest || task.state !== "completed" || task.stale || task.pendingEffect || !task.meshTaskId ||
         run.tasks.some(child => child.parentId === task.id)) return false;
     const checks = data.criteria.filter(c => c.taskId === task.id);
-    return checks.length > 0 && checks.every(c => c.attempt === task.meshTaskId && c.head && c.verdict === "passed");
+    return checks.length > 0 && checks.every(c => c.attempt === task.meshTaskId && c.projectId === task.projectId && c.head && (!props.revision || c.head === props.revision) && !c.invalidated && c.verdict === "passed");
   }).length;
+  if (props.revision && !verified) return null;
+  const total = props.projectId ? run.tasks.filter(task => task.projectId === props.projectId).length : run.total;
   return <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 13 }}>
-    {isError ? "Verification unavailable" : verified === false ? "Verification pending" : "Verified deliverables · " + verified + " of " + run.total}
+    {isError ? "Verification unavailable" : verified === false ? "Verification pending" : "Verified deliverables · " + verified + " of " + total}
   </Text>;
 }
 
