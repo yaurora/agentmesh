@@ -16,6 +16,10 @@ For every confirmed requirement, revision or decision, keep the [PRD](../product
 
 Compare the proposed change against current `main` and accepted ADRs. A conflict blocks both merge and cleanup even if tests pass and the owner has approved the work. Cite the conflicting rule and propose a compatible change or request an explicit architecture decision. Once resolved, recheck the affected behavior and follow the [branch completion rules](../../AGENTS.md#requirements-and-branch-completion). Only `main` publishes to `paseo-plugin`.
 
+## Owner workflow review
+
+The [simplification priority](../product/prd.md#simplification-priority) precedes additional feature work. The [dependency review and proposed module map](owner-workflow.md) examine the cost of tying diagnostics to the execution channel. Keep host presence, verified service discovery, grants and lease ownership distinct. The isolated Paseo directory experiment tests one part of that separation. The transport in §1 and the authority rules in §4.6 remain in force. A green install workflow cannot establish real task continuity.
+
 ## 1. High-Level Topology
 
 The [product redesign](../specs/mesh-team-redesign.md) introduces a [continuity target](#44-continuity-across-machines) above this transport. A working route between hosts does not establish that a task, its context or its coordinator can move.

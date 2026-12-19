@@ -1,0 +1,87 @@
+# An owner's machines, tasks and recovery
+
+**Design review against `d862527` (0.1.2), 2026-12-19.** The [product constraint](../product/prd.md#simplification-priority) is settled. The module allocation, deployment and removal sequence below are proposals. They change no deployed permissions, protocols or UI. [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) and [ADR-0013](../adr/0013-mesh-product-boundary.md) still govern execution. No finding here attributes the reported outage to an upstream defect.
+
+## Start with failure
+
+If the owner can reach a Paseo daemon from the phone but that daemon cannot verify its original router, the owner should still see the machines that daemon knows about and the last confirmed task state they may read. Show the time and source. An unavailable directory means “unknown”. A failed route means “cannot reach from here”. Neither means the computer is asleep or a running task stopped. Never send work through another channel to get around a failure.
+
+| Observation | What the owner sees | What execution may do |
+| --- | --- | --- |
+| Selected daemon has no registration | No registration on this host. The phone may know different hosts. | No inferred identity or automatic reciprocal pairing. |
+| Registration online, Mesh unavailable | Paseo reachable. Execution route unavailable. Show the failing stage if known. | No Mesh dispatch or remote project query through the host directory. |
+| Directory read failed, authorized worker renewing | Presence unknown. Show independently confirmed task progress. | Continue under the existing valid lease. No migration based on presence. |
+| Peers partitioned, AI provider reachable | Last confirmed checkpoint and current lease state. | Stop protected work at expiry. Reject late writes even if the process keeps computing. |
+| Provider unreachable, authority reachable | Provider unavailable on this worker. | Apply task retry and placement policy. Do not reset identity or infer lost ownership. |
+| Authority unavailable or checkpoint incomplete | State exactly which recovery prerequisite is missing. | Block replacement until all prerequisites hold. Never promote a cached copy. |
+
+## What makes a router outage so expensive today
+
+In [index.server.ts](../../packages/paseo-plugin/index.server.ts), status, peer discovery and the discovery tool all read the same `runtime.discoveryClient`. [bridge.ts](../../packages/paseo-plugin/server/bridge.ts) can return a legacy startup failure there. [machines.ts](../../packages/paseo-plugin/server/machines.ts) needs a bridge-backed store. [pairing.ts](../../packages/paseo-plugin/server/pairing.ts) already reads `paseo.hosts.list()`, but filters it to the plugin's registration records. A new pairing offer depends on a discovered MCP service. This couples the owner's view of a problem to the channel being diagnosed.
+
+[legacy-node.ts](../../packages/mesh-core/src/client/legacy-node.ts) maps a failed startup without a confirmed router to `UNREACHABLE`. [local-enrollment.ts](../../packages/mesh-core/src/client/local-enrollment.ts) reduces multiple probe failures to false. The same message can cover a lookup, TLS, advertisement or startup failure. An unavailable discovery response alone cannot distinguish them. Another retry delay cannot resolve that ambiguity.
+
+## Proposed module map
+
+These are responsibilities within the existing packages. They require no new daemon or database. Keep the current [module IDs and traceability](../specs/mesh/README.md).
+
+| Responsibility | Authoritative input and output | Consolidate or remove when proved |
+| --- | --- | --- |
+| Presence and diagnostics (MS01, MS02, MS04, MS10) | Selected daemon supplies registered hosts and status. Mesh supplies separate transport and enrollment facts. The view includes source and freshness. | Remove the bridge-ready prerequisite for showing registered hosts. Remove online guesses from link history and log text. Keep diagnostics local to each failing layer. |
+| Identity and consent (MS02, MS03) | Receiver binds an introduced installation to the authenticated peer and enforces current per-project rights. Registration and labels never grant execution. | One receiver decision for admission, revocation and re-entry. Retire duplicate reads of legacy links after migration parity. Preserve evidence of removal. |
+| Execution (MS05, MS06, MS09) | A team is an optional placement preference. Receiver checks the project, provider, machine, operation ID and active attempt before starting a native agent. Return an attempt handle and exact revision evidence. | Use the same dispatch for single and team tasks. Keep role selection out of the launch path. Do not rebuild Paseo chat, terminal or provider management. |
+| Checkpoints and ownership (MS07, MS08) | One logical authority commits the current epoch and lease. Independent holders confirm a restorable checkpoint. Only a current attempt can advance protected state. | Reuse the kernel, bundle transfer, receipts and fences. Drop parallel retry or takeover decisions from views and team state. |
+| Owner interaction (MS10) | Phone reads the selected daemon's authorized snapshots and submits explicit actions. It can close after submission. | Use existing Overview, Machines and task surfaces. No forwarding loop in the app, extra dashboard or new setup wizard. |
+
+### First implementation boundary
+
+Read the selected daemon's directory from the server handler's existing Paseo context. It must work before the Mesh store exists. Return only a local display key, safe display name, the reported state and observation time. Exclude connection strings, arbitrary metadata, raw errors, paths and host credentials. Resolve any association with an admitted machine on the server using verified identity evidence. Never join by label. With no evidence show only a distinct registration, subject to local visibility policy. Drop stale rows on scope change or removal.
+
+Keep `mesh_discover_peers`, placement and dispatch restricted to verified services. Do not merge directory entries into their results. Keep the last authorized task snapshot separate from the directory. When switching daemon, project or viewer, clear protected data before fetching again. When a read fails, expire its freshness and withhold anything whose authorization cannot be revalidated. Use separate error states for host list, Mesh route, authorization, checkpoint and authority. Report which operation will retry and which requires a decision. Never suggest changing trust to restore connectivity.
+
+## Transport decision
+
+**Start with independent visibility. Keep the authenticated execution path during evaluation.** This removes the router dependency from one important interaction without adding a second writer. Evaluate one execution path per task. Do not ship two competing retry loops.
+
+| Candidate | What it simplifies | Remaining cost and decision |
+| --- | --- | --- |
+| Keep all visibility behind Mesh | No migration | The owner loses diagnostics during the exact failure being investigated. Reject for presence. |
+| Paseo directory plus existing protected execution | Removes Mesh readiness from presence. Retains current receiver checks and non-Paseo targets. | Still requires a working route to dispatch. First reversible change. |
+| Paseo daemon routes for all of an owner's Paseo work | Could retire local node acquisition, Hub/Router profiles and custom address recovery for that path. | Requires verified receiver policy, durable idempotent dispatch, checkpoint transport, fenced writes, independent recovery and a disposition for non-Paseo workers. Undecided. |
+
+A successful workspace read cannot authorize an agent launch. The installed 0.21.3 public `PaseoApi` exposes host-scoped actions but no general remote plugin RPC in its declaration. Do not transport control messages via terminals, prompts or private RPCs. A replacement must demonstrate the receiver can reject a stale or unauthorized attempt **before** effects. If it cannot, keep the protected transport. Replacing it would require amending ADR-0002, ADR-0003 and ADR-0012. [ADR-0011](../adr/0011-hub-free-paseo-collaboration.md) remains rejected. Its app-forwarding dependency is absent from the daemon experiment.
+
+## The owner's topology
+
+A MacBook and a sleeping Windows desktop are potential workers. A Linux NAS running Docker around the clock is a good candidate to hold one checkpoint copy and host an authority participant. It need not run a model. Neither the NAS nor a public Git host is an installation requirement. Existing Tailscale or Cloudflare reachability may carry an approved route. Neither establishes membership. No new public listener, tunnel or hosted subscription is assumed.
+
+With three authorized voters, two agreeing is one possible decision mechanism. With the desktop asleep and the laptop then lost, the NAS alone would be one vote and might have no executor. A sole NAS authority also cannot survive NAS failure. Do not count a phone, tunnel, or a second container on the same NAS as another failure domain. Advertise takeover readiness per task based on actual placement and current evidence. Keep the [movable authority target](../specs/mesh/08-failover-rejoin.md). No production election protocol was selected.
+
+### A task with no Git remote
+
+1. Bind the local repository identity and permitted scope. Stage commits in an isolated attempt. Capture the authorized task brief, base, head, dependencies and required artifacts. A branch name or a chat transcript alone is insufficient.
+2. Replicate a Git bundle with required bases and checked artifacts using [MS07](../specs/mesh/07-checkpoints-replication.md). A second physical failure domain must restore and verify the complete checkpoint independently. Show work after the last confirmed checkpoint as at risk.
+3. When renewal fails, the old worker stops at lease expiry even if it can still reach the model. Before resuming automatically, require a trusted route, valid exclusive authority, a verified recoverable checkpoint and an eligible authorized worker. Fence the old epoch, then issue one successor lease. The returning attempt cannot overwrite the successor.
+4. For external effects, require the exact approval, durable operation identity and receiver enforcement. Reconcile unknown results before replay. Preserve divergent private candidates for review. Never auto-merge or publish on takeover.
+
+## Migration and deletion order
+
+1. **Read only.** Compare the selected daemon's directory with the existing view using fixtures and an authorized physical rehearsal. Prove visibility during a failed bridge and zero new service access. Back out by dropping the new projection. No state migration.
+2. **One admission decision.** Compare current decisions in [machines](../../packages/mesh-core/src/mcp/machines.ts), [links](../../packages/mesh-core/src/mcp/links.ts) and [access](../../packages/mesh-core/src/mcp/access.ts) per receiver and project. Deny ambiguous matches. Preserve explicit denials, removals, identity pins and the narrowest grants. Verify revoke while asleep, rejoin and reinstall. Only then retire redundant readers. Rollback cannot revive revoked access.
+3. **One dispatch and recovery owner.** Test duplicate delivery, lost receipts and a disconnected writer with a live provider. Drain or reconcile old attempts before switching. Reuse the same operation ID. An unknown outcome blocks a second start. Retain the last compatible reader and recovery data.
+4. **Remove a transport only after equivalence.** Compare fresh install, upgrades, manual interventions, processes required, physical failover and maintenance burden. If removal loses consent, headless support or safe recovery, retain the smallest working path. Retire only unused code after rollback rehearsal. Leave user profiles, grants and external services untouched.
+
+## Reproducible evidence
+
+Run `node --test scripts/probe-paseo-directory.mjs` with Paseo CLI and project client 0.21.3. The [non-shipping test](../../scripts/probe-paseo-directory.mjs) creates two temporary homes on loopback, with relay and plugins disabled. It checks a one-way registration, verifies the other daemon's server ID and reads its workspace list. It closes the initiating SDK client, stops and restarts the target, then restarts the origin. The directory retained the row while the target was unavailable. A fresh route reached the original server ID after each restart. No agent, user home, existing host or Mesh node participated.
+
+Reproduce the focused continuity checks from the repository root after `npm ci --ignore-scripts` (Bash or Zsh).
+
+```sh
+npm run build
+node --test --test-name-pattern='Git bundle transfers|MS07-07:|still-running offline writer|watchdog takeover restores|unreachable Anchor prevents|managed Class A loses both original|managed Class A restarts fenced|Class B expiry|managed Class A checks quorum' packages/mesh-core/dist/test/{anchor-worker,transfer,anchor-checkpoint,tasks,anchor}.test.js
+```
+
+Check that all nine selected tests ran and passed. Existing local tests in `packages/mesh-core/test` cover bundle transport (`transfer`), independent restoration (`anchor-checkpoint`), offline writers (`tasks`), lease loss, majority and replay (`anchor-worker`), and Class B expiry (`anchor`). [HandoffVotes](../../packages/mesh-core/src/anchor/handoff-votes.ts) uses fixed local directories. These checks prove neither network consensus nor physical recovery.
+
+**Open evidence.** Plugin-handler permissions, phone host visibility, Tailscale/relay roaming, real sleep and wake, Windows and Linux interoperability, a surviving physical quorum and two-machine execution remain unverified. See the [acceptance matrix](../specs/acceptance.md#owner-workflow-review). No production connection bug is marked resolved by this study.

@@ -10,6 +10,10 @@
 - Enforce single-use invitation enrollment and separate publication (`allowed_publish`), consumption, and target grants, and recover missed signing key rotations only via authenticated continuity from the same owned authority without substituting a different network or trusting an unauthenticated new key.
 - Complete node readiness (`/readyz == 200`) and authenticated `system://mesh.catalog` visibility once enrollment and [router attachment](04-connections.md) succeed.
 
+### Owner-visible availability
+
+A registration belongs to the selected daemon. Its visibility does not imply a reverse registration, current service evidence or an authorized project. When the execution route fails, retain independently available authorized presence information with its source and age. A failed directory read is unknown, never proof of an empty network. Do not publish raw connection data or promote unverified hosts into discovery results. See [MS02-02 and the outage review](../acceptance.md#owner-workflow-review).
+
 ## Actors, Inputs & Resulting Information
 
 - **Actors:** Initiating host operator, Joining host operator, Enrollment/Bootstrap Authority.
