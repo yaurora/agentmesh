@@ -87,6 +87,7 @@ for (const compact of [true, false]) test("Explorer shows unverified evidence an
   const opened = [], requests = [];
   const host = clientHost(t, async (name, input) => {
     requests.push(name);
+    if (name === "mesh.teams.list") return { teams: [] };
     assert.equal(name, "mesh.delivery");
     assert.deepEqual(input, { projectId: "repo", workspaceId: "ws" });
     return { project: "Checkout", dirty: false, ready: false, custom: false, scannedAt: Date.now(), revision: "a".repeat(40), fingerprint: "b".repeat(64),
@@ -106,6 +107,11 @@ for (const compact of [true, false]) test("Explorer shows unverified evidence an
   await press(view, "Record test result");
   assert.match(visible(view), /Report pass/);
   assert.doesNotMatch(visible(view), /Approve document/);
+  await press(view, "Show workspace tasks");
+  await press(view, "Plan team work");
+  assert.match(visible(view), /Hide workspace tasks/);
+  await press(view, "Back to milestones");
+  assert.match(visible(view), /Hide workspace tasks/);
 });
 
 test("Delivery explains a requirement conflict and opens the affected code without launching work", async t => {

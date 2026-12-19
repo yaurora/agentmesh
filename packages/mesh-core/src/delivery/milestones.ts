@@ -162,7 +162,7 @@ export async function inspectMilestones(directory: string, mappings: MilestoneSo
   }
   const activeMappings = items.flatMap(i => i.previous ? [i.previous] : []);
   const fingerprint = hash(JSON.stringify([revision, repositoryId, paths, config, dirty, [...digests], activeMappings]));
-  return { revision, repositoryId, documents, items, scannedAt: Date.now(), fingerprint, custom, dirty };
+  return { revision, repositoryId, documents, items, scannedAt: Date.now(), fingerprint, custom, standardPath: custom ? standardPath : undefined, dirty };
 }
 type Scan = Awaited<ReturnType<typeof inspectMilestones>>;
 

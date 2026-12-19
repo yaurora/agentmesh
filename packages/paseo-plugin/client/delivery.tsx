@@ -21,12 +21,26 @@ export function Delivery(props: Props) {
   const refresh = () => void query.refetch();
   if (!query.isSuccess) return <View style={{ gap: 8 }}>
     <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 13 }}>
-      {query.isPending ? "Checking repository…" : "Scan unavailable. Check the workspace, project access and Git revision."}
+      {query.isPending ? "Checking repository…" : "Scan unavailable. Check project access, Git revision and the delivery standard."}
     </Text>
     {query.isError && <PulseButton theme={theme} label="Retry scan" onPress={refresh} />}
   </View>;
   return <Milestones {...props} scan={query.data} refresh={refresh} busy={query.isFetching}
     key={JSON.stringify([host.id, projectId, workspaceId, query.data.fingerprint])} />;
+}
+
+type Item = DeliveryScan["items"][number];
+
+function needsAttention(item: Item) {
+  return item.issues.length > 0 || item.state === "missing" || item.state === "review" ||
+    item.review?.decision === "failed" || item.review?.decision === "changes-requested";
+}
+
+function milestoneStatus(item: Item) {
+  if (item.state === "missing") return "Missing";
+  if (item.issues.length) return "Check";
+  if (item.review) return item.verdict;
+  return { linked: "Linked", present: "Present", review: "Review" }[item.state];
 }
 
 function Milestones(props: ReviewProps) {
@@ -45,8 +59,17 @@ function Milestones(props: ReviewProps) {
   const small = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
   const row = { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "center" as const, gap: 6 };
   const selected = scan.documents.find(doc => doc.path === path);
-  const attention = scan.items.filter(i => i.issues.length || i.state === "missing" || i.state === "review" ||
-    i.review?.decision === "failed" || i.review?.decision === "changes-requested").length;
+  const attention = scan.items.filter(needsAttention).length;
+  const accepted = scan.items.filter(i => i.review?.decision === "approved" || i.review?.decision === "passed").length;
+  let summary = "Review pending";
+  let color = colors.foreground;
+  if (scan.ready) {
+    summary = "Standard met";
+    color = colors.statusSuccess;
+  } else if (attention) {
+    summary = attention + (attention === 1 ? " needs attention" : " need attention");
+    color = colors.statusWarning;
+  }
   const choices = scan.items.filter(i => i.state !== "review");
   return <View style={{ gap: 10 }}>
     <View style={row}>
@@ -54,14 +77,11 @@ function Milestones(props: ReviewProps) {
       <PulseButton theme={theme} compact label={busy ? "Scanning…" : "Refresh"} disabled={busy} onPress={refresh} />
     </View>
     <View style={{ gap: 5, padding: 12, borderRadius: 10, backgroundColor: colors.surface1 }}>
-      <Text style={{ ...title, color: scan.ready ? colors.statusSuccess : attention ? colors.statusWarning : colors.foreground }}>
-        {scan.ready ? "Standard met" : attention ? attention + (attention === 1 ? " needs attention" : " need attention") : "Review pending"}
-      </Text>
-      <Text style={small}>{scan.custom ? "Project standard" : "Reference standard"} · {scan.items.filter(i =>
-        i.review?.decision === "approved" || i.review?.decision === "passed").length} of {scan.items.length} accepted</Text>
+      <Text style={{ ...title, color }}>{summary}</Text>
+      <Text style={small}>{scan.custom ? "Project standard" : "Reference standard"} · {accepted} of {scan.items.length} accepted</Text>
       {scan.dirty && <Text style={small}>Commit local changes before recording decisions or assigning work.</Text>}
-      {scan.custom && <Pressable accessibilityRole="button" accessibilityLabel="Open project standard" onPress={() =>
-        layout.open({ panelId: "paseo/file", params: { path: ".agents/delivery.json" } })}>
+      {scan.standardPath && <Pressable accessibilityRole="button" accessibilityLabel="Open project standard" onPress={() =>
+        layout.open({ panelId: "paseo/file", params: { path: scan.standardPath } })}>
         <Text style={{ ...small, color: colors.accent }}>Open project standard</Text>
       </Pressable>}
     </View>
@@ -69,14 +89,12 @@ function Milestones(props: ReviewProps) {
     {drafting ? <Draft {...props} close={() => draft(false)} /> : <>
     {scan.items.map(item => {
       const open = item.id === expanded;
-      const status = item.state === "missing" ? "Missing" : item.issues.length ? "Check" :
-        item.review ? item.verdict : { linked: "Linked", present: "Present", review: "Review", missing: "Missing" }[item.state];
       return <View key={item.id} style={{ gap: 8, paddingBottom: open ? 10 : 0, borderBottomWidth: 1, borderColor: colors.border }}>
         <Pressable accessibilityRole="button" accessibilityLabel={item.name} accessibilityState={{ expanded: open }}
           onPress={() => { expand(open ? "" : item.id); edit(false); save.reset(); }}
           style={{ ...row, minHeight: 48 }}>
           <Text style={{ ...title, flexGrow: 1, flexShrink: 1 }}>{open ? "⌄" : "›"}  {item.name}</Text>
-          <Text style={{ ...small, color: item.issues.length || item.state === "review" || item.review?.decision === "failed" || item.review?.decision === "changes-requested" ? colors.statusWarning : colors.foregroundMuted }}>{status}</Text>
+          <Text style={{ ...small, color: needsAttention(item) ? colors.statusWarning : colors.foregroundMuted }}>{milestoneStatus(item)}</Text>
         </Pressable>
         {open && <>
           <Text style={small}>{item.role} · {item.verdict}</Text>
@@ -123,8 +141,8 @@ function Milestones(props: ReviewProps) {
     })}
     {!!choices.length && <PulseButton theme={theme} compact disabled={scan.dirty || busy} label="Plan team work"
       onPress={() => draft(true)} />}
-    {props.children}
     </>}
+    {props.children}
   </View>;
 }
 
@@ -182,12 +200,17 @@ function Draft(props: ReviewProps & { close: () => void }) {
   const team = options.data?.teams.find(t => t.id === selected);
   const choices = scan.items.filter(item => item.state !== "review").map(item => {
     const review = item.state !== "missing";
+    const owner = team && specialist(team.members, item.role);
+    let assignment = item.role;
+    if (team) assignment = owner ? owner.name + " · " + item.role : "Needs a specialist · " + item.role;
     return { id: review ? item.reviewTask.id : item.id, name: (review ? "Review " : "Draft ") + item.name,
-      path: review ? item.reviewTask.path : item.destination, role: item.role, owner: team && specialist(team.members, item.role) };
+      path: review ? item.reviewTask.path : item.destination, assignment, owner };
   });
   const selectedWork = choices.filter(item => ids.includes(item.id));
-  const create = useMutation({ mutationFn: () => plan({ ...scope(props), fingerprint: scan.fingerprint,
-    ids, teamId: team!.id, revision: team!.revision, lead }), retry: false });
+  const create = useMutation({ mutationFn: async () => {
+    if (!team) throw new Error("Select a team.");
+    return plan({ ...scope(props), fingerprint: scan.fingerprint, ids, teamId: team.id, revision: team.revision, lead });
+  }, retry: false });
   const small = { color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 13 };
   const back = <PulseButton theme={theme} compact icon="ArrowLeft" label="Back to milestones" disabled={create.isPending} onPress={props.close} />;
   if (create.data) return <View style={{ gap: 8 }}>{back}<PulseButton theme={theme} primary label="Review plan in Teams"
@@ -206,7 +229,7 @@ function Draft(props: ReviewProps & { close: () => void }) {
         onPress={() => pick(ids.includes(item.id) ? ids.filter(id => id !== item.id) : [...ids, item.id])} />
       {ids.includes(item.id) && <>
         <Text style={{ ...small, color: !team || item.owner ? theme.colors.foreground : theme.colors.statusWarning }}>
-          {!team ? item.role : item.owner ? item.owner.name + " · " + item.role : "Needs a specialist · " + item.role}
+          {item.assignment}
         </Text>
         <Text style={small}>{item.path}</Text>
       </>}

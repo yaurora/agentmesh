@@ -1,5 +1,6 @@
 import { PulseButton } from "./pulse";
 import { Delivery } from "./delivery";
+import { isDeliveryReview } from "../shared/delivery";
 import {
   useAgent, useRpc, useSubscription, useWorkspace, useWorkspaceLayout,
   type PluginComposerPillItemProps, type PluginComposerPillPopoverProps,
@@ -186,11 +187,14 @@ function WorkspaceWork(props: PluginWorkspacePanelProps & { projectId: string })
     {live.status === "live" && runs.filter(r => r.schedule?.delivery).flatMap(run => run.tasks.map(task => {
       const member = run.members.find(m => m.id === task.memberId);
       const peer = task.currentPeer ?? member?.peerId;
-      const reviewing = task.id.startsWith("review.");
+      const reviewing = isDeliveryReview(task.id);
       const sha = task.outputHead;
       const locked = !!task.stale || !!task.pendingEffect;
-      const state = locked ? "Last confirmed" : run.approval === "pending" ? "Review plan" :
-        task.state === "working" ? (reviewing ? "Reviewing" : "Drafting") : ["ready","blocked","submitted"].includes(task.state) ? "Queued" : task.state;
+      let state = task.state;
+      if (locked) state = "Last confirmed";
+      else if (run.approval === "pending") state = "Review plan";
+      else if (task.state === "working") state = reviewing ? "Reviewing" : "Drafting";
+      else if (["ready", "blocked", "submitted"].includes(task.state)) state = "Queued";
       return <View key={run.id + "/" + task.id} style={{ gap: 5 }}>
         <Text style={small}>{state} · {task.title}</Text>
         <Text style={small}>{member?.role} · {peer && (aliases.get(peer) ?? peer)}</Text>
