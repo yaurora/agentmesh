@@ -19,13 +19,14 @@ export const progressSchema = z.strictObject({
 });
 export const relayedSchema = z.strictObject({
   peerId: teamId, role: label, phase: label, seq: z.int().positive(), state: teamId,
+  exchanges: z.array(z.strictObject({ direction: z.enum(["to-lead","to-worker"]), at: z.iso.datetime() })).max(2).optional(),
   asOf: z.iso.datetime(), provider: teamId.optional(),
 });
 export type Relayed = z.output<typeof relayedSchema>;
 export type Assignment = z.output<typeof assignmentSchema>;
 export type Progress = z.output<typeof progressSchema>;
 const member = z.strictObject({
-  id: teamId, role: label, peerId: teamId, provider: teamId.optional(), service: teamId.optional(),
+  id: teamId, rosterId: teamId.optional(), role: label, peerId: teamId, provider: teamId.optional(), service: teamId.optional(),
 });
 const job = z.strictObject({
   id: teamId, memberId: teamId, title: label, projectId: teamId, parentId: teamId.optional(),
@@ -41,7 +42,7 @@ const job = z.strictObject({
 export const teamPlan = z.strictObject({
   schedule: z.strictObject({
     proposal: z.literal(true).optional(),
-    delivery: z.strictObject({ fingerprint: z.string().regex(/^[a-f0-9]{64}$/), teamId,
+    delivery: z.strictObject({ fingerprint: z.string().regex(/^[a-f0-9]{64}$/), teamId, leadMemberId: teamId.optional(),
       revision: z.string().min(1).max(128) }).optional(),
     source: label, digest: z.string().regex(/^[a-f0-9]{64}$/), maxParallel: z.int().min(1).max(16),
     requirements: z.array(z.strictObject({ id: teamId, text: label, criteria: z.array(label).min(1).max(32) })).min(1).max(64),

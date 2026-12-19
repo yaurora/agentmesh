@@ -1,4 +1,4 @@
-import { configureMachineRpc, type MeshMachine } from "../shared/machines";
+import { configureMachineRpc, removeMachineRpc, type MeshMachine } from "../shared/machines";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
@@ -7,27 +7,11 @@ import { useQuery } from "@tanstack/react-query";
 import { type Peer, type InspectedWorker, workerRpc, matchWorkersRpc } from "../shared/discovery";
 import { PairHostButton } from "./pairing";
 import { options } from "./choices";
-import { TrustControls, TrustHistory, relationship, linkLabel, type Relationships } from "./trust";
-import { Diagnostics } from "./settings";
-import { removeMachineRpc } from "../shared/machines";
-
-import { AccentCard, MicroLabel, PulseButton, StatusPill } from "./pulse";
+import { TrustControls, TrustHistory, relationship, type Relationships } from "./trust";
+import { PulseButton } from "./pulse";
 
 export function machineName(peer: Peer) {
   return peer.labels.hostname || peer.labels.name || peer.labels.host || peer.peerId;
-}
-
-export function ConnectGuide({ theme }: PluginSurfaceProps) {
-  const normal = { color: theme.colors.foreground, fontSize: theme.fontSize?.base ?? 14 };
-  const muted = { color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 };
-  return <AccentCard theme={theme} tone="accent">
-    <Text style={{ ...normal, fontWeight: "700" }}>Discover a machine</Text>
-    <Text style={normal}>1. Add your second host (Mac Studio, Linux box, or laptop) to this Paseo app.</Text>
-    <Text style={normal}>2. Install and enable Agent Mesh on that host with agentmesh-node running.</Text>
-    <Text style={normal}>3. Both hosts introduce automatically in one sync cycle (never copying daemon passwords or relay keys). If the registry is unavailable, open the one-time introduction notification on the other host.</Text>
-    <Text style={muted}>If a machine does not appear, check local host health:</Text>
-    <Diagnostics />
-  </AccentCard>;
 }
 
 export type MachineProps = PluginSurfaceProps & {
@@ -52,7 +36,7 @@ export function MachineCard(props: MachineProps & Relationships & { rename: Reac
   const [error, fail] = useState("");
   const configure = useRpc(configureMachineRpc);
   const [busy, pending] = useState(false);
-  const [editing, edit] = useState<"projects" | "skills">();
+  const [draft, edit] = useState<{ projects: string[]; skills: string[]; base: string }>();
   async function update(changes: Pick<MeshMachine, "disconnected" | "projects" | "skills"> | "remove") {
     if (busy) return;
     const identity = { local: props.caller, peerId: peer.peerId };
@@ -63,6 +47,7 @@ export function MachineCard(props: MachineProps & Relationships & { rename: Reac
         await removeMachine(identity);
         setRemovedNotice(true);
       } else await configure({ ...identity, ...changes });
+      edit(undefined);
       await props.refreshLinks();
     } catch { fail("Could not update this machine. Refresh and check access."); }
     finally { pending(false); }
@@ -71,6 +56,10 @@ export function MachineCard(props: MachineProps & Relationships & { rename: Reac
   const toggle = (values: string[], id: string) => values.includes(id) ? values.filter(v => v !== id) : [...values, id];
   const projects = props.projects.filter(p => props.approved.includes(p.id));
   const assigned = (member?.projects ?? props.approved).filter(id => props.approved.includes(id));
+  const skillLabel = (id: string) => skills.includes(id) ? id : id + " · Unavailable";
+  const base = JSON.stringify([assigned, member?.skills, props.approved, skills, props.projectsUnavailable]);
+  const projectsChanged = draft && JSON.stringify(assigned) !== JSON.stringify(draft.projects);
+  const skillsChanged = draft && JSON.stringify(member?.skills ?? []) !== JSON.stringify(draft.skills);
   const info = useQuery({
     queryKey: ["agentmesh", host.id, "machine", props.caller, peer.peerId, service, link?.requestId], enabled: trusted && (!member || details),
     queryFn: () => inspect({ peerId: peer.peerId, service: service! }), retry: false, gcTime: 0, refetchInterval: 10_000,
@@ -79,10 +68,16 @@ export function MachineCard(props: MachineProps & Relationships & { rename: Reac
   const title = { color: colors.foreground, fontSize: fontSize?.lg ?? 16, fontWeight: "600" as const };
   const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 13 };
   const action = { color: colors.foreground, fontSize: fontSize?.base ?? 14, fontWeight: "600" as const };
-  return <View style={{ gap: 12, backgroundColor: colors.surface1, padding: 18,
+  const option = (id: string, label: string, checked: boolean, onPress: () => void) =>
+    <Pressable key={id} accessibilityRole="checkbox" accessibilityLabel={label} accessibilityState={{ checked }}
+      disabled={busy} onPress={onPress} style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 44 }}>
+      <Text style={{ color: checked ? colors.accent : colors.foregroundMuted, fontSize: 19 }}>{checked ? "☑" : "☐"}</Text>
+      <Text style={{ ...detail, color: colors.foreground, flexShrink: 1 }}>{label}</Text>
+    </Pressable>;
+  return <View style={{ gap: draft ? 6 : 12, backgroundColor: colors.surface1, padding: 18,
     borderColor: colors.border, borderWidth: 1, borderRadius: 18 }}>
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-      <Text selectable style={{ ...title, flexGrow: 1, flexShrink: 1, flexBasis: 130 }}>{name}</Text>
+      <Text selectable style={{ ...title, flexGrow: 1, flexShrink: 1, flexBasis: 130 }}>{draft ? "Assign to " + name : name}</Text>
       <View style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 12, backgroundColor: colors.surface2 }}>
         <Text style={{ ...detail, color: colors.foreground }}>{props.status}</Text>
       </View>
@@ -90,28 +85,33 @@ export function MachineCard(props: MachineProps & Relationships & { rename: Reac
     {[peer.labels.os, peer.labels.arch, peer.labels.gpu].some(Boolean) &&
       <Text selectable style={detail}>{[peer.labels.os, peer.labels.arch, peer.labels.gpu].filter(Boolean).join(" · ")}</Text>}
     {!!error && <Text style={{ ...detail, color: colors.statusDanger }}>{error}</Text>}
+    {draft && trusted && member ? <>
+      <Text style={action}>Approved projects</Text>
+      {props.projectsUnavailable ? <Text style={detail}>Project access unavailable</Text> : projects.map(p => option(p.id, p.name, draft.projects.includes(p.id),
+        () => edit({ ...draft, projects: toggle(draft.projects, p.id) })))}
+      <Text style={action}>Skills</Text>
+      {[...new Set([...skills, ...member.skills ?? []])].map(id => option(id, skillLabel(id), draft.skills.includes(id),
+        () => edit({ ...draft, skills: toggle(draft.skills, id) })))}
+      {base !== draft.base && <Text style={detail}>Assignments changed. Cancel and review this machine again.</Text>}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        <PulseButton theme={props.theme} compact disabled={busy} label="Cancel" onPress={() => { edit(undefined); fail(""); }} />
+        <PulseButton theme={props.theme} compact primary label="Save changes"
+          disabled={busy || draft.base !== base || (!projectsChanged && !skillsChanged) || (!!projectsChanged && props.projectsUnavailable)}
+          onPress={() => update({
+            ...(projectsChanged && { projects: draft.projects }),
+            ...(skillsChanged && { skills: draft.skills }),
+          })} />
+      </View>
+    </> : <>
     {props.rename}
     {member ? <>
-      {trusted && <>
-        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-          <Text style={{ ...action, flexGrow: 1 }}>Approved projects</Text>
-          {!!projects.length && <PulseButton theme={props.theme} compact disabled={busy || props.projectsUnavailable}
-            label={editing === "projects" ? "Done" : "Edit projects"}
-            onPress={() => edit(editing === "projects" ? undefined : "projects")} />}
-        </View>
-        {props.projectsUnavailable ? <Text style={detail}>Project access unavailable</Text> : editing === "projects" ?
-          projects.map(p => <PulseButton key={p.id} theme={props.theme} compact label={p.name} selected={assigned.includes(p.id)}
-            disabled={busy} onPress={() => update({ projects: toggle(assigned, p.id) })} />) :
-          <Text style={detail}>{projects.filter(p => assigned.includes(p.id)).map(p => p.name).join(" · ") || "No projects assigned"}</Text>}
-        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-          <Text style={{ ...action, flexGrow: 1 }}>Skills</Text>
-          {!!skills.length && <PulseButton theme={props.theme} compact disabled={busy} label={editing === "skills" ? "Done" : "Edit skills"}
-            onPress={() => edit(editing === "skills" ? undefined : "skills")} />}
-        </View>
-        {editing === "skills" ? skills.map(id => <PulseButton key={id} theme={props.theme} compact label={id} disabled={busy}
-          selected={member.skills?.includes(id) ?? false} onPress={() => update({ skills: toggle(member.skills ?? [], id) })} />) :
-          <Text style={detail}>{skills.filter(id => member.skills?.includes(id)).join(" · ") || "No skills assigned"}</Text>}
-      </>}
+      <Text style={action}>Approved projects</Text>
+      <Text style={detail}>{props.projectsUnavailable ? "Project access unavailable" :
+        projects.filter(p => assigned.includes(p.id)).map(p => p.name).join(" · ") || "No projects assigned"}</Text>
+      <Text style={action}>Skills</Text>
+      <Text style={detail}>{member.skills?.map(skillLabel).join(" · ") || "No skills assigned"}</Text>
+      {trusted && <PulseButton theme={props.theme} compact disabled={busy}
+        label="Edit assignments" onPress={() => edit({ projects: assigned, skills: member.skills ?? [], base })} />}
     </> : service ? <TrustControls key={JSON.stringify([service, link?.requestId, link?.state, link?.phase])} {...props}
       local={props.caller} peerId={peer.peerId} name={name} service={service} link={link} advertised={advertised.includes(service)} />
       : <Text style={detail}>{name} isn't offering Paseo. It can still provide other mesh services.</Text>}
@@ -157,6 +157,7 @@ export function MachineCard(props: MachineProps & Relationships & { rename: Reac
         label={removedNotice ? "Removed from mesh" : "Remove from mesh"}
         onPress={() => update("remove")} />
     </View>}
+    </>}
   </View>;
 }
 

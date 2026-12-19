@@ -30,11 +30,11 @@ const run = z.object({
     projectId: z.string(), digest: z.string(), head: z.string().optional(), consumers: z.array(z.string()),
     inputs: z.array(z.object({ taskId: z.string(), head: z.string() })),
   })).optional(),
-  schedule: z.object({ delivery: z.object({ fingerprint: z.string(), teamId: z.string(), revision: z.string() }).optional(),
+  schedule: z.object({ delivery: z.object({ fingerprint: z.string(), teamId: z.string(), leadMemberId: z.string().optional(), revision: z.string() }).optional(),
     proposal: z.literal(true).optional(), source: z.string(), digest: z.string(), maxParallel: z.number(),
     requirements: z.array(z.object({ id: z.string(), text: z.string(), criteria: z.array(z.string()) })) }).optional(),
   workspaceId: z.string().nullable(), total: z.number(), completed: z.number(),
-  members: z.array(z.object({ id: z.string(), role: z.string(), peerId: z.string(), service: z.string().optional(), provider: z.string().optional() })),
+  members: z.array(z.object({ id: z.string(), rosterId: z.string().optional(), role: z.string(), peerId: z.string(), service: z.string().optional(), provider: z.string().optional() })),
   tasks: z.array(z.object({
     id: z.string(), memberId: z.string(), projectId: z.string(), parentId: z.string().optional(),
     assignmentRevision: z.int().positive().optional(), protocol: z.enum(["mcp","a2a"]).optional(), meshTaskId: z.string().optional(), agentId: z.string().optional(), confirmedProvider: z.string().optional(),
@@ -104,6 +104,8 @@ export const planRpc = defineRpc({
   input: z.strictObject({ runId: z.uuid(), revision: z.int().positive(), action: z.enum(["approve", "pause", "release", "cancel"]) }),
   output: z.object({ ok: z.boolean(), message: z.string() }),
 });
+export const terminalTaskStates = new Set(["completed", "canceled", "failed"]);
+const exchangeEvents = z.array(z.object({ direction: z.enum(["to-worker", "to-lead"]), at: z.iso.datetime() })).max(2);
 export const activityLimit = 20;
 export const messageLimit = 2000;
 export const actionRpc = defineRpc({
@@ -112,7 +114,9 @@ export const actionRpc = defineRpc({
   output: z.object({ entries: z.array(z.string()), conversation: z.object({
     meshTaskId: z.string(), worker: z.string(), peerId: z.string(), lead: z.string(), revision: z.int().positive(),
     serverId: z.string().regex(/^[\w-][\w.-]{0,127}$/).optional(),
-    exchanges: z.array(z.object({ direction: z.enum(["to-worker", "to-lead"]), at: z.iso.datetime() })).max(2).optional(),
+    relay: z.object({ peerId: z.string(), role: z.string(), phase: z.string(),
+      exchanges: exchangeEvents }).optional(),
+    exchanges: exchangeEvents.optional(),
     messages: z.array(z.object({ text: z.string().max(messageLimit), at: z.iso.datetime({ offset: true }).optional() })).max(activityLimit),
   }).optional() }),
 });

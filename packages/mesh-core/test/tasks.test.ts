@@ -740,6 +740,11 @@ test("a lead sees only consented nested progress and stale workers keep their id
   await t.waitFor(() => assert.equal(b.store.get(child.meshTaskId)?.progress?.phase,"Reviewing"));
   await b.tasks.progress("agent-1",report,child.meshTaskId);
   await t.waitFor(() => assert.equal(status().relayed?.peerId,"c"));
+  assert.equal(status().relayed?.exchanges, undefined);
+  await b.tasks.send(child.meshTaskId, "Review the change", "queue");
+  await b.tasks.progress("agent-1",report,child.meshTaskId);
+  await t.waitFor(() => assert.equal(status().relayed?.exchanges?.[0]?.direction, "to-worker"));
+  assert.doesNotMatch(JSON.stringify(status().relayed), /Review the change/);
   assert.equal(a.store.get(child.meshTaskId),undefined);
   a.node.faults.set("/mesh/b/mcp/paseo",{status:503});
   await a.tasks.reconcile();

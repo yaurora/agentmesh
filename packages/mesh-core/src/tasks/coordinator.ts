@@ -488,7 +488,9 @@ export class TaskCoordinator {
         const member = run?.tasks.find(t => t.meshTaskId === shareTask)?.memberId;
         if (!run || child.callerAgentId !== agentId || child.stale || child.progress?.shareWith !== row.callerPeerId ||
             !member || child.lastSeq === 0) denied();
+        const exchanges = child.remoteAgentId ? this.recentExchanges(shareTask, agentId, child.remoteAgentId) : [];
         row.relayed = relayedSchema.parse({
+          ...(exchanges.length && { exchanges }),
           peerId: child.calleePeerId, provider: child.confirmedProvider, phase: child.progress.phase,
           role: run.members.find(m => m.id === member)?.role, state: child.state, seq: child.lastSeq, asOf: child.updatedAt,
         });

@@ -17,6 +17,11 @@ export const reviewMilestoneRpc = defineRpc({
   input: scope.extend({ fingerprint: digest, id, decision, note }),
   output: z.object({ saved: z.boolean() }),
 });
+export const deliveryWorkspaceRpc = defineRpc({
+  name: "mesh.delivery-workspace",
+  input: z.strictObject({ projectId: id, preferred: id.optional() }),
+  output: z.strictObject({ workspaceId: id.optional() }),
+});
 export const deliveryRpc = defineRpc({
   name: "mesh.delivery", input: scope,
   output: z.object({

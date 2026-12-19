@@ -82,6 +82,8 @@ See the [implementation gap analysis at 0d319bc](../architecture/implementation-
 
 [Final canvas](../design/README.md) · [User journeys J5–J7 and FR-11](../product/prd.md#fr-11--pulse-mesh) · [BDD cases](bdd/pulse-mesh.feature)
 
+**Mandatory design gate.** For each affected criterion, identify the approved frame, compare the rendered wide and compact layouts, and exercise the interaction through its result. Record the evidence and any differences. A mismatch fails that criterion. Missing evidence leaves it unverified. Either outcome blocks acceptance of the affected UI, even when automated checks pass. Resolve differences in the implementation unless the product owner explicitly approves a revised design. Keep the approved canvas and related requirements in sync.
+
 For #55, record the target UI observations below in addition to the existing release checks. Each row requires the scenarios tagged with its ID. SDK tests do not satisfy human visual review. Use both sizes and both themes, including long labels, focus, text scaling, touch and reduced motion. A design preview provides no runtime evidence.
 
 | ID | PRD | Required observable result |

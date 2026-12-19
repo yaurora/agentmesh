@@ -20,8 +20,9 @@ import { AccentCard, MicroLabel, PulseButton, StatusPill } from "./pulse";
 
 type Props = PluginSurfaceProps & {
   runs: Run[]; stale: boolean; initialRun?: string; initialTask?: string;
-  machineNames?: ReadonlyMap<string, string>;
-  remember?: (run?: string, task?: string) => void;
+  machineNames?: ReadonlyMap<string, string>; machineIds?: string[];
+  returnToLive?: { teamId?: string; session?: string };
+  remember?: (run?: string, task?: string, origin?: { teamId?: string; session?: string }) => void;
   renderTask?: (id: string) => React.ReactNode;
   create?: () => void;
   openInTeams?: (params: Record<string, string>) => void;
@@ -31,7 +32,6 @@ export function Teams(props: Props) {
   const { runs, theme: { colors, fontSize }, create } = props;
   const [id, select] = useState(props.initialRun ?? "");
   const [liveTask, focus] = useState<string | undefined>(props.initialTask);
-  const [returnToLive, setReturnToLive] = useState<{ teamId?: string }>();
   const teamScreen = !!props.remember;
   const run = id ? runs.find(r => r.id === id) : runs[0];
   const primary = create && <Pressable accessibilityRole="button" accessibilityLabel="Create team run" onPress={create}
@@ -40,16 +40,15 @@ export function Teams(props: Props) {
     <Icon name="Plus" color={colors.accentForeground} size={16} />
     <Text style={{ color: colors.accentForeground ?? colors.surface0, fontSize: fontSize?.base ?? 14, fontWeight: "600" }}>Create team run</Text>
   </Pressable>;
-  if (teamScreen && !id) return <PersistentTeamsBar {...props} returnToLive={returnToLive} createRun={primary}
-    inspect={(runId, task, team) => {
+  if (teamScreen && !id) return <PersistentTeamsBar {...props} createRun={primary}
+    inspect={(runId, task, team, session) => {
       select(runId);
       focus(task);
-      setReturnToLive({ teamId: team });
-      props.remember?.(runId, task);
+      props.remember?.(runId, task, { teamId: team, session });
     }} />;
   const back = teamScreen && <View style={{ alignItems: "flex-start" }}>
     <PulseButton theme={props.theme} compact icon="ArrowLeft" label="Back to team"
-      onPress={() => { select(""); focus(undefined); props.remember?.(); }} />
+      onPress={() => { select(""); focus(undefined); props.remember?.(undefined, undefined, props.returnToLive); }} />
   </View>;
   if (!run) return <View style={{ gap: 16 }}>
     {back}

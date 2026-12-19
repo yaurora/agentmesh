@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { serverHost } from "./host.mjs";
 import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
 
-async function workspace(t) {
+async function workspace(t, ids = ["ws", "second"]) {
   const node = await startNode(t, "tcp", "laptop");
   const root = await mkdtemp(join(tmpdir(), "delivery-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -19,11 +19,24 @@ async function workspace(t) {
     nodeTransport: "tcp", nodePort: node.server.address().port, allowedProjectIds: ["repo"],
   }, paseo: {
     projects: { list: async () => ({ projects: [{ projectId: "repo", projectDisplayName: "Checkout", projectRootPath: root }] }) },
-    workspaces: { list: async () => ({ entries: ["ws","second"].map(id => ({ id, name: id, projectId: "repo", workspaceDirectory: root })), pageInfo: { hasMore: false } }) },
+    workspaces: { list: async () => ({ entries: ids.map(id => ({ id, name: id, projectId: "repo", workspaceDirectory: root })), pageInfo: { hasMore: false } }) },
   } });
   await t.waitFor(async () => assert.equal((await host.rpc("mesh.status")).ready, true));
   return { root, file, git, scope, host };
 }
+
+test("Overview resolves only authorized, unambiguous project workspaces", async t => {
+  const { host } = await workspace(t);
+  const resolve = (projectId, preferred) => host.rpc("mesh.delivery-workspace", { projectId, preferred });
+  assert.deepEqual(await resolve("repo", "second"), { workspaceId: "second" });
+  assert.deepEqual(await resolve("repo", "unknown-workspace"), {});
+  assert.deepEqual(await resolve("repo"), {});
+  const solo = await workspace(t, ["only"]);
+  for (const preferred of [undefined, "other-project-workspace"]) {
+    assert.deepEqual(await solo.host.rpc("mesh.delivery-workspace", { projectId: "repo", preferred }), { workspaceId: "only" });
+  }
+  await assert.rejects(resolve("private", "ws"), /access/i);
+});
 
 test("review decisions and reported test evidence expire when the inspected checkout changes", async t => {
   const { root, file, git, scope, host } = await workspace(t);

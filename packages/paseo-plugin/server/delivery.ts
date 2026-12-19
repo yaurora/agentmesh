@@ -4,7 +4,7 @@ import { isAbsolute, join } from "node:path";
 import { checkDraft, confirmSource, inspectMilestones, milestoneSource, recommendWorkers, type TeamPlan } from "@agentmesh/core";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { registerBridge } from "./bridge";
-import { deliveryRpc, draftMilestonesRpc, linkSourceRpc, reviewRecord, reviewMilestoneRpc, specialist } from "../shared/delivery";
+import { deliveryWorkspaceRpc, deliveryRpc, draftMilestonesRpc, linkSourceRpc, reviewRecord, reviewMilestoneRpc, specialist } from "../shared/delivery";
 import { projectTeams } from "./teams";
 import type { PersistentTeam } from "../shared/teams";
 
@@ -27,11 +27,18 @@ async function saveRecords(file: string, records: unknown[]) {
   } finally { await rm(temp, { force: true }); }
 }
 
-async function scan(runtime: Runtime, { projectId, workspaceId }: Scope) {
+async function projectWorkspaces(runtime: Runtime, projectId: string) {
   const tasks = runtime.tasks;
   if (!tasks || !runtime.meshProjects.includes(projectId)) throw new Error("Project access unavailable.");
+  const workspaces = (await runtime.host.listWorkspaces({ projectId })).filter(w => w.projectId === projectId);
+  if (tasks !== runtime.tasks || !runtime.meshProjects.includes(projectId)) throw new Error("Project access changed.");
+  return { tasks, workspaces };
+}
+
+async function scan(runtime: Runtime, { projectId, workspaceId }: Scope) {
+  const { tasks, workspaces } = await projectWorkspaces(runtime, projectId);
   const project = (await runtime.host.listProjects()).find(p => p.projectId === projectId);
-  const workspace = (await runtime.host.listWorkspaces({ projectId })).find(w => w.workspaceId === workspaceId && w.projectId === projectId);
+  const workspace = workspaces.find(w => w.workspaceId === workspaceId);
   if (!project?.rootPath || !isAbsolute(project.rootPath) || !workspace?.cwd || !isAbsolute(workspace.cwd))
     throw new Error("Workspace is not bound to this repository.");
   const file = join(runtime.dataDir, "milestones-" + createHash("sha256").update(projectId).digest("hex") + ".json");
@@ -64,6 +71,13 @@ export async function validateDraft(runtime: Runtime, scope: Scope, fingerprint:
 }
 
 export function registerDelivery(server: PluginServerContext, runtime: Runtime) {
+  server.handle(deliveryWorkspaceRpc, async ({ projectId, preferred }, { paseo }) => {
+    runtime.host.capture(paseo);
+    const { workspaces } = await projectWorkspaces(runtime, projectId);
+    // A multi-project run can originate in another project. Only a unique destination is unambiguous.
+    const match = workspaces.find(w => w.workspaceId === preferred) ?? (workspaces.length === 1 ? workspaces[0] : undefined);
+    return match ? { workspaceId: match.workspaceId } : {};
+  });
   server.handle(deliveryRpc, async (input, { paseo }) => {
     runtime.host.capture(paseo);
     const { result, history, project, reviews } = await scan(runtime, input);
@@ -143,7 +157,7 @@ export function registerDelivery(server: PluginServerContext, runtime: Runtime) 
         (w.freeSlots === null || w.freeSlots > 0));
       if (!worker) throw new Error("No eligible worker for " + person.name + ". Check project access, tools and revision.");
       const taskId = id;
-      members.push({ id: taskId, role: (person.role ? person.name + " · " + person.role : person.name).slice(0, 120), peerId: worker.peerId, provider: worker.provider, service: ranked.service });
+      members.push({ id: taskId, rosterId: person.id, role: (person.role ? person.name + " · " + person.role : person.name).slice(0, 120), peerId: worker.peerId, provider: worker.provider, service: ranked.service });
       assignments.push({ id: taskId, title: review ? "Review " + item.name : "Draft " + paths[index], memberId: taskId, projectId, baseCommit: result.revision,
         writes: [paths[index]!], requires: [], criteria: [
           review ? "Compare requirements, implementation and tests. Propose a patch in the review report only." :
@@ -156,7 +170,7 @@ export function registerDelivery(server: PluginServerContext, runtime: Runtime) 
     const plan = await tasks.plan(lead, {
       title: ("Delivery · " + team.name).slice(0, 120), members, tasks: assignments,
       schedule: { source: ("Delivery · " + team.name).slice(0, 120), digest, maxParallel: 1,
-        delivery: { fingerprint, teamId: team.id, revision: team.revision },
+        delivery: { fingerprint, teamId: team.id, leadMemberId: team.leadMemberId, revision: team.revision },
         requirements: assignments.map(a => ({ id: a.id, text: a.title, criteria: a.criteria! })) },
     }, workspaceId);
     return { runId: plan.id };
