@@ -5,6 +5,7 @@
 ## Responsibilities
 
 - Acquire `@agentmesh/paseo` from trusted GitHub release provenance so users only install the plugin with no manual setup, path entry, service configuration, key work, daemon steps, or recovery.
+- Keep the Git source and `agentmesh` identity across releases. [PA-07](../acceptance.md) checks native per-host update approval, activation and grant continuity. Package verification is independent of node enrollment.
 - Acquire the pinned `google/agentmesh` (`v0.4.0+`) runtime archive and verify pinned archive and executable digests before launch.
 - Automatically prepare and supervise an **enrollment-capable** owned local runtime with owner-only permissions, durable host identity, and no LAN IP pinning (local health active, `/readyz` allowed `503` until [02](02-discovery-enrollment.md) and [04](04-connections.md)), auto-recovering owned processes only.
 - Leave explicit external defaults and external services (`com.google.agentmesh.node` or manual daemons) untouched on failure with no automatic migration, replacement of trust records, or external takeover, and enforce verified readiness before using external runtimes.

@@ -8,7 +8,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import {
   DEFAULT_ALLOWED_VERIFICATION_BINARIES, configRpc, doctorRpc, repairNodeRpc, isAllowedVerificationBinaryName,
-  meshSettings, rolesRpc, type MeshSettings,
+  meshSettings, pluginUpdateRpc, rolesRpc, type MeshSettings,
 } from "../shared/settings";
 import { anchorIdentityRpc } from "../shared/anchor";
 import { events } from "../shared/events";
@@ -17,6 +17,43 @@ import { CoordinationRules, MultiChoice, RecoveryRules, options, withSaved, type
 
 export function MeshSettingsScreen(props: PluginSurfaceProps) {
   return <Editor key={props.host.id} {...props} />;
+}
+
+function revisionLabel(revision: string | null) {
+  if (!revision) return "Unknown";
+  if (revision === "current") return "No newer revision offered";
+  return revision.slice(0, 12) + (revision.endsWith("-dirty") ? " (modified)" : "");
+}
+
+function PluginUpdates() {
+  const check = useRpc(pluginUpdateRpc);
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof check>> | null>();
+  const git = result?.git;
+  const running = result?.running;
+  return <SettingsCard>
+    <SettingsAction label="Agent Mesh updates"
+      hint="Check this host’s GitHub installation. Review and approve updates in Settings → Plugins."
+      actionLabel={checking ? "Checking…" : "Check for updates"} disabled={checking}
+      onPress={async () => {
+        setChecking(true);
+        setResult(undefined);
+        try { setResult(await check({})); }
+        catch { setResult(null); }
+        finally { setChecking(false); }
+      }} />
+    {result !== undefined && <>
+      {(!git?.offered || !running) && <SettingsRow label="Update status unknown"
+        hint="Reconnect to this host and check its Git source in Settings → Plugins." />}
+      {git && <>
+        <SettingsRow label="Installed Git revision" hint={revisionLabel(git.installed)} />
+        <SettingsRow label="Offered at last check" hint={revisionLabel(git.offered)} />
+      </>}
+      <SettingsRow label="Running build" hint={running
+        ? `v${running.version} · source ${revisionLabel(running.revision)}`
+        : "Unknown"} />
+    </>}
+  </SettingsCard>;
 }
 
 export function Diagnostics({ hostId }: { hostId: string }) {
@@ -614,5 +651,6 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
         edit(undefined); remount(reset + 1); setError(""); setRepoMapInvalid(false); void settings.reload();
       }} />}
     </SettingsCard>
+    <PluginUpdates />
   </ScrollView>;
 }

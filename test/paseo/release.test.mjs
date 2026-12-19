@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -49,6 +49,23 @@ test("standalone release packs all runtime entries without a workspace or lifecy
   }
   assert.doesNotMatch(read("OVERVIEW.md"), /paseo plugin add|npm i|—|!\[/i);
   assert.doesNotMatch(read("server/agentmesh.js"), /from ["']@agentmesh\/core/);
+});
+
+test("a Git install verifies the checkout payload independently of local Git metadata", t => {
+  const root = mkdtempSync(join(tmpdir(), "mesh-git-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const candidate = join(root, "package");
+  const checkout = join(root, "checkout");
+  mkdirSync(candidate);
+  writeFileSync(join(candidate, "index.client.tsx"), "original");
+  const build = { version: "1.0.0", revision: "a".repeat(40), sha256: artifactDigest(candidate) };
+  writeFileSync(join(candidate, "index.server.ts"), serverEntry(build));
+  const message = "agentmesh-build " + JSON.stringify(build);
+  cpSync(candidate, checkout, { recursive: true });
+  execFileSync("git", ["init", "-q", checkout]);
+  assert.equal(checkBuild(candidate, checkout, message).status, "match");
+  writeFileSync(join(checkout, "index.client.tsx"), "different");
+  assert.equal(checkBuild(candidate, checkout, message).status, "mismatch");
 });
 
 import { serverHost } from "./host.mjs";

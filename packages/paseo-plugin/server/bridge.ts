@@ -25,7 +25,8 @@ async function exists(path: string) {
 
 export function registerBridge(server: PluginServerContext) {
   const settings = server.registerSettings(meshSettings);
-  const dataDir = join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "plugins", "agentmesh");
+  const paseoHome = process.env.PASEO_HOME || join(homedir(), ".paseo");
+  const dataDir = join(paseoHome, "plugins", "agentmesh");
   const defaultDir = nodeDirectory();
   const privateRoot = join(dataDir, "private");
   const legacyDir = process.platform === "darwin" ? join(homedir(), "Library", "Application Support", "agentmesh-paseo") : undefined;
@@ -277,7 +278,7 @@ export function registerBridge(server: PluginServerContext) {
     }
   });
   return {
-    host, dataDir, rawMcp, settingsLoaded,
+    host, paseoHome, dataDir, rawMcp, settingsLoaded,
     whenReady() {
       return settingsLoaded.then(() => pending).catch(() => {});
     },

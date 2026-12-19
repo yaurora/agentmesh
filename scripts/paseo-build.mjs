@@ -16,6 +16,8 @@ export function artifactDigest(root, excludedEntry) {
     for (const item of readdirSync(join(root, prefix), { withFileTypes: true })) {
       const path = prefix + item.name;
       if (path === "node_modules" || path === excludedEntry) continue;
+      // Paseo retains the clone metadata in Git installations.
+      if (path === ".git" && item.isDirectory()) continue;
       if (item.isDirectory()) visit(path + "/");
       else if (item.isFile()) {
         entries.push([path, createHash("sha256").update(readFileSync(join(root, path))).digest("hex")]);

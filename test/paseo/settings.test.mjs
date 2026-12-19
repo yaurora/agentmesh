@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { writeFile } from "node:fs/promises";
 import { serverHost, entry } from "./host.mjs";
 import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
@@ -27,6 +27,55 @@ test("host setup RPCs use the saved endpoints, binary versions and actual static
   assert.ok(checks.length >= 5 && checks.every(check => check.ok));
   assert.match(JSON.stringify(checks), /1\.2\.3/);
   assert.equal(host.definition.schema.safeParse({ mcpServiceName: "one", a2aServiceName: "one" }).success, false);
+});
+
+test("GitHub update checks show only a matching offer for this running installation", async t => {
+  const installed = "a".repeat(40);
+  const next = "b".repeat(40);
+  const identity = { kind: "git", remote: "https://github.com/yaurora/agentmesh.git", pluginPath: "." };
+  const id = "agentmesh";
+  const row = { id, source: "git", remote: identity.remote, status: "running", commit: installed };
+  const offer = { id, outcome: "update", current: { identity, currentRevision: installed },
+    target: { kind: "git", commit: next } };
+  const calls = [];
+  const warnings = [];
+  t.mock.method(console, "warn", value => warnings.push(value));
+  let timedOut = false;
+  const host = await serverHost(t, undefined, { async execCommand(command, args) {
+    calls.push({ command, args });
+    if (timedOut && args[1] === "update") throw new Error("timeout involving private-path");
+    return { stdout: JSON.stringify([args[1] === "ls" ? row : offer]) };
+  } });
+  const check = () => host.rpc("mesh.plugin-update");
+  assert.deepEqual((await check()).git, { installed, offered: next });
+  const home = resolve(host.tokenFile, "../../..");
+  assert.deepEqual(calls, [
+    { command: "paseo", args: ["plugin", "ls", id, "--home", home, "--json"] },
+    { command: "paseo", args: ["plugin", "update", id, "--check", "--home", home, "--json"] },
+  ]);
+  offer.current.currentRevision = next;
+  assert.equal((await check()).git, null);
+  offer.current.currentRevision = installed;
+  offer.outcome = "current";
+  offer.target.commit = installed;
+  assert.deepEqual((await check()).git, { installed, offered: "current" });
+  offer.outcome = "error";
+  assert.deepEqual((await check()).git, { installed, offered: null });
+  assert.deepEqual(warnings.at(-1), { component: "agentmesh", step: "preview", code: "PREVIEW_FAILED" });
+  offer.outcome = "unexpected";
+  assert.deepEqual((await check()).git, { installed, offered: null });
+  assert.deepEqual(warnings.at(-1), { component: "agentmesh", step: "preview", code: "INVALID_RESPONSE" });
+  timedOut = true;
+  assert.deepEqual((await check()).git, { installed, offered: null });
+  assert.deepEqual(warnings.at(-1), { component: "agentmesh", step: "preview", code: "COMMAND_FAILED" });
+  timedOut = false;
+  row.status = "failed";
+  assert.equal((await check()).git, null);
+  row.status = "running";
+  row.remote = "https://example.org/different.git";
+  assert.equal((await check()).git, null);
+  assert.equal(calls.length, 14);
+  await assert.rejects(host.rpc("mesh.plugin-update", { approve: true }));
 });
 
 test("Doctor recognizes upstream node development builds without accepting them as Paseo versions", async t => {
@@ -66,6 +115,8 @@ test("compact and wide settings keep drafts on conflicts, reset invalid values, 
   const ui = Object.fromEntries(["SettingsCard", "SettingsSection", "SettingsInput", "SettingsSelect",
     "SettingsAction", "SettingsRow", "SettingsSwitch", "ScrollView"].map(name => [name, name]));
   let state = { status: "loading" };
+  let online = true;
+  let checks = 0;
   let screen, tree;
   const add = () => () => {};
   const dispose = entry("index.client.tsx", {
@@ -78,7 +129,13 @@ test("compact and wide settings keep drafts on conflicts, reset invalid values, 
       usePaseo: () => api,
       useSubscription: () => ({ status: "live" }),
       useSettings: () => state,
-      useRpc: () => async () => ({ yaml: "services: []" }),
+      useRpc: contract => async () => {
+        if (contract.name !== "mesh.plugin-update") return { yaml: "services: []" };
+        checks++;
+        if (!online) throw new Error("offline");
+        return { running: { version: "0.1.0", revision: "c".repeat(40) },
+          git: { installed: "a".repeat(40), offered: "b".repeat(40) } };
+      },
     },
   })({ onNotificationOpen: add, addWorkspacePanel: add, addComposerPillItem: add, addSettingsScreen(item) { screen = item; return () => {}; }, addScreen: add, addComposerItem: add, addSidebarHeaderItem: add });
   t.after(async () => { await act(() => tree?.unmount()); client.clear(); dispose(); });
@@ -97,6 +154,15 @@ test("compact and wide settings keep drafts on conflicts, reset invalid values, 
   const save = async (values, revision) => { actions.push([values.bridgePort, revision]); return false; };
   state = { status: "ready", revision: "1", values: host.definition.schema.parse({}), save };
   await render(true);
+  const checkUpdate = () => act(async () => action("Check for updates").props.onPress());
+  assert.equal(checks, 0);
+  await checkUpdate();
+  assert.equal(checks, 1);
+  const screenText = () => JSON.stringify(tree.toJSON());
+  assert.match(screenText(), /Installed.*aaaaaaaaaaaa/);
+  assert.match(screenText(), /Offered.*bbbbbbbbbbbb/);
+  assert.match(screenText(), /Running.*0\.1\.0.*cccccccccccc/);
+  assert.match(screenText(), /Settings → Plugins/);
   const input = () => tree.root.findAllByType("SettingsInput").find(item => item.props.label === "Bridge port");
   assert.equal(input(), undefined);
   await act(() => action("Set up coordination").props.onPress());
@@ -111,6 +177,10 @@ test("compact and wide settings keep drafts on conflicts, reset invalid values, 
   await act(async () => action("Save").props.onPress());
   state = { ...state, revision: "2" };
   await render(false);
+  online = false;
+  await checkUpdate();
+  assert.match(screenText(), /Update status unknown/);
+  assert.doesNotMatch(screenText(), /bbbbbbbbbbbb/);
   assert.equal(input().props.initialValue, "7890");
   assert.match(JSON.stringify(tree.toJSON()), /changed/);
   await act(async () => action("Copy YAML").props.onPress());

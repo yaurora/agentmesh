@@ -20,7 +20,9 @@ cpSync(join(out, "OVERVIEW.md"), join(out, "README.md"));
 
 // Keep runtime modules under server/. Paseo supplies its SDK and Zod at load time.
 const provided = ["@getpaseo/plugin", "@getpaseo/plugin/server", "zod"];
+const revision = sourceRevision();
 const bundle = buildSync({
+  define: { __AGENTMESH_BUILD__: JSON.stringify({ version, revision }) },
   entryPoints: [join(src, "index.server.ts")], outfile: join(out, "server/agentmesh.js"),
   platform: "node", target: "node22", format: "esm", bundle: true, metafile: true,
   external: provided, legalComments: "inline", minifyWhitespace: true,
@@ -36,6 +38,6 @@ write("package.json", {
   repository: { type: "git", url: "git+https://github.com/yaurora/agentmesh.git" },
 });
 write("npm-shrinkwrap.json", { name, version, lockfileVersion: 3, requires: true, packages: { "": { name, version } } });
-const build = { revision: sourceRevision(), version, sha256: artifactDigest(out, "index.server.ts") };
+const build = { revision, version, sha256: artifactDigest(out, "index.server.ts") };
 writeFileSync(join(out, "index.server.ts"), serverEntry(build));
 console.log(JSON.stringify(build));
