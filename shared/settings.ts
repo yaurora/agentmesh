@@ -98,13 +98,14 @@ export type MeshSettings = z.output<typeof meshSettings.schema>;
 export const configRpc = defineRpc({
   name: "mesh.generate-node-config", input: z.strictObject({}), output: z.object({ yaml: z.string() }),
 });
-const repairState = z.enum(["unavailable", "available", "repairing", "waiting", "unverified", "connected", "failed"]);
+const repairState = z.enum(["unavailable", "missing-token", "token-restored", "available", "repairing", "waiting", "unverified", "connected", "failed"]);
 export type RepairState = z.infer<typeof repairState>;
 export const repairNodeRpc = defineRpc({
   name: "mesh.repair-node",
   input: z.discriminatedUnion("action", [
     z.strictObject({ action: z.literal("status") }),
     z.strictObject({ action: z.literal("repair"), confirm: z.literal(true) }),
+    z.strictObject({ action: z.literal("restore-token"), confirm: z.literal(true) }),
   ]),
   output: z.strictObject({ state: repairState }),
 });

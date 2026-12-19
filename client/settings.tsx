@@ -5,7 +5,7 @@ import {
   ScrollView, SettingsAction, SettingsCard, SettingsInput, SettingsRow, SettingsSection,
   SettingsSelect, SettingsSwitch, copyText, useToast,
 } from "@getpaseo/plugin/client/ui";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DEFAULT_ALLOWED_VERIFICATION_BINARIES, configRpc, doctorRpc, repairNodeRpc, isAllowedVerificationBinaryName,
   meshSettings, pluginUpdateRpc, rolesRpc, type MeshSettings,
@@ -58,6 +58,7 @@ function PluginUpdates() {
 
 export function Diagnostics({ hostId }: { hostId: string }) {
   const repair = useRpc(repairNodeRpc);
+  const queries = useQueryClient();
   const [starting, setStarting] = useState(false);
   const recovery = useQuery({
     queryKey: ["agentmesh", hostId, "repair-node"], gcTime: 0, retry: false,
@@ -68,28 +69,37 @@ export function Diagnostics({ hostId }: { hostId: string }) {
     },
   });
   const state = recovery.isError ? undefined : recovery.data?.state;
+  const missingToken = state === "missing-token";
   const busy = starting || state === "repairing" || state === "waiting";
   const doctor = useRpc(doctorRpc);
   const [checks, showChecks] = useState<{ check: string; ok: boolean; detail: string; optional?: true }[]>([]);
   const [checking, setChecking] = useState(false);
   const toast = useToast();
   return <SettingsCard>
-    {(state === "available" || state === "failed") && <SettingsAction
-      label="Restore the original network"
-      hint="Verify this Mac’s local hub, renew this node’s credential and save the new address. Your identity and access stay the same."
-      actionLabel="Repair connection" disabled={starting || checking}
+    {(missingToken || state === "available" || state === "failed") && <SettingsAction
+      label={missingToken ? "Missing local bridge token" : "Restore the original network"}
+      hint={missingToken
+        ? "Create a token on this Mac and retry discovery with the saved node. Your identity and project access stay the same."
+        : "Verify this Mac’s local hub, renew this node’s credential and save the new address. Your identity and access stay the same."}
+      actionLabel={missingToken ? "Restore bridge token" : "Repair connection"} disabled={starting || checking}
       onPress={async () => {
         setStarting(true);
         showChecks([]);
         try {
-          await repair({ action: "repair", confirm: true });
+          if (missingToken) {
+            const result = await repair({ action: "restore-token", confirm: true });
+            if (result.state === "token-restored") toast.show("Bridge token restored. Check Machines for connection status.");
+            else toast.error("Couldn’t restore the bridge token. Run checks to see the current status.");
+            await queries.invalidateQueries({ queryKey: ["agentmesh", hostId, peersRpc.name] });
+            await queries.invalidateQueries({ queryKey: ["agentmesh", hostId, "settings", "peers"] });
+          } else await repair({ action: "repair", confirm: true });
           await recovery.refetch();
         } catch { toast.error("Couldn’t reach the plugin. Run checks to see the current repair status."); }
         finally { setStarting(false); }
       }} />}
     {state === "failed" && <SettingsRow label="Repair stopped"
       error="Couldn’t verify and renew the original connection. Check that the original local hub is running." />}
-    {busy && <SettingsRow label="Repairing connection" hint={state === "waiting"
+    {busy && <SettingsRow label="Repairing connection" hint={missingToken ? "Checking the saved node and restoring the local bridge token…" : state === "waiting"
       ? "Credential renewed. Waiting for the same node to restart and attach to a router."
       : "Verifying the local hub and renewing the existing identity…"} />}
     {state === "unverified" && <SettingsRow label="Connection not verified"
