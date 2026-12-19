@@ -4,9 +4,15 @@
 - **Canonical PRD:** [docs/product/prd.md](../product/prd.md)
 - **Verification:** [Product acceptance and BDD](../specs/acceptance.md) separates harness, live, visual and future transport requirements.
 - **Key Decisions:** [ADR-0001](../adr/0001-reusable-mesh-core-and-adapter-boundary.md), [ADR-0002](../adr/0002-dual-protocol-a2a-and-mcp-over-agentmesh.md), [ADR-0003](../adr/0003-hybrid-paseo-host-pairing-over-tailscale-and-relay.md), [ADR-0004](../adr/0004-cross-platform-discovery.md), [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md)
-- **Last Updated:** 2026-12-18
+- **Last Updated:** 2026-12-19
 
 ---
+
+## Architecture review before merge
+
+For every confirmed requirement, revision or decision, keep the [PRD](../product/prd.md#maintaining-the-requirements), [specifications](../specs/acceptance.md#reviewing-a-change) and design consistent. Record the affected boundaries, contracts and failure behavior here. Update the relevant ADR when a decision changes and identify what it supersedes.
+
+Compare the proposed change against current `main` and accepted ADRs. A conflict blocks both merge and cleanup even if tests pass and the owner has approved the work. Cite the conflicting rule and propose a compatible change or request an explicit architecture decision. Once resolved, recheck the affected behavior and follow the [branch completion rules](../../AGENTS.md#requirements-and-branch-completion). Only `main` publishes to `paseo-plugin`.
 
 ## 1. High-Level Topology
 
