@@ -6,17 +6,24 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
 
+const workflow = parse(readFileSync(".github/workflows/publish-paseo.yml", "utf8"));
+
+test("every push to main automatically triggers the release workflow and only main can publish", () => {
+  assert.deepEqual(workflow.on, { push: { branches: ["main"] } });
+  assert.equal(workflow.jobs.publish.if, "github.event_name == 'push' && github.ref == 'refs/heads/main'");
+});
+
 // Run the actual publication step against a disposable file-only remote.
 test("only a verified, current source can advance the exact distribution it tested", {
   skip: process.platform === "win32" && "publication runs on Linux",
 }, t => {
-  const { jobs } = parse(readFileSync(".github/workflows/publish-paseo.yml", "utf8"));
+  const { jobs } = workflow;
   assert.equal(jobs.publish.needs, "verify");
   const publish = jobs.publish.steps.at(-1).run;
   const root = mkdtempSync(join(tmpdir(), "mesh-publish-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "file",
-    GITHUB_REF: "refs/heads/feat/delivery-network-v2", GITHUB_OUTPUT: join(root, "outputs") };
+    GITHUB_REF: "refs/heads/main", GITHUB_OUTPUT: join(root, "outputs") };
   const git = (...args) => execFileSync("git", args, { cwd: root, env, encoding: "utf8" }).trim();
   const remote = join(root, "origin.git");
   git("init", "-q", "--bare", "--initial-branch=paseo-plugin", remote);

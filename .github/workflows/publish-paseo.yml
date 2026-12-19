@@ -2,7 +2,7 @@ name: Publish Paseo plugin
 
 on:
   push:
-    branches: [feat/delivery-network-v2]
+    branches: [main]
 
 permissions:
   contents: read
@@ -45,6 +45,7 @@ jobs:
           overwrite: true
 
   publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: verify
     outputs:
       published: ${{ steps.distribution.outputs.published }}

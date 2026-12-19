@@ -39,7 +39,7 @@ paseo plugin update agentmesh
 paseo plugin ls agentmesh
 ```
 
-[GitHub Actions](.github/workflows/publish-paseo.yml) publishes the verified standalone package to the default `paseo-plugin` branch after the [release checks](docs/architecture/design.md#standalone-packaging) on `feat/delivery-network-v2`. The same URL serves every release.
+Every push to `main` automatically starts the [release checks](docs/architecture/design.md#standalone-packaging). Only `main` can publish. When the checks pass for its current tip, [GitHub Actions](.github/workflows/publish-paseo.yml) updates the standalone package on the default `paseo-plugin` branch. The same URL serves every release.
 
 Use **Mesh → Settings → Run checks** to verify the connection.
 
