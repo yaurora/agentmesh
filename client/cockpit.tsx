@@ -14,7 +14,7 @@ import {
   type AnchorRole,
   type AnchorStatus,
 } from "../shared/anchor";
-import { AccentCard, KpiTile, PulseButton, StaleLockBanner, StatusPill, type Tone } from "./pulse";
+import { AccentCard, PulseButton, StaleLockBanner, StatusPill, type Tone } from "./pulse";
 import {
   SectionHeader,
   errorMessage,
@@ -24,7 +24,7 @@ import {
   shortSha,
   textStyles,
 } from "./cockpit-shared";
-import { EvidenceSheet, SubmitGoalSheet, WorkerActionSheet } from "./cockpit-modals";
+import { EvidenceSheet, WorkerActionSheet } from "./cockpit-modals";
 import { ExceptionInbox } from "./cockpit-inbox";
 import { GoalInspector, WorkerFleetPanel } from "./cockpit-inspector";
 
@@ -133,8 +133,9 @@ export function CockpitScreen({
   const mutatingLocked = !live.anchorReady || !isCockpitRole;
   const roleLabel = isCockpitRole ? "Cockpit" : isWorkerRole ? "Worker" : "Connecting";
 
+  const [expanded, expand] = useState(!!initialGoalId);
   const [manualGoalId, setManualGoalId] = useState<string | undefined>(initialGoalId);
-  const [submitOpen, setSubmitOpen] = useState(false);
+
   const [workerSheet, setWorkerSheet] = useState<{ open: boolean; mode: "register" | "readmit"; peerId?: string }>({
     open: false,
     mode: "register",
@@ -242,36 +243,6 @@ export function CockpitScreen({
     removeWorkerMutation.mutate(peerId);
   }
 
-  const activeGoals = live.goals.filter(g => g.status === "active" || g.status === "escalated").length;
-  const counts = live.goals.reduce(
-    (acc, goal) => {
-      acc.pending += goal.taskCounts.pending;
-      acc.leased += goal.taskCounts.leased;
-      acc.verifying += goal.taskCounts.verifying;
-      acc.repairing += goal.taskCounts.repairing;
-      return acc;
-    },
-    { pending: 0, leased: 0, verifying: 0, repairing: 0 },
-  );
-
-  const expiredCount = live.recentFailovers.filter(f => f.status === "lease_expired").length;
-  const fencedCount = live.recentFailovers.filter(f => f.status === "fenced").length;
-  const latestFailover = live.recentFailovers[0];
-
-  const anchorKpiTone: Tone = live.disconnected || live.anchorStatus === "unreachable"
-    ? "danger"
-    : live.anchorStatus === "ready"
-      ? "success"
-      : live.anchorStatus === "disabled" || live.anchorStatus === "unconfigured"
-        ? "warning"
-        : "accent";
-
-  const escalationKpiTone: Tone = live.openEscalations.some(e => e.kind === "class_b_approval" || e.kind === "policy_conflict")
-    ? "danger"
-    : live.openEscalations.length > 0
-      ? "warning"
-      : "success";
-
   const showOnboarding = !live.disconnected &&
     (live.anchorStatus === "disabled" || live.anchorStatus === "unconfigured");
 
@@ -280,6 +251,7 @@ export function CockpitScreen({
   const isDetached = nodeNetwork?.status === "detached";
   const networkTone: Tone = isDetached ? "danger" : "warning";
 
+  if (!live.disconnected && (!live.role || (showOnboarding && !initialGoalId && !live.goals.length && !live.openEscalations.length && !showNodeNetworkBanner))) return null;
   return (
     <View style={{ gap: 14 }}>
       {(live.disconnected || live.anchorStatus === "unreachable") && (
@@ -287,7 +259,7 @@ export function CockpitScreen({
           theme={theme}
           lastConfirmed={live.lastConfirmed}
           detail={live.anchorStatus === "unreachable"
-            ? "Delivery Anchor is unreachable. Goal submission, escalation approvals and worker fleet actions are locked."
+            ? "Delivery Anchor is unreachable. Escalation approvals and worker fleet actions are locked."
             : "Anchor subscription disconnected. Operator controls are locked until reconnection is verified."}
         />
       )}
@@ -350,49 +322,7 @@ export function CockpitScreen({
         </AccentCard>
       )}
 
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
-        <KpiTile
-          theme={theme}
-          compact={layout.compact}
-          label="Anchor Status"
-          value={live.disconnected ? "DISCONNECTED" : live.anchorStatus.toUpperCase()}
-          note={`Role: ${roleLabel}${mutatingLocked ? " · Controls locked" : ""}`}
-          tone={anchorKpiTone}
-        />
-        <KpiTile
-          theme={theme}
-          compact={layout.compact}
-          label="Active Goals"
-          value={String(activeGoals)}
-          note={isCockpitRole
-            ? `${counts.pending} pending · ${counts.leased} leased · ${counts.verifying} verifying · ${counts.repairing} repairing`
-            : isWorkerRole
-              ? `${live.activeWorkerAttempts.length} active attempts · ${live.activeVerifications.length} verifications`
-              : "Waiting for Anchor role confirmation…"}
-          tone={activeGoals > 0 ? "accent" : "neutral"}
-        />
-        <KpiTile
-          theme={theme}
-          compact={layout.compact}
-          label="Open Exceptions"
-          value={String(live.openEscalations.length)}
-          note={live.openEscalations.length > 0
-            ? "Human attention needed for open escalations"
-            : "Autonomous exception queue clear"}
-          tone={escalationKpiTone}
-        />
-        <KpiTile
-          theme={theme}
-          compact={layout.compact}
-          label="Auto-Failovers"
-          value={String(live.recentFailovers.length)}
-          note={latestFailover
-            ? `${expiredCount} lease_expired · ${fencedCount} fenced · latest ${latestFailover.workerPeerId} (E${latestFailover.epoch})`
-            : "No recent lease expirations or fencing events"}
-          tone={live.recentFailovers.length > 0 ? "warning" : "neutral"}
-        />
-      </View>
-
+      {mutatingLocked && live.role && <Text style={styles.muted}>Controls locked · {roleLabel}</Text>}
       {showOnboarding && (
         <AccentCard theme={theme} tone="warning">
           <Text accessibilityRole="header" style={styles.section}>
@@ -415,18 +345,6 @@ export function CockpitScreen({
         </AccentCard>
       )}
 
-      {!live.disconnected && live.role === undefined && (
-        <AccentCard theme={theme} tone="accent">
-          <Text accessibilityRole="header" style={styles.heading}>Connecting to Delivery Anchor…</Text>
-          <Text style={styles.muted}>
-            Waiting for live Anchor role and state snapshot. Operator controls remain locked until ready.
-          </Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-            <PulseButton theme={theme} compact label="Open Anchor Settings" icon="Settings" onPress={openSettings} />
-          </View>
-        </AccentCard>
-      )}
-
       {isWorkerRole && live.anchorStatus === "ready" && (
         <View style={{ gap: 12 }}>
           <AccentCard theme={theme} tone="accent">
@@ -434,7 +352,7 @@ export function CockpitScreen({
               <View style={{ gap: 4, flexShrink: 1 }}>
                 <Text accessibilityRole="header" style={styles.heading}>Worker Node Mode (Read-Only)</Text>
                 <Text style={styles.muted}>
-                  This host is running in worker role. Switch to cockpit role in Delivery Anchor settings to submit goals, resolve escalations, or manage the worker fleet.
+                  This host is running in worker role. Switch to cockpit role in Delivery Anchor settings to resolve escalations, or manage the worker fleet.
                 </Text>
               </View>
               <PulseButton theme={theme} compact label="Open Anchor Settings" icon="Settings" onPress={openSettings} />
@@ -484,34 +402,10 @@ export function CockpitScreen({
 
       {isCockpitRole && !showOnboarding && (
         <View style={{ gap: 14 }}>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-            <Text accessibilityRole="header" style={styles.section}>Delivery Cockpit</Text>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-              <PulseButton
-                theme={theme}
-                compact
-                label="Anchor Settings"
-                icon="Settings"
-                onPress={openSettings}
-              />
-              <PulseButton
-                theme={theme}
-                compact
-                primary
-                icon="Plus"
-                label="Submit Goal"
-                disabled={mutatingLocked}
-                onPress={() => {
-                  if (mutatingLocked) return;
-                  setSubmitOpen(true);
-                }}
-              />
-            </View>
-          </View>
-
           {live.recentFailovers.length > 0 && (
             <AccentCard theme={theme} tone="warning">
               <Text style={styles.heading}>Recent Auto-Failovers ({live.recentFailovers.length})</Text>
+              <Text style={styles.muted}>{live.recentFailovers.filter(e => e.status === "lease_expired").length} lease_expired · {live.recentFailovers.filter(e => e.status === "fenced").length} fenced</Text>
               {live.recentFailovers.slice(0, 6).map(item => (
                 <View key={item.attemptId} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
                   <StatusPill
@@ -528,28 +422,23 @@ export function CockpitScreen({
             </AccentCard>
           )}
 
-          <ExceptionInbox
+          {!!live.openEscalations.length && <ExceptionInbox
             theme={theme}
             escalations={live.openEscalations}
             selectedGoalId={selectedGoalId}
             goalState={goalStateQuery.data}
             highlightedEscalationId={initialEscalationId}
             mutatingLocked={mutatingLocked}
-            onSelectGoal={setManualGoalId}
+            onSelectGoal={id => { setManualGoalId(id); expand(true); }}
             onInspectEvidence={inspectEvidence}
             onResolved={goalId => {
               void qc.invalidateQueries({ queryKey: ["agentmesh", host.id, anchorGoalStateRpc.name, goalId] });
             }}
-          />
-
-          <SectionHeader theme={theme} title="Goals" count={live.goals.length} />
-          {live.goals.length === 0 ? (
-            <AccentCard theme={theme}>
-              <Text style={styles.muted}>
-                No Anchor goals recorded yet. Submit a goal to start autonomous execution and verification.
-              </Text>
-            </AccentCard>
-          ) : (
+          />}
+          <PulseButton theme={theme} compact label={expanded ? "Hide delivery details" : "Delivery details"}
+            onPress={() => expand(!expanded)} />
+          {expanded && <>
+          {live.goals.length > 0 && (
             <View style={{ gap: 8 }}>
               {live.goals.map(goal => {
                 const selected = goal.goalId === selectedGoalId;
@@ -628,16 +517,9 @@ export function CockpitScreen({
               }}
             />
           )}
+          </>}
         </View>
       )}
-
-      <SubmitGoalSheet
-        open={submitOpen}
-        onClose={() => setSubmitOpen(false)}
-        theme={theme}
-        mutatingLocked={mutatingLocked}
-        onSubmitted={goalId => setManualGoalId(goalId)}
-      />
 
       <EvidenceSheet
         open={Boolean(evidenceState.target)}

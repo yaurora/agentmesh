@@ -1,6 +1,13 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
+const workspaceId = z.string().regex(/^[\w-][\w.-]{0,127}$/);
+export const workspaceRpc = defineRpc({
+  name: "mesh.workspace",
+  input: z.strictObject({ projectId: workspaceId, preferred: workspaceId.optional() }),
+  output: z.strictObject({ workspaceId: workspaceId.optional() }),
+});
+
 const task = z.object({
   meshTaskId: z.string(), peerId: z.string(), projectId: z.string(),
   assignmentRevision: z.int().positive().optional(),
@@ -30,13 +37,15 @@ const run = z.object({
     projectId: z.string(), digest: z.string(), head: z.string().optional(), consumers: z.array(z.string()),
     inputs: z.array(z.object({ taskId: z.string(), head: z.string() })),
   })).optional(),
-  schedule: z.object({ proposal: z.literal(true).optional(), source: z.string(), digest: z.string(), maxParallel: z.number(),
+  team: z.object({ id: z.string(), name: z.string(), leadMemberId: z.string().optional() }).optional(),
+  schedule: z.object({
+    proposal: z.literal(true).optional(), source: z.string(), digest: z.string(), maxParallel: z.number(),
     requirements: z.array(z.object({ id: z.string(), text: z.string(), criteria: z.array(z.string()) })) }).optional(),
   workspaceId: z.string().nullable(), total: z.number(), completed: z.number(),
-  members: z.array(z.object({ id: z.string(), role: z.string(), peerId: z.string(), service: z.string().optional(), provider: z.string().optional() })),
+  members: z.array(z.object({ id: z.string(), rosterId: z.string().optional(), role: z.string(), peerId: z.string(), service: z.string().optional(), provider: z.string().optional() })),
   tasks: z.array(z.object({
     id: z.string(), memberId: z.string(), projectId: z.string(), parentId: z.string().optional(),
-    protocol: z.enum(["mcp","a2a"]).optional(), meshTaskId: z.string().optional(), agentId: z.string().optional(), confirmedProvider: z.string().optional(),
+    assignmentRevision: z.int().positive().optional(), protocol: z.enum(["mcp","a2a"]).optional(), meshTaskId: z.string().optional(), agentId: z.string().optional(), confirmedProvider: z.string().optional(),
     dispatchBlocker: z.string().optional(), dispatchBase: z.string().optional(),
     requiredOS: z.string().optional(), updatedAt: z.string().optional(), baseCommit: z.string().optional(), criteria: z.array(z.string()).optional(),
     workReceipts: z.array(z.uuid()).optional(), writes: z.array(z.string()).optional(), contracts: z.array(z.string()).optional(),
@@ -103,13 +112,19 @@ export const planRpc = defineRpc({
   input: z.strictObject({ runId: z.uuid(), revision: z.int().positive(), action: z.enum(["approve", "pause", "release", "cancel"]) }),
   output: z.object({ ok: z.boolean(), message: z.string() }),
 });
+export const terminalTaskStates = new Set(["completed", "canceled", "failed"]);
+const exchangeEvents = z.array(z.object({ direction: z.enum(["to-worker", "to-lead"]), at: z.iso.datetime() })).max(2);
 export const activityLimit = 20;
 export const messageLimit = 2000;
 export const actionRpc = defineRpc({
   name: "mesh.task-action",
-  input: z.strictObject({ meshTaskId: z.string(), action: z.enum(["activity", "cancel"]) }),
+  input: z.strictObject({ meshTaskId: z.string(), action: z.enum(["activity", "exchanges", "cancel"]) }),
   output: z.object({ entries: z.array(z.string()), conversation: z.object({
     meshTaskId: z.string(), worker: z.string(), peerId: z.string(), lead: z.string(), revision: z.int().positive(),
+    serverId: z.string().regex(/^[\w-][\w.-]{0,127}$/).optional(),
+    relay: z.object({ peerId: z.string(), role: z.string(), phase: z.string(),
+      exchanges: exchangeEvents }).optional(),
+    exchanges: exchangeEvents.optional(),
     messages: z.array(z.object({ text: z.string().max(messageLimit), at: z.iso.datetime({ offset: true }).optional() })).max(activityLimit),
   }).optional() }),
 });

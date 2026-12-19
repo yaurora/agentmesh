@@ -2,13 +2,13 @@ Agent Mesh Bridge connects Paseo to other machines enrolled in Google Agent Mesh
 
 ## How it works
 
-Mesh opens on Cockpit. The optional Delivery Anchor starts disabled. Once configured, Cockpit shows goals, worker activity, verification evidence and requests for operator review. This Git preview still needs live multi-machine and human visual acceptance for the new Cockpit workflows. The screenshots show discovery and task views.
+Mesh opens on Overview. Use Teams to manage members and Machines to inspect connections. Open Mesh tasks in the workspace Explorer for project work. The optional Delivery Anchor starts disabled. Once configured, Overview shows goals, worker activity, verification evidence and requests for operator review. This Git preview still needs live multi-machine and human visual acceptance for the new Cockpit workflows. The screenshots show discovery and task views.
 
 The plugin talks to the local mesh node. The node routes requests to a peer, where a loopback bridge checks a private bearer token and admits only machines its owner accepted. Each machine reaches only the projects shared with it. The remote Paseo daemon runs delegated work. Requests for permission return to the caller for review.
 
 The Mesh screen lists egress destinations for discovery only. Seeing a hostname grants no access.
 
-Teams keeps Plan, Live and Result together. Review scheduled plans before releasing ready tasks. In Live, select a worker to inspect reported progress, recent shared replies, requests and available model usage. In Result, review the checks and authorized committed changes for the exact candidate. Manual evidence and project lessons stay local. Release previews publish nothing.
+Teams keeps Plan, Live and Result together. Review scheduled plans before releasing ready tasks. In Live, select a worker to inspect reported progress, recent shared replies, requests and available model usage. In Result, review the checks and authorized committed changes for the exact candidate. Reviewing evidence grants no publication rights.
 
 Checkpoint recovery is off by default. A portable mapping allows source files to leave the worker. Configure matching grants only for trusted peers and repositories. Confirm a replacement only after checking that the original worker stopped and reconciling any external actions.
 
@@ -16,11 +16,11 @@ Checkpoint recovery is off by default. A portable mapping allows source files to
 
 On Paseo 0.21.3 or later, select your host and open **Settings → Plugins**. Enable plugins, enter `https://github.com/yaurora/agentmesh.git` in **Plugin source** and choose **Install plugin**. Only approve code you trust to run on that host. Your project can use any repository host.
 
-For each upgrade, review the change under **Settings → Plugins** on that host. Approve it there or decline to keep your existing build. Updating in place keeps settings and project grants. **Check for updates** in Agent Mesh settings shows the installed and offered Git revisions separately from the running build’s source revision. If the check says **unknown**, reconnect and check the Git source in Paseo.
+For each upgrade, review the change under **Settings → Plugins** on that host. Approve it there or decline to keep your existing build. Updating in place keeps settings and project grants. **Advanced → Check for updates** in Agent Mesh settings shows the installed and offered Git revisions separately from the running build’s source revision. If the check says **unknown**, reconnect and check the Git source in Paseo.
 
 On an Apple Silicon Mac with no existing node configuration, the plugin automatically downloads and verifies the Google AgentMesh v0.4.0 runtime. It starts a private network on this computer and keeps its identity across plugin reloads. **LOCAL ONLY** means the local node is ready and no remote work has been enabled. Two separate private networks do not automatically connect.
 
-The plugin adds mesh tools and discovery instructions to eligible agent sessions. Installation grants no project access and publishes no remote execution service. Use **Settings → Run checks** to see the connection state.
+The plugin adds mesh tools and discovery instructions to eligible agent sessions. Installation grants no project access and publishes no remote execution service. Use **Settings → Advanced → Run checks** to see the connection state.
 
 ### Existing networks and other platforms
 

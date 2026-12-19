@@ -3,10 +3,11 @@ import {
   type PluginComposerPillItemProps, type PluginComposerPillPopoverProps,
   type PluginSurfaceProps, type PluginWorkspacePanelProps,
 } from "@getpaseo/plugin/client";
-import { AgentChat, ComposerPill, ScrollView } from "@getpaseo/plugin/client/ui";
+import { ComposerPill, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
+import { useNames } from "./names";
 import { Teams } from "./teams";
 import { Conversation, type Decision } from "./conversation";
 import { actionRpc, events, type Work, type Run, type Task } from "../shared/events";
@@ -59,9 +60,9 @@ export function TaskCard(props: CardProps) {
 }
 
 function CurrentTask({ task, theme, navigation, workspaceId, layout }: CardProps) {
+  const { aliases } = useNames();
   const { meshTaskId, pendingPermission: permission, git, agentId } = task;
   const agentWorkspace = useAgent(agentId ?? "", agent => agent.workspaceId);
-  const [chat, setChat] = useState(false);
   const [decision, recordDecision] = useState<Decision>();
   const action = useRpc(actionRpc);
   const respond = useRpc(respondPermissionRpc);
@@ -94,7 +95,7 @@ function CurrentTask({ task, theme, navigation, workspaceId, layout }: CardProps
     <View style={{ padding: layout.compact ? 12 : 16, borderWidth: 1, borderColor: colors.border, gap: 9,
       backgroundColor: colors.surface1, borderRadius: 12 }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, justifyContent: "space-between" }}>
-        <Text selectable style={{ ...normal, fontWeight: "600", maxWidth: "100%" }}>{task.projectId} · {task.peerId}</Text>
+        <Text selectable style={{ ...normal, fontWeight: "600", maxWidth: "100%" }}>{task.projectId} · {aliases.get(task.peerId) ?? task.peerId}</Text>
         <Text style={{ ...small, color }}>{task.state.replace("_", " ")}</Text>
       </View>
       <Text style={small}>{task.direction} · {task.protocol.toUpperCase()} · {meshTaskId.slice(0, 10)}</Text>
@@ -119,21 +120,21 @@ function CurrentTask({ task, theme, navigation, workspaceId, layout }: CardProps
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {controls && task.protocol === "mcp" && !conversation && button("Activity", () => operation.mutate("activity"))}
         {controls && active(task) && button("Cancel", () => operation.mutate("cancel"), true)}
-        {!outbound && agentId && (typeof AgentChat === "function" ? button(chat ? "Hide chat" : "Show chat", () => setChat(!chat))
-          : navigation && button("Open agent", () => navigation.openAgent({ agentId })))}
+        {agentId && navigation && button(outbound ? "Open lead chat" : "Open agent", () => navigation.openAgent({ agentId }))}
       </View>
       {operation.isError && <Text style={{ ...small, color: colors.statusDanger }}>Action failed. Check task state and mesh access.</Text>}
       {operation.variables === "activity" && operation.data?.length === 0 && <Text style={small}>No activity yet.</Text>}
       {operation.data?.map((line, i) => <Text key={i} selectable style={small}>{line}</Text>)}
-      {!outbound && chat && agentId && typeof AgentChat === "function" && <View style={{ height: 360 }}>
-        <AgentChat agentId={agentId} composer={false} />
-      </View>}
     </View>
   );
 }
 
-export function Tasks(props: PluginSurfaceProps & { workspaceId?: string; agentId?: string; openInTeams?: (params: Record<string, string>) => void }) {
-  const { status, tasks, runs } = useTasks(props.host.id);
+type ListProps = PluginSurfaceProps & { workspaceId?: string; agentId?: string; openInTeams?: (params: Record<string, string>) => void };
+export function Tasks(props: ListProps) {
+  return <TaskList {...props} live={useTasks(props.host.id)} />;
+}
+
+function TaskList({ live: { status, tasks, runs }, ...props }: ListProps & { live: ReturnType<typeof useTasks> }) {
   const { colors, fontSize } = props.theme;
   const filtered = tasks.filter(t => (!props.agentId || t.agentId === props.agentId) &&
     (!props.workspaceId || !t.workspaceId || t.workspaceId === props.workspaceId));
@@ -158,11 +159,22 @@ export function Tasks(props: PluginSurfaceProps & { workspaceId?: string; agentI
 
 export function TaskPanel(props: PluginWorkspacePanelProps) {
   const name = useWorkspace(props.workspaceId, workspace => workspace.title ?? workspace.name);
+  const projectId = useWorkspace(props.workspaceId, workspace => workspace.projectId);
   return <ScrollView style={{ flex: 1, backgroundColor: props.theme.colors.surface0 }}
     contentContainerStyle={{ gap: 12, padding: props.layout.compact ? 12 : 20 }}>
     <Text style={{ color: props.theme.colors.foregroundMuted, fontSize: props.theme.fontSize?.sm ?? 12 }}>{name}</Text>
-    <Tasks {...props} openInTeams={params => props.openScreen({ screenId: "mesh", params })} />
+    {projectId ? <WorkspaceWork key={JSON.stringify([props.host.id, props.workspaceId, projectId])} {...props} projectId={projectId} /> :
+      <Text style={{ color: props.theme.colors.foregroundMuted, fontSize: props.theme.fontSize?.sm ?? 12 }}>Repository binding unavailable</Text>}
   </ScrollView>;
+}
+
+function WorkspaceWork(props: PluginWorkspacePanelProps & { projectId: string }) {
+  const { host, workspaceId, projectId } = props;
+  const live = useTasks(host.id);
+  const tasks = live.tasks.filter(t => t.workspaceId === workspaceId && t.projectId === projectId);
+  const runs = live.runs.filter(r => r.workspaceId === workspaceId && r.tasks.every(t => t.projectId === projectId));
+  const toTeams = (params: Record<string, string>) => props.openScreen({ screenId: "mesh", params });
+  return <TaskList {...props} live={{ ...live, tasks, runs }} openInTeams={toTeams} />;
 }
 
 function TaskPopover(props: PluginComposerPillPopoverProps) {

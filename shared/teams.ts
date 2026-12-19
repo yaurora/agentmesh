@@ -26,6 +26,10 @@ export const placementRuleInput = z.discriminatedUnion("kind", [
 export const persistentMemberSchema = z.strictObject({
   id: idSchema,
   name: z.string().min(1).max(128),
+  role: z.string().trim().min(1).max(128).optional(),
+  avatar: z.enum(["User", "Code", "Search", "Shield", "Database", "Workflow"]).optional(),
+  stack: z.string().trim().max(256).optional(),
+  memoryInstructions: z.string().max(4096).optional(),
   instructions: z.string().max(16_384).default(""),
   providerChoices: z.array(providerChoiceInput).max(16).default([]),
   launchModePolicy: z.strictObject({
@@ -80,6 +84,7 @@ export const teamsSaveRpc = defineRpc({
   name: "mesh.teams.save",
   input: z.strictObject({
     id: idSchema.optional(),
+    expectedRevision: z.string().min(1).max(128).optional(),
     slug: slugSchema,
     name: z.string().min(1).max(128),
     leadMemberId: idSchema,
