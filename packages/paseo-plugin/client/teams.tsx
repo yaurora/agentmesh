@@ -13,8 +13,6 @@ import { ResultReport, VerifiedDeliverables } from "./result";
 import { Routing } from "./routing";
 import { CombinationReview, OutputReview } from "./output-review";
 import { Quality } from "./quality";
-import { Release } from "./release";
-import { Knowledge } from "./knowledge";
 import { PersistentTeamsBar } from "./team-editor";
 import { AccentCard, MicroLabel, PulseButton, StatusPill } from "./pulse";
 
@@ -238,9 +236,9 @@ function RunView(props: RunProps) {
         onPress={() => expand(!tools)} style={{ ...row, paddingVertical: 10 }}>
         <Icon name={tools ? "ChevronDown" : "ChevronRight"} color={colors.foreground} size={16} />
         <Text style={{ color: colors.foreground, fontWeight: "600", fontSize: fontSize?.base ?? 14 }}>Run tools</Text>
-        <Text style={muted}>Evidence, delivery and lessons</Text>
+        <Text style={muted}>Execution evidence</Text>
       </Pressable>
-      {tools && <><Quality {...props} /><Release {...props} /><Knowledge {...props} /></>}
+      {tools && <Quality {...props} />}
     </>}
   </View>;
 }

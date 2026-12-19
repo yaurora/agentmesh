@@ -91,7 +91,7 @@ export function Roster(props: Props) {
     edit(undefined);
     fail("");
   }
-  const visibleRuns = teamId && !team ? [] : props.runs.filter(run => run.schedule?.delivery?.teamId === team?.id &&
+  const visibleRuns = teamId && !team ? [] : props.runs.filter(run => run.team?.id === team?.id &&
     run.tasks.some(task => !terminalTaskStates.has(task.state) || task.pendingEffect || task.stale));
   const lead = team?.members.find(m => m.id === team.leadMemberId);
   function branch(m: PersistentMember, path: string[]): React.ReactNode {

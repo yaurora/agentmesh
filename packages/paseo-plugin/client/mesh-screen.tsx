@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Pressable, Text, View } from "react-native";
 import { TaskCard, useTasks } from "./tasks";
 import { CoordinationCard, needsReview } from "./coordination";
-import { ProjectOutcomes } from "./result";
+import { VerifiedDeliverables } from "./result";
 import { Teams } from "./teams";
 import { machineName } from "./machines";
 import { useNames } from "./names";
@@ -15,8 +15,7 @@ import { RunEditor, type Target } from "./run-editor";
 import { AccentCard, MicroLabel, PulseButton, PulseShell, StaleLockBanner, StatusPill } from "./pulse";
 import { CockpitScreen } from "./cockpit";
 import { isUuid } from "./uuid";
-import { deliveryWorkspaceRpc } from "../shared/delivery";
-import { terminalTaskStates, type Run } from "../shared/events";
+import { workspaceRpc, terminalTaskStates, type Run } from "../shared/events";
 import { peersRpc } from "../shared/discovery";
 import { introduceMachineRpc } from "../shared/machines";
 import { registerAppHost } from "./intro";
@@ -235,7 +234,7 @@ function Dashboard(props: PluginScreenProps) {
           <Text accessibilityRole="header" style={title}>Active projects</Text>
           {ready && !!projects.size && <Text style={detail}>{projects.size}</Text>}
         </View>
-        {ready && !projects.size && <Text style={detail}>Open Delivery in a project's Explorer to review its milestones.</Text>}
+        {ready && !projects.size && <Text style={detail}>No project tasks yet.</Text>}
         {ready && !!projects.size && <View style={{ ...card, padding: 0, gap: 0, overflow: "hidden" }}>
           {[...projects].map(([project, runs], index) => {
             const active = runs.filter(r => r.tasks.some(t => t.projectId === project && !terminalTaskStates.has(t.state)));
@@ -245,7 +244,7 @@ function Dashboard(props: PluginScreenProps) {
             const peers = new Set(current.flatMap(r => r.tasks.filter(t => t.projectId === project)
               .map(t => t.currentPeer ?? r.members.find(m => m.id === t.memberId)?.peerId)).filter(Boolean));
             const count = new Set(current.flatMap(r => r.tasks.filter(t => t.projectId === project)
-              .map(t => JSON.stringify([r.schedule?.delivery?.teamId ?? r.id,
+              .map(t => JSON.stringify([r.team?.id ?? r.id,
                 r.members.find(m => m.id === t.memberId)?.rosterId ?? t.memberId])))).size;
             const needsInput = tasks.some(t => t.state === "input_required" || approvals.some(a => a.meshTaskId === t.meshTaskId));
             let status = "Queued";
@@ -269,10 +268,10 @@ function Dashboard(props: PluginScreenProps) {
                   </View>
                 </Pressable>
                 <View style={{ flexGrow: 1, flexBasis: 145, gap: 5 }}>
-                  {run.schedule?.delivery && <Text style={title}>{run.schedule.source.replace(/^Delivery · /, "")}</Text>}
+                  {run.team && <Text style={title}>{run.team.name}</Text>}
                   <Text style={detail}>{count} {count === 1 ? "member" : "members"} · {peers.size} {peers.size === 1 ? "machine" : "machines"}</Text>
                 </View>
-                {!staleStream && <ProjectDelivery {...props} run={run} projectId={project} />}
+                {!staleStream && <ProjectTasks {...props} run={run} projectId={project} />}
                 <Text style={{ ...detail, color: needsInput ? colors.statusWarning : colors.accent }}>● {status}</Text>
               </View>
             {runs.length > 1 && <View style={row}>
@@ -309,11 +308,11 @@ function Dashboard(props: PluginScreenProps) {
   </PulseShell>;
 }
 
-function ProjectDelivery(props: PluginScreenProps & { run: Run; projectId: string }) {
+function ProjectTasks(props: PluginScreenProps & { run: Run; projectId: string }) {
   const { projectId, run, host } = props;
-  const resolve = useRpc(deliveryWorkspaceRpc);
+  const resolve = useRpc(workspaceRpc);
   const binding = useQuery({
-    queryKey: ["agentmesh", host.id, deliveryWorkspaceRpc.name, projectId, run.workspaceId],
+    queryKey: ["agentmesh", host.id, workspaceRpc.name, projectId, run.workspaceId],
     queryFn: () => resolve({ projectId, preferred: run.workspaceId ?? undefined }),
     retry: false, gcTime: 0, refetchInterval: 15000,
   });
@@ -321,15 +320,15 @@ function ProjectDelivery(props: PluginScreenProps & { run: Run; projectId: strin
   const { workspaceId } = binding.data;
   return <>
     {run.tasks.some(t => t.projectId === projectId && t.state === "completed") &&
-      <ProjectOutcomes {...props} workspaceId={workspaceId} />}
-    {props.navigation && <OpenDelivery {...props} checking={binding.isFetching} workspaceId={workspaceId} />}
+      <VerifiedDeliverables {...props} summaryProjectId={projectId} />}
+    {props.navigation && <OpenTasks {...props} checking={binding.isFetching} workspaceId={workspaceId} />}
   </>;
 }
 
-function OpenDelivery({ navigation, theme, workspaceId, checking }: PluginScreenProps & { workspaceId: string; checking: boolean }) {
+function OpenTasks({ navigation, theme, workspaceId, checking }: PluginScreenProps & { workspaceId: string; checking: boolean }) {
   const layout = useWorkspaceLayout(workspaceId);
   const [failed, fail] = useState(false);
-  return <PulseButton theme={theme} disabled={checking} label={failed ? "Workspace unavailable" : "Open Delivery"} compact onPress={() => {
+  return <PulseButton theme={theme} disabled={checking} label={failed ? "Workspace unavailable" : "Open tasks"} compact onPress={() => {
     try {
       navigation?.openWorkspace({ workspaceId });
       layout.open({ panelId: "mesh-tasks" }, { placement: { type: "explorer" } });

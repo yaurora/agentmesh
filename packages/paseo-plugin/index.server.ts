@@ -1,11 +1,8 @@
-import { registerDelivery } from "./server/delivery";
 import { registerAnchor } from "./server/anchor";
 import { placementTool } from "./server/placement";
 import { registerLead } from "./server/lead";
 import { registerRecovery } from "./server/recovery";
 import { registerQuality } from "./server/quality";
-import { registerRelease } from "./server/release";
-import { registerKnowledge } from "./server/knowledge";
 import { registerEvents } from "./server/events";
 import { registerPairing } from "./server/pairing";
 import { registerSetup } from "./server/doctor";
@@ -77,10 +74,7 @@ export default function contribute(server: PluginServerContext) {
   const stopTrust = registerTrust(server, runtime);
   const stopMachines = registerMachines(server, runtime);
   registerTeams(server, runtime);
-  registerDelivery(server, runtime);
-  const quality = registerQuality(server, runtime);
-  registerRelease(server, runtime, quality);
-  registerKnowledge(server, runtime, quality);
+  registerQuality(server, runtime);
   registerRecovery(server, runtime);
   registerLead(server, runtime);
   registerSetup(server, runtime);

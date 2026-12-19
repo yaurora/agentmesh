@@ -12,7 +12,7 @@ export function pulseMeshBinding({ criterion, environment, steps, example }) {
   )) return sidebar;
   if (criterion === "UI-02" && matches(installed,
     "Action: Paseo collects its workspace panel registrations",
-    "Outcome: exactly one Delivery panel is registered and its only location is Explorer",
+    "Outcome: exactly one Mesh tasks panel is registered in Explorer and Delivery is absent",
   )) return explorer;
   const layout = example.layout;
   if (criterion === "UI-08" && matches(
@@ -51,10 +51,12 @@ async function sidebar(t) {
 
 function explorer(t) {
   const host = clientHost(t, assert.fail);
-  const panels = [...host.panels].filter(panel => panel.title === "Delivery");
+  const panels = [...host.panels];
+  assert.equal(panels[0]?.title, "Mesh tasks");
+  assert.equal(panels[0]?.id, "mesh-tasks");
   assert.equal(panels.length, 1);
   assert.deepEqual(panels[0].locations, ["explorer"]);
-  return "One Delivery panel registered in Explorer only.";
+  return "One Mesh tasks panel registered in Explorer only.";
 }
 
 async function screen(t, layout) {

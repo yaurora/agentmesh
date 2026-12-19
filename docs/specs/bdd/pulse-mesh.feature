@@ -1,7 +1,7 @@
 @target
 Feature: Pulse Mesh in Paseo
   The global views manage projects, teams and machines.
-  Delivery tracks evidence in the active repository.
+  Mesh tasks are scoped to the active workspace.
 
   @UI-01 @J5 @FR-11.1 @paseo
   Scenario: Enter Mesh from the native sidebar
@@ -30,67 +30,17 @@ Feature: Pulse Mesh in Paseo
     And a project without evidence has no invented completion or backup percentage
 
   @UI-02 @J5 @FR-11.2 @paseo
-  Scenario: Contribute Delivery to Explorer only
+  Scenario: Contribute Mesh tasks to Explorer only
     Given the Agent Mesh client is installed
     When Paseo collects its workspace panel registrations
-    Then exactly one Delivery panel is registered and its only location is Explorer
+    Then exactly one Mesh tasks panel is registered in Explorer and Delivery is absent
 
   @UI-02 @J5 @FR-11.2 @visual
-  Scenario: Inspect a repository without starting a run
-    Given the workspace has an open file and no goals
-    When I select Delivery beside Files and Changes
-    Then the file stays visible and the sidebar identifies the repository revision and scan freshness
-    And selecting a source opens the native file without a new main Delivery tab or plugin chat
-    And no run or draft is created
-
-  @UI-03 @J5 @FR-11.2 @visual
-  Scenario: Reuse sections instead of duplicating deliverables
-    Given the project standard includes BRD, PRD, HLD, architecture, feature specs and tests
-    And docs/product.md contains product requirements and two possible business sections
-    And docs/design.md contains both architecture and high-level design
-    When I confirm the suggested BRD sections and link the HLD section
-    Then four milestones point to the two existing files and their selected sections
-    And the remaining gaps are feature specs and tests
-    And no source file is written or marked approved
-
-  @UI-03 @J5 @FR-11.2 @visual
-  Scenario: Evidence follows the inspected revision
-    Given revision A has approved requirements and passing tests
-    When I switch to revision B with changed requirements and tests but no test run
-    Then the requirements need review and the tests show results unknown
-    And Overview does not count A's verdicts as verified for B
-
-  @UI-03 @J5 @FR-11.2 @visual
-  Scenario Outline: Do not confuse inaccessible sources with missing work
-    Given an authorized repository was previously scanned
-    When <failure>
-    Then the panel identifies the problem without disclosing inaccessible data
-    And the affected source cannot trigger draft creation
-    Examples:
-      | failure                                              |
-      | the new workspace cannot be bound to a repository    |
-      | the repository scan fails                            |
-      | access to the source is revoked                      |
-      | a proposed source resolves outside the allowed tree  |
-
-  @UI-04 @J5 @FR-11.2 @visual
-  Scenario: Draft only the selected gaps
-    Given BRD, HLD and feature specs are missing and the PRD exists
-    When I select BRD and HLD and approve the displayed team, scope and paths
-    Then the team drafts only the two selected files in isolated worktrees
-    And I can trace each draft to its task, member, machine, native diff and authorized chat
-    And the PRD is unchanged and neither draft is approved, merged or pushed
-
-  @UI-04 @J5 @FR-11.2 @visual
-  Scenario Outline: Recheck before a draft is written
-    Given an approved proposal to create a missing BRD
-    When <change> before the first write
-    Then the affected task reports the conflict and writes nothing
-    Examples:
-      | change                         |
-      | a contributor adds the BRD     |
-      | the approved revision changes  |
-      | the team loses project access  |
+  Scenario: Inspect workspace tasks without scanning the repository
+    Given the workspace has an open file and a delegated task
+    When I open Mesh tasks beside Files and Changes
+    Then the file stays visible and only authorized workspace work is shown
+    And no milestone scan, planning form or plugin chat is opened
 
   @UI-05 @J6 @FR-11.3 @visual
   Scenario Outline: Reuse a member without sharing project memory

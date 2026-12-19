@@ -150,7 +150,7 @@ test("editing the roster and deleting an earlier role preserves the review depen
     view.root.findAllByType("TextInput").filter(item => item.props.accessibilityLabel === label)[index].props.onChangeText(text);
   });
   await press(view, "Overview");
-  await expectText(t, view, /Open Delivery/);
+  await expectText(t, view, /No project tasks yet/);
   await press(view, "Teams");
   await press(view, "Create team run");
   await edit("Run title", "Ship the API");
@@ -204,7 +204,7 @@ for (const compact of [true,false]) test("goal preview, edits and cancel never d
     view.root.findAllByType("TextInput").find(item => item.props.accessibilityLabel === label).props.onChangeText(text);
   });
   await press(view, "Overview");
-  await expectText(t, view, /Open Delivery/);
+  await expectText(t, view, /No project tasks yet/);
   await press(view, "Teams");
   await press(view, "Create team run");
   await press(view, "Suggest roles");

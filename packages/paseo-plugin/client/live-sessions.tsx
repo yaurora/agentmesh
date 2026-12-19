@@ -61,7 +61,7 @@ export function LiveSessions({ theme, host, machineNames, navigation, layout, st
     const locked = !!stale || !!task.stale || !!task.pendingEffect;
     const enabled = !locked && !!task.meshTaskId && task.protocol === "mcp" && !!task.agentId && !!task.assignmentRevision;
     const person = member.rosterId ?? JSON.stringify([run.id, member.id]);
-    const lead = run.schedule?.delivery?.leadMemberId ?? JSON.stringify([run.owner, run.lead]);
+    const lead = run.team?.leadMemberId ?? JSON.stringify([run.owner, run.lead]);
     return [{ run, task, member, peer, key, locked, enabled, person, lead }];
   }));
   const activity = useQueries({ queries: sessions.map(({ key, run, task, peer, enabled }) => ({
@@ -95,7 +95,7 @@ export function LiveSessions({ theme, host, machineNames, navigation, layout, st
   const panel = { padding: 16, gap: 14, borderWidth: 1, borderRadius: 14, borderColor: colors.border, backgroundColor: colors.surface1 };
   type Person = { relayed?: boolean; id: string; name: string; role?: string; avatar?: NonNullable<PersistentTeam["members"][number]["avatar"]> };
   const people = new Map<string, Person>();
-  const unmatched = team && sessions.some(s => !s.member.rosterId || !s.run.schedule?.delivery?.leadMemberId);
+  const unmatched = team && sessions.some(s => !s.member.rosterId || !s.run.team?.leadMemberId);
   if (team) {
     const lead = team.members.find(m => m.id === team.leadMemberId);
     if (lead) people.set(lead.id, lead);

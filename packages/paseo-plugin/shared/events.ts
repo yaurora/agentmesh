@@ -1,6 +1,13 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
+const workspaceId = z.string().regex(/^[\w-][\w.-]{0,127}$/);
+export const workspaceRpc = defineRpc({
+  name: "mesh.workspace",
+  input: z.strictObject({ projectId: workspaceId, preferred: workspaceId.optional() }),
+  output: z.strictObject({ workspaceId: workspaceId.optional() }),
+});
+
 const task = z.object({
   meshTaskId: z.string(), peerId: z.string(), projectId: z.string(),
   assignmentRevision: z.int().positive().optional(),
@@ -30,7 +37,8 @@ const run = z.object({
     projectId: z.string(), digest: z.string(), head: z.string().optional(), consumers: z.array(z.string()),
     inputs: z.array(z.object({ taskId: z.string(), head: z.string() })),
   })).optional(),
-  schedule: z.object({ delivery: z.object({ fingerprint: z.string(), teamId: z.string(), leadMemberId: z.string().optional(), revision: z.string() }).optional(),
+  team: z.object({ id: z.string(), name: z.string(), leadMemberId: z.string().optional() }).optional(),
+  schedule: z.object({
     proposal: z.literal(true).optional(), source: z.string(), digest: z.string(), maxParallel: z.number(),
     requirements: z.array(z.object({ id: z.string(), text: z.string(), criteria: z.array(z.string()) })) }).optional(),
   workspaceId: z.string().nullable(), total: z.number(), completed: z.number(),

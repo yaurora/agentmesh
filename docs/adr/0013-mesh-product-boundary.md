@@ -20,4 +20,6 @@ For example, when a selection limit changes from five to ten, SpecWeft identifie
 
 This narrows the product scope of [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md). The Anchor retains execution authority, exclusive leases, failover, verification of supplied checks and external-effect fencing. A recovery milestone records saved work. A project milestone describes an SDLC deliverable.
 
-The existing [Repository Delivery](../specs/repository-delivery.md) implementation and its safeguards remain in place. Freeze Mesh-owned SDLC features. Retain their regression coverage and design requirements while those surfaces exist. No removal, migration, new protocol or change to deployment approval follows from this decision.
+Remove Repository Delivery, milestone scanning and drafting, engineering memory, delivery metrics, release preparation and incident handling from Mesh. The separate SDLC repository owns those workflows. Mesh exposes task execution and evidence through the existing Paseo workspace. There is no automatic transfer of user data or dependency on the other repository.
+
+Existing data stays on disk. Historical project plans can be inspected and canceled. Reject approval, dispatch and recovery of those plans and reject retired draft requests. Read the legacy operation journal only to prevent replay. An unresolved write blocks dependent work until the original operation is reconciled. This change grants no deployment authority.
