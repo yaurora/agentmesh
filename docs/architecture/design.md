@@ -18,7 +18,7 @@ Compare the proposed change against current `main` and accepted ADRs. A conflict
 
 ## Owner workflow review
 
-The [simplification priority](../product/prd.md#simplification-priority) precedes additional feature work. The [dependency review and proposed module map](owner-workflow.md) examine the cost of tying diagnostics to the execution channel. Keep host presence, verified service discovery, grants and lease ownership distinct. The isolated Paseo directory experiment tests one part of that separation. The transport in §1 and the authority rules in §4.6 remain in force. A green install workflow cannot establish real task continuity.
+The [simplification priority](../product/prd.md#simplification-priority) precedes additional feature work. The [dependency review and proposed module map](owner-workflow.md) examine the cost of tying diagnostics to the execution channel. Keep host presence, verified service discovery, grants and lease ownership distinct. The [Connected Hosts review](owner-workflow.md#what-connected-hosts-already-provides) covers one-hop routing and repeated workspace creation on the same target. Neither proves safe transfer of execution authority. The transport in §1 and the authority rules in §4.6 remain in force. A green install workflow cannot establish real task continuity.
 
 ## 1. High-Level Topology
 

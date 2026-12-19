@@ -1,6 +1,7 @@
 // Non-shipping architecture probe. No real daemon home, mesh, provider or project.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -44,7 +45,7 @@ async function daemon(t) {
     assert.ok(!status.extraListeners?.length && !status.relay?.enabled);
   }
   await start();
-  return { listen, start, stop };
+  return { listen, start, stop, home };
 }
 
 async function withClient(origin, check) {
@@ -70,6 +71,9 @@ test("Paseo directory without Mesh, app or agent execution", { timeout: 180_000 
       assert.ok(online ? hosts[0].status === "online" : ["offline", "error", "connecting"].includes(hosts[0].status));
     }, { timeout: 25_000, interval: 250 });
   }
+  const path = await mkdtemp(join(b.home, "empty-project-"));
+  const creation = { source: { kind: "directory", path }, idempotencyKey: randomUUID() };
+  let workspaceId;
   async function checkRoute(client) {
     await waitForStatus(client, true);
     const routed = await client.hosts.client(id);
@@ -77,7 +81,13 @@ test("Paseo directory without Mesh, app or agent execution", { timeout: 180_000 
       const remote = await routed.hosts.list();
       assert.equal(remote.self.serverId, id);
       assert.equal(remote.hosts.length, 0);
-      await routed.workspaces.list();
+      const workspace = await routed.workspaces.create(creation);
+      assert.ok(workspace.id);
+      workspaceId ??= workspace.id;
+      assert.equal(workspace.id, workspaceId);
+      const { entries } = await routed.workspaces.list();
+      assert.deepEqual(entries.map(entry => entry.id), [workspaceId]);
+      assert.equal((await client.workspaces.list()).entries.length, 0);
     } finally { await routed.dispose(); }
   }
   await withClient(a, async client => {
@@ -98,6 +108,17 @@ test("Paseo directory without Mesh, app or agent execution", { timeout: 180_000 
   });
   await a.stop();
   await a.start();
-  await withClient(a, checkRoute);
+  await withClient(a, async client => {
+    await checkRoute(client);
+    // Control: the directory alone must not explain the repeated handle.
+    const routed = await client.hosts.client(id);
+    try {
+      const second = await routed.workspaces.create({ ...creation, idempotencyKey: randomUUID() });
+      assert.ok(second.id && second.id !== workspaceId);
+      const { entries } = await routed.workspaces.list();
+      assert.deepEqual(entries.map(entry => entry.id).sort(), [workspaceId, second.id].sort());
+    } finally { await routed.dispose(); }
+  });
+  t.diagnostic("Four same-key requests created one workspace on B and none on A. A new key created another on B.");
   t.diagnostic("The origin restored the registration from its own home after restart.");
 });
