@@ -138,6 +138,11 @@ test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 
           resolved.push(input);
           return { ok: true };
         }
+        if (contract.name === "mesh.task-action") {
+          assert.equal(input.action, "activity");
+          return { entries: [], conversation: { worker: "nova", lead: "lead", peerId: "studio",
+            meshTaskId: "m1", revision: 1, messages: [{ at: new Date().toISOString(), text: "Checking retry limits" }] } };
+        }
         if (contract.name === "mesh.paired") return { peerIds: [] };
         if (contract.name === "mesh.introduce-machine") return { local: "mbp", peerId: "studio", name: "Mac Studio", service: "paseo", introducedAt: 1, introducedBy: "registry" };
         return contract.output.parse({});
@@ -192,7 +197,8 @@ test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 
       members: [{ id: "be", role: "Backend Engineer", peerId: "studio", provider: "codex" }],
       tasks: [{
         id: "t1", memberId: "be", title: "Guard retries", projectId: "checkout", state: "working",
-        requires: [], waiting: [], attempts: [], confirmedProvider: "codex", protocol: "mcp", meshTaskId: "m1",
+        requires: [], waiting: [], attempts: [], confirmedProvider: "codex", protocol: "mcp", meshTaskId: "m1", agentId: "nova", assignmentRevision: 1,
+        relayed: { role: "QA", peerId: "worker", phase: "Test results", state: "working", asOf: new Date().toISOString() },
       }],
     }],
   }));
@@ -203,10 +209,22 @@ test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 
     assert.match(text(), /Team-state edit conflict/);
   });
 
+  assert.doesNotMatch(text(), /Guard retries|Create team run|Import .agents/);
   await press("Live");
   assert.match(text(), /Last 15 minutes/);
   assert.match(text(), /Guard retries/);
   assert.doesNotMatch(text(), /Backend Engineer → Lead Architect/);
+  await t.waitFor(async () => {
+    await act(async () => { await new Promise(r => setImmediate(r)); });
+    assert.ok(root.root.findAllByProps({ accessibilityLabel: "QA → Backend Engineer · Test results" }).length);
+  });
+  assert.doesNotMatch(text(), /Checking retry limits/);
+  await press("Inspect session · Guard retries");
+  assert.match(text(), /Checking retry limits/);
+  await press("Inspect assignment");
+  assert.doesNotMatch(text(), /Member library|New profile/);
+  await press("Back to team");
+  assert.match(text(), /Last 15 minutes/);
   await press("Member library");
   assert.match(text(), /New profile/);
   await press("Org chart");
@@ -217,7 +235,10 @@ test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 
   assert.deepEqual(resolved[0].parents, ["c1", "c2"]);
 
   // Open task inspector and switch across Pulse Mesh 4-tab focus bar
-  await press("Inspect Guard retries · t1");
+  await press("Live");
+  await press("Inspect session · Guard retries");
+  await press("Inspect assignment");
+
   assert.match(text(), /Provider & Execution/);
   await press("Inspector · Recovery");
   assert.match(text(), /No verified checkpoint/);

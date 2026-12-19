@@ -51,11 +51,12 @@ test("wide and compact Mesh screens show the local ID, verified labels and adver
     await press(view, "Machines");
     await expectText(t, view, /builder/);
     if (!visible(view).includes("team=dev")) await press(view, "Details");
-    if (!visible(view).includes("local-id")) await press(view, "Connection details");
-    assert.match(visible(view), /local-id/);
     assert.doesNotMatch(visible(view), /Trust zone|Gateway/);
     assert.match(visible(view), /team=dev/);
     assert.match(visible(view), /a2a:\/\/coding/);
+    await press(view, "Inspect this machine");
+    assert.match(visible(view), /local-id/);
+    await press(view, "Inspect machine · builder");
     assert.ok(view.root.findByType("ScrollView"));
     for (const node of view.root.findAllByType("Text")) {
       assert.ok(node.props.style.color);

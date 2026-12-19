@@ -11,7 +11,7 @@ import type { Peer } from "../shared/discovery";
 import { MachineCard, machineName, type MachineProps } from "./machines";
 import { RenameMachine, type useNames } from "./names";
 
-type Props = Omit<MachineProps, "peer"> & { local: () => void; connection: React.ReactNode; focus?: string | undefined;
+type Props = Omit<MachineProps, "peer"> & { focus?: string | undefined;
   preferences: ReturnType<typeof useNames>; runs: Run[]; stale: boolean; openTeam: (run: string, task: string) => void;
 };
 const pageSize = 6;
@@ -84,8 +84,7 @@ export function MachineMap(props: Props) {
   function inspect(id: string, service?: string) {
     selectService(service);
     move(current);
-    select({ id: id || props.caller, open: !!id });
-    if (!id) props.local();
+    select({ id: id || props.caller, open: !!id && !members.some(m => m.peerId === id) });
   }
   return <View onLayout={event => resize(event.nativeEvent.layout.width)} style={{ gap: 12 }}>
     {!props.peers.length && peers.length > 0 && <Text style={detail}>No other machines are online. Showing machines you connected before.</Text>}
@@ -114,7 +113,7 @@ export function MachineMap(props: Props) {
       <View style={{ ...(side && { flex: 1 }), gap: 8 }}>
         <Network theme={theme} label={props.preferences.aliases.get(props.caller) ?? host.label ?? "This machine"}
           display={display} peers={shown} selected={peer?.peerId ?? ""}
-          connection={props.connection} inspect={inspect} links={links} caption={caption} />
+          inspect={inspect} links={links} caption={caption} />
         {last > 0 && <View style={{ ...row, justifyContent: "space-between" }}>
           {[-1, 1].map(delta => {
             const next = current + delta;
@@ -128,12 +127,19 @@ export function MachineMap(props: Props) {
         </View>}
       </View>
       <View style={{ gap: 8, width: side ? Math.min(384, width * 0.36) : undefined }}>
-        <RenameMachine key={peer?.peerId ?? props.caller} theme={theme} peerId={peer?.peerId ?? props.caller}
-          reported={peer ? machineName(peer) : host.label ?? "This machine"} preferences={props.preferences} />
+        {!peer && (!selected || selected === props.caller) && <View style={{ padding: 18, backgroundColor: colors.surface1,
+          gap: 10, borderRadius: 14, borderWidth: 1, borderColor: colors.border }}>
+          <Text style={{ ...detail, color: colors.foreground, fontWeight: "600" }}>{props.preferences.aliases.get(props.caller) ?? host.label ?? "This machine"}</Text>
+          <Text selectable style={detail}>Machine ID · {props.caller}</Text>
+          <RenameMachine key={props.caller} theme={theme} peerId={props.caller}
+            reported={host.label ?? "This machine"} preferences={props.preferences} />
+        </View>}
+        {!peer && !!selected && selected !== props.caller && <Text style={detail}>Selected machine unavailable</Text>}
         {peer && <>
         {peers.some(p => p.peerId !== peer.peerId && display(p) === display(peer)) &&
           <Text style={{ ...detail, color: colors.statusWarning }}>Another ID uses this name. Verify the full peer ID. Trust does not transfer.</Text>}
-        <MachineCard {...props} displayName={display(peer)} status={caption(peer)} approved={evidence?.approved ?? []}
+        <MachineCard {...props} rename={<RenameMachine key={peer.peerId} theme={theme} peerId={peer.peerId}
+          reported={machineName(peer)} preferences={props.preferences} />} displayName={display(peer)} status={caption(peer)} approved={evidence?.approved ?? []}
           member={members.find(m => m.peerId === peer.peerId)} links={links} projects={query.isSuccess ? query.data.projects : []} refreshLinks={query.refetch}
           projectsUnavailable={query.isSuccess && query.data.projectsUnavailable} unattended={query.isSuccess && query.data.unattended}
           initialService={requestedService} key={JSON.stringify([peer.peerId, details, requestedService])} peer={peer} details={details}
@@ -149,11 +155,11 @@ export function MachineMap(props: Props) {
   </View>;
 }
 
-type NetworkProps = Pick<Props, "theme" | "connection"> & {
+type NetworkProps = Pick<Props, "theme"> & {
   display: (p: Peer) => string; links: Link[]; caption: (peer: Peer) => string; label: string; peers: Peer[]; selected: string; inspect: (id: string) => void;
 };
 
-function Network({ theme: { colors, fontSize }, label, peers, selected, inspect, connection, links, display, caption }: NetworkProps) {
+function Network({ theme: { colors, fontSize }, label, peers, selected, inspect, links, display, caption }: NetworkProps) {
   const [width, resize] = useState(320);
   const [zoom, scale] = useState(1);
   const pinch = useRef(0);
@@ -240,12 +246,13 @@ function Network({ theme: { colors, fontSize }, label, peers, selected, inspect,
         <Text style={{ ...detail, color: colors.accent }}>◉ Available</Text>
         <Text style={{ ...detail, color: colors.statusWarning }}>··· Reachable</Text>
         <Text style={{ ...detail, color: colors.statusSuccess }}>━━ Connected</Text>
+        <View style={{ flexDirection: "row", marginLeft: "auto" }}>
         {[-1, 1].map(d => <Pressable key={d} accessibilityRole="button" accessibilityLabel={d < 0 ? "Zoom out" : "Zoom in"}
           onPress={() => adjust(zoom + d * 0.15)} style={{ width: 44, minHeight: 44, justifyContent: "center", alignItems: "center" }}>
           <Text style={{ color: colors.foreground, fontSize: 18 }}>{d < 0 ? "−" : "+"}</Text>
         </Pressable>)}
+        </View>
       </> : <Text style={detail}>No other machines yet. Choose Discover nodes to get started.</Text>}
-      {connection}
     </View>
   </View>;
 }

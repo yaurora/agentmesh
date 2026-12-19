@@ -48,7 +48,7 @@ const blueprints: Array<{
 ];
 
 export function PersistentTeamsBar(props: PluginSurfaceProps & { stale?: boolean; runs: import("../shared/events").Run[];
-  machineNames?: ReadonlyMap<string, string>; inspect?: (id: string, task: string) => void }) {
+  machineNames?: ReadonlyMap<string, string>; returnTeam?: string; createRun?: React.ReactNode; inspect: (id: string, task?: string, team?: string) => void }) {
   const { host, theme, layout, stale } = props;
   const { colors, fontSize } = theme;
   const listTeams = useRpc(teamsListRpc);
@@ -94,7 +94,10 @@ export function PersistentTeamsBar(props: PluginSurfaceProps & { stale?: boolean
   const teams = query.data?.teams ?? [];
   const conflicts = query.data?.conflicts ?? [];
 
-  if (query.isError) return <Text style={detail}>Team library unavailable. Check your connection.</Text>;
+  if (query.isError) return <View style={{ gap: 12 }}>
+    <Text style={detail}>Team library unavailable. Check your connection.</Text>
+    {props.createRun}
+  </View>;
 
   return <View style={{ gap: 10 }}>
     {conflicts.map(conflict => <AccentCard key={conflict.entityId + ":" + conflict.field} theme={theme} tone="accent">
@@ -118,27 +121,22 @@ export function PersistentTeamsBar(props: PluginSurfaceProps & { stale?: boolean
       </View>
     </AccentCard>)}
 
-    <View style={{
-      backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border,
-      borderRadius: 14, padding: layout.compact ? 12 : 14, gap: 10,
-    }}>
-      <View style={{ ...row, justifyContent: "space-between" }}>
-        <View style={{ gap: 2 }}>
-          <Text style={strong}>{teams.length ? "Teams" : "Build your first team"}</Text>
-        </View>
-        <View style={row}>
-          <PulseButton theme={theme} compact disabled={!!stale} label={creating ? "Close" : "New team"}
-            icon="Plus" onPress={() => { setCreating(!creating); setImporting(false); setFormError(""); }} />
-          <PulseButton theme={theme} compact disabled={!!stale} label={importing ? "Close import" : "Import .agents/teams/"}
-            icon="Folder" onPress={() => { setImporting(!importing); setCreating(false); setFormError(""); }} />
-        </View>
-      </View>
+    <View style={{ gap: 14 }}>
+      {!creating && !importing && <Roster {...props} teams={teams} pending={createMut.isPending}
+        save={async input => { await createMut.mutateAsync(input); }}
+        teamActions={<View style={row}>
+          <PulseButton theme={theme} compact disabled={!!stale} label="New team" icon="Plus"
+            onPress={() => { setCreating(true); setFormError(""); }} />
+          <PulseButton theme={theme} compact disabled={!!stale} label="Import team" icon="Folder"
+            onPress={() => { setImporting(true); setFormError(""); }} />
+        </View>} />}
+      {(creating || importing) && <View style={row}>
+        <PulseButton theme={theme} compact label="Back to teams" icon="ArrowLeft"
+          onPress={() => { setCreating(false); setImporting(false); setFormError(""); }} />
+        <Text style={strong}>{creating ? "New team" : "Import team"}</Text>
+      </View>}
 
-      <Roster {...props} teams={teams} pending={createMut.isPending} save={async input => {
-        await createMut.mutateAsync(input);
-      }} />
-
-      {!teams.length && !creating && !importing && <View style={row}>
+      {(!teams.length || creating) && !importing && <View style={row}>
         {blueprints.map(bp => <PulseButton key={bp.slug} theme={theme} compact disabled={!!stale || createMut.isPending}
           label={`${bp.name} · ${bp.summary}`}
           onPress={() => createMut.mutate({
@@ -186,6 +184,7 @@ export function PersistentTeamsBar(props: PluginSurfaceProps & { stale?: boolean
           }} />
       </View>}
 
+      {!teams.length && !creating && !importing && props.createRun}
       {!!formError && <Text style={{ color: colors.statusDanger, fontSize: fontSize?.sm ?? 12 }}>{formError}</Text>}
     </View>
   </View>;

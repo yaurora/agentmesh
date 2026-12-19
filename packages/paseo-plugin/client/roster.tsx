@@ -19,7 +19,10 @@ type Props = PluginSurfaceProps & {
   teams: PersistentTeam[]; runs: Run[]; pending: boolean; stale?: boolean;
   save: (input: z.input<typeof teamsSaveRpc.input>) => Promise<void>;
   machineNames?: ReadonlyMap<string, string>;
-  inspect?: (run: string, task: string) => void;
+  teamActions: React.ReactNode;
+  createRun?: React.ReactNode;
+  returnTeam?: string;
+  inspect: (run: string, task?: string, team?: string) => void;
 };
 
 export function Roster(props: Props) {
@@ -27,8 +30,9 @@ export function Roster(props: Props) {
   const { colors, fontSize } = theme;
   const store = useSettings(library);
   const profiles = store.status === "ready" ? store.values.profiles ?? [] : [];
-  const [mode, show] = useState("Org chart");
-  const [teamId, choose] = useState("");
+  const [mode, show] = useState(props.returnTeam !== undefined ? "Live" : "Org chart");
+  const [menu, toggleMenu] = useState(false);
+  const [teamId, choose] = useState(props.returnTeam ?? "");
   const team = teamId ? teams.find(t => t.id === teamId) : teams[0];
   const [selected, select] = useState("");
   const [search, filter] = useState("");
@@ -44,7 +48,7 @@ export function Roster(props: Props) {
       <TextInput accessibilityLabel={title} value={value} onChangeText={onChangeText} multiline={multiline}
         style={{ ...normal, minHeight: multiline ? 76 : 44, backgroundColor: colors.surface0, borderRadius: 8, padding: 10 }} />
     </View>;
-  function reset(next: string) { show(next); edit(undefined); fail(""); select(""); }
+  function reset(next: string) { toggleMenu(false); show(next); edit(undefined); fail(""); select(""); }
   async function update(item: PersistentMember) {
     if (locked || !team) return;
     const { revision, ...copy } = team;
@@ -89,49 +93,72 @@ export function Roster(props: Props) {
       </Pressable>
       {!!reports.length && <>
         {!layout.compact && <View style={{ height: 16, width: 1, backgroundColor: colors.border }} />}
-        <View style={{ flexDirection: layout.compact ? "column" : "row", flexWrap: "wrap", gap: 10,
+        <View style={{ flexDirection: layout.compact ? "column" : "row", flexWrap: layout.compact ? "nowrap" : "wrap", gap: 10,
           paddingLeft: layout.compact ? 12 : 0, justifyContent: "center", borderTopWidth: !layout.compact && reports.length > 1 ? 1 : 0, borderColor: colors.border }}>
           {reports.map(child => branch(child, [...path, m.id]))}
         </View>
       </>}
     </View>;
   }
+  const visibleRuns = props.runs.filter(run => run.schedule?.delivery?.teamId === team?.id);
+  const unassigned = team ? props.runs.filter(run => !run.schedule?.delivery) : [];
   const lead = team?.members.find(m => m.id === team.leadMemberId);
   return <View style={{ gap: 12 }}>
-    <View style={row}>{teams.map(t => <PulseButton key={t.id} compact theme={theme} label={t.name}
-      selected={t.id === team?.id} onPress={() => { reset("Org chart"); choose(t.id); }} />)}</View>
-    <View style={row}>
-      {["Org chart", "Live", "Member library"].map(tab => <PulseButton key={tab} theme={theme} compact
-        label={tab} selected={mode === tab} onPress={() => reset(tab)} />)}
-      {team && mode === "Org chart" && <PulseButton theme={theme} compact primary icon="Plus" label="Add member" onPress={() => reset("Member library")} />}
-    </View>
-    {mode === "Org chart" && lead && team && <View style={{ flexDirection: layout.compact ? "column" : "row", flexWrap: "wrap", gap: 12 }}>
-      <View style={{ flexGrow: 1, flexBasis: layout.compact ? undefined : 450, gap: 10 }}>
-        <Text style={label}>{team.repositories.join(", ") || "No repositories assigned"}</Text>
-        {branch(lead, [])}
+    <View style={{ ...row, justifyContent: "space-between" }}>
+      {team ? <Pressable accessibilityRole="button" accessibilityLabel="Switch team" accessibilityState={{ expanded: menu }}
+        onPress={() => toggleMenu(!menu)} style={{ ...row, minHeight: 44, flexShrink: 1 }}>
+        <Text style={{ ...normal, fontWeight: "600", fontSize: fontSize?.xl ?? 20, flexShrink: 1 }}>{team.name}</Text>
+        <Icon name={menu ? "ChevronUp" : "ChevronDown"} size={16} color={colors.foregroundMuted} />
+      </Pressable> : <Text style={normal}>{teams.length ? "Team unavailable" : "Build your first team"}</Text>}
+      <View style={{ ...row, gap: 4 }}>
+        {["Org chart", "Live", "Member library"].map(tab => <PulseButton key={tab} theme={theme} compact
+          label={tab} selected={mode === tab} onPress={() => reset(tab)} />)}
       </View>
-      {member && !draft && <View style={{ gap: 8, padding: 14, flexGrow: 1, flexBasis: layout.compact ? undefined : 220, backgroundColor: colors.surface2, borderRadius: 10 }}>
-        <Text style={{ ...normal, fontWeight: "600" }}>{member.name}</Text>
-        <Text style={label}>{member.role ?? member.name} · {member.stack || "Generalist"}</Text>
+      {team && mode === "Org chart" && <PulseButton theme={theme} compact primary icon="Plus" label="Add member" onPress={() => reset("Member library")} />}
+      {team && mode === "Live" && props.createRun}
+    </View>
+    {(menu || !team) && <View style={{ ...row, padding: 12, borderRadius: 10, backgroundColor: colors.surface1 }}>
+      {teams.map(t => <PulseButton key={t.id} compact theme={theme} label={t.name}
+        selected={t.id === team?.id} onPress={() => { reset("Org chart"); choose(t.id); }} />)}
+      {props.teamActions}
+    </View>}
+    {mode === "Org chart" && lead && team && !draft && <View style={{ flexDirection: layout.compact ? "column" : "row", flexWrap: layout.compact ? "nowrap" : "wrap", gap: 12 }}>
+      {(!layout.compact || !selected) && <View style={{ flexGrow: 2, flexBasis: layout.compact ? undefined : 480, padding: 18, gap: layout.compact ? 14 : 48, backgroundColor: colors.surface1, borderRadius: 14, borderWidth: 1, borderColor: colors.border, minHeight: layout.compact ? undefined : 480 }}>
+        <View style={{ ...row, justifyContent: "space-between" }}>
+          <Text style={label}>{team.members.length} members</Text>
+          <Text style={label}>{team.repositories.join(", ") || "No repositories assigned"}</Text>
+        </View>
+        {branch(lead, [])}
+      </View>}
+      {member && (!layout.compact || !!selected) && <View style={{ gap: 14, padding: 18, flexGrow: 1, flexBasis: layout.compact ? undefined : 245, backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border, borderRadius: 14 }}>
+        {layout.compact && <PulseButton compact theme={theme} icon="ArrowLeft" label="Back to chart" onPress={() => select("")} />}
+        <View style={{ ...row, borderBottomWidth: 1, borderColor: colors.border, paddingBottom: 14 }}>
+          <Icon name={member.avatar ?? "User"} size={24} color={colors.accent} />
+          <View style={{ flexShrink: 1, gap: 4 }}>
+            <Text style={{ ...normal, fontWeight: "600" }}>{member.name}</Text>
+            <Text style={label}>{member.role ?? (member.id === lead.id ? "Team lead" : "Member")}</Text>
+          </View>
+        </View>
+        {member.id !== lead.id && <Text style={label}>Reports to · {team.members.find(m => m.id === member.reportsTo)?.name ?? lead.name}</Text>}
+        <Text style={label}>Machine · {member.placement.kind === "auto" ? "Automatic" : member.placement.machines.map(id => props.machineNames?.get(id) ?? id).join(", ")}</Text>
+        <Text style={label}>Technology · {member.stack || "Generalist"}</Text>
         <Text style={label}>Skills · {member.requiredSkills.join(", ") || "None required"}</Text>
         <Text style={label}>Tools · {member.requiredTools.join(", ") || "None required"}</Text>
-        <Text style={normal}>{member.instructions}</Text>
+        {!!member.instructions && <Text style={normal} numberOfLines={4}>{member.instructions}</Text>}
         <PulseButton theme={theme} label="Edit team member" disabled={locked} onPress={() => edit({ ...member, role: member.role ?? member.name })} />
       </View>}
     </View>}
-    {mode === "Live" && <>
-      {team && <LiveSessions {...props} runs={props.runs.filter(run => run.schedule?.delivery?.teamId === team.id)} />}
-      {props.runs.some(run => !run.schedule?.delivery) && <>
-        <Text style={normal}>Other active runs</Text>
-        <LiveSessions {...props} runs={props.runs.filter(run => !run.schedule?.delivery)} />
-      </>}
-    </>}
+    {mode === "Live" && <LiveSessions {...props} inspect={(id, task) => props.inspect(id, task, team?.id)}
+      runs={[...visibleRuns, ...unassigned]} />}
     {mode === "Member library" && !draft && <>
       {field("Search members", search, filter)}
       {profiles.filter(p => [p.name, p.role, p.stack, ...p.requiredSkills].join(" ").toLowerCase().includes(search.trim().toLowerCase())).map(p =>
-        <View key={p.id} style={row}>
+        <View key={p.id} style={{ ...row, padding: 14, backgroundColor: colors.surface1, borderRadius: 10 }}>
           <Icon name={p.avatar ?? "User"} size={18} color={colors.accent} />
-          <Text style={{ ...normal, flexGrow: 1 }}>{p.name} · {p.role} · {p.stack || "Generalist"}</Text>
+          <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 175, gap: 4 }}>
+            <Text style={{ ...normal, fontWeight: "600" }}>{p.name}</Text>
+            <Text style={label}>{p.role} · {p.stack || "Generalist"}</Text>
+          </View>
           <PulseButton theme={theme} label="Edit profile" compact onPress={() => edit(persistentMemberSchema.parse(p))} />
           {team && <PulseButton theme={theme} compact label={"Add to " + team.name} disabled={locked || team.members.some(m => m.id === p.id)}
             onPress={() => update(persistentMemberSchema.parse({ ...p, reportsTo: team.leadMemberId }))} />}

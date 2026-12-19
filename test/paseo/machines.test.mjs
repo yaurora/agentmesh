@@ -85,9 +85,9 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   assert.match(visible(), /Compute isn't offering Paseo/);
   await press("Filter · MCP");
   assert.doesNotMatch(visible(), /Compute|inference:\/\/model/);
-  await press("Connection details");
+  await press("Inspect this machine");
   assert.match(visible(), /Machine ID · lead/);
-  await press("Details");
+  await press("Inspect machine · Studio");
   assert.match(visible(), /Machine ID · builder/);
   assert.equal(lines().length, 0);
   assert.match(visible(), /Available/);
@@ -171,4 +171,33 @@ test("an incoming request is one tap from Overview, preselects matching reposito
   await ui.refreshLinks();
   assert.match(visible(), /Shared with Studio · Checkout/);
   assert.ok(find("Change shared projects"));
+});
+
+test("connected node summarizes assignments until editing, filters grants and updates only that node", async t => {
+  const updates = [];
+  const member = { local: "lead", peerId: "builder", name: "Studio", service: "paseo", introducedAt: 1,
+    introducedBy: "registry", projects: ["repo"], skills: ["api"] };
+  const ui = await render(t, async (name, input) => {
+    if (name === "mesh.peers") return { ready: true, localPeerId: "lead", peers: [
+      { ...studio, labels: { ...studio.labels, skills: "api,qa" } }] };
+    if (name === "mesh.links") return { links: [], members: [member], approved: ["repo","app"],
+      projects: [{ id: "repo", name: "Checkout" }, { id: "app", name: "Mobile" }, { id: "secret", name: "Private" }],
+      projectsUnavailable: false, unattended: false };
+    if (name === "mesh.worker") return { denied: true };
+    if (name === "mesh.configure-machine") { updates.push(input); Object.assign(member, input); return { saved: true }; }
+    return {};
+  });
+  await ui.press("Machines");
+  await t.waitFor(() => assert.match(ui.visible(), /Approved projects/));
+  assert.match(ui.visible(), /Checkout/);
+  assert.doesNotMatch(ui.visible(), /Mobile|Private|Plan a task|qa/);
+  await ui.press("Edit projects");
+  assert.doesNotMatch(ui.visible(), /Private/);
+  await ui.press("Mobile");
+  await ui.press("Edit skills");
+  await ui.press("qa");
+  assert.deepEqual(updates, [
+    { local: "lead", peerId: "builder", projects: ["repo","app"] },
+    { local: "lead", peerId: "builder", skills: ["api","qa"] },
+  ]);
 });

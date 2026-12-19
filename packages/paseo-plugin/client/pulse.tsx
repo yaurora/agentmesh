@@ -77,7 +77,7 @@ export function PulseButton({ theme, label, onPress, primary = false, danger = f
   >
     {icon && <Icon name={icon} size={14} color={textColor} />}
     <Text style={{
-      color: textColor,
+      color: textColor, flexShrink: 1,
       fontSize: compact ? (fontSize?.sm ?? 12) : (fontSize?.base ?? 14),
       fontWeight: "600",
     }}>{label}</Text>

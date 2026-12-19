@@ -101,6 +101,10 @@ test("compact and wide settings keep drafts on conflicts, reset invalid values, 
   assert.equal(input(), undefined);
   assert.equal(action("Set up coordination"), undefined);
   assert.ok(tree.root.findAllByType("SettingsSwitch").some(item => item.props.label === "Notifications"));
+  assert.ok(!action("Save"));
+  assert.deepEqual(tree.root.findAllByType("SettingsSelect").map(item => item.props.label), ["Tool requests"]);
+  await act(() => action("Edit agent").props.onPress());
+  assert.ok(tree.root.findAllByType("SettingsSelect").some(item => item.props.label === "Model"));
   await act(() => action("Advanced").props.onPress());
   await act(() => action("Set up coordination").props.onPress());
   assert.ok(action("Save").props.disabled);

@@ -42,6 +42,12 @@ export function VerifiedDeliverables(props: Props & { revision?: string; project
   }).length;
   if (props.revision && !verified) return null;
   const total = props.projectId ? run.tasks.filter(task => task.projectId === props.projectId).length : run.total;
+  if (props.revision && verified) return <View style={{ gap: 6, minWidth: 102 }}>
+    <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 13 }}>{verified} of {total} verified</Text>
+    <View style={{ height: 5, backgroundColor: theme.colors.surface2, borderRadius: 3 }}>
+      <View style={{ height: 5, width: `${100 * verified / total}%`, borderRadius: 3, backgroundColor: theme.colors.statusSuccess }} />
+    </View>
+  </View>;
   return <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 13 }}>
     {isError ? "Verification unavailable" : verified === false ? "Verification pending" : "Verified deliverables · " + verified + " of " + total}
   </Text>;

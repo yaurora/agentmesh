@@ -201,6 +201,7 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
   const [error, setError] = useState("");
   const [repoMapInvalid, setRepoMapInvalid] = useState(false);
   const [advanced, expand] = useState(false);
+  const [agentOpen, showAgent] = useState(false);
   const [integrations, showIntegrations] = useState(false);
   const [recovery, showRecovery] = useState(false);
   const [source, chooseSource] = useState("");
@@ -293,8 +294,10 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
       <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.xl ?? 20, fontWeight: "600" }}>Settings</Text>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 13 }}>Defaults for work on this machine.</Text>
     </View>
-    <SettingsSection title="Agent defaults">
-      <SettingsCard>
+    <SettingsCard>
+        <SettingsAction label="Agent" hint={[provider, values.defaultModel].filter(Boolean).join(" · ") || "Use machine default"}
+          actionLabel={agentOpen ? "Done" : "Edit agent"} onPress={() => showAgent(!agentOpen)} />
+        {agentOpen && <>
         <SettingsSelect label="Agent provider" value={provider} options={withSaved(providers.data ?? [], [provider])}
           error={providers.isError ? "Could not load available providers." : null}
           onValueChange={defaultProvider => { if (provider !== defaultProvider) change({ defaultProvider, defaultModel: null }); }} />
@@ -302,13 +305,13 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
           options={[{ label: "Provider default", value: "" }, ...withSaved(models.data ?? [], [values.defaultModel ?? ""])]}
           error={models.isError ? "Could not load models for this provider." : null}
           onValueChange={model => change({ defaultModel: model || null })} />
+        </>}
         <SettingsSelect label="Tool requests" value={policy.unmatched} options={[
           { value: "ask", label: "Ask for approval" }, { value: "deny", label: "Deny" }]}
           onValueChange={unmatched => change({ toolPolicy: { ...policy, unmatched } })} />
         <SettingsSwitch label="Notifications" hint="Send updates about tasks, approvals and machine requests."
           value={values.notifications !== false} onValueChange={notifications => change({ notifications })} />
-      </SettingsCard>
-    </SettingsSection>
+    </SettingsCard>
     <SettingsCard>
       <SettingsAction label="Advanced settings" actionLabel={advanced ? "Hide advanced" : "Advanced"} onPress={() => expand(!advanced)} />
     </SettingsCard>
@@ -582,12 +585,12 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
         }} />
     </SettingsCard>
     </>}
-    <SettingsCard>
+    {draft && <SettingsCard>
       <SettingsAction label="Host settings" actionLabel="Save" disabled={!draft || stale || settings.saving || !parsed.success || repoMapInvalid}
         error={saveError()} onPress={save} />
       {draft && <SettingsAction label="Discard draft" actionLabel="Reload" onPress={() => {
         edit(undefined); remount(reset + 1); setError(""); setRepoMapInvalid(false); void settings.reload();
       }} />}
-    </SettingsCard>
+    </SettingsCard>}
   </ScrollView>;
 }
