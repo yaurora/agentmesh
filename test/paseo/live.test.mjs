@@ -16,7 +16,7 @@ const task = {
 const colors = { surface0: "#111", surface1: "#222", surface2: "#333", foreground: "#eee",
   foregroundMuted: "#aaa", accent: "#abc", statusDanger: "#f88", statusWarning: "#fc7", statusSuccess: "#7ec", border: "#444" };
 
-function install(t, authorityStatus, peers = []) {
+function install(t, authorityStatus, peers = [], items = []) {
   const parts = new Map();
   const calls = [];
   let notify, push, root, status = "live";
@@ -38,8 +38,9 @@ function install(t, authorityStatus, peers = []) {
         return { status };
       },
       useRpc: contract => async input => {
+        if (contract.name === "mesh.delivery-workspace") return { workspaceId: input.projectId === "mobile" ? "mobile-ws" : "workspace1" };
         if (contract.name === "mesh.delivery") return { project: "Repo", revision: "b".repeat(40), fingerprint: "a".repeat(64),
-          scannedAt: Date.now(), items: [], documents: [], history: [] };
+          scannedAt: Date.now(), items, documents: [], history: [] };
         calls.push([contract.name, input]);
         if (contract.name === "mesh.run-authority") return contract.output.parse(authorityStatus(input));
         if (contract.name === "mesh.run-result") return contract.output.parse({
@@ -65,6 +66,8 @@ function install(t, authorityStatus, peers = []) {
         if (contract.name === "mesh.replan") return contract.output.parse(input.approve
           ? { reason: "Started on approved worker." }
           : { reason: "Insufficient capacity", alternative: { peerId: "other", provider: "pi", base: "a".repeat(40) } });
+        if (items.length && contract.name === "mesh.task-action") return { entries: [], conversation: {
+          worker: "current-worker", lead: "lead", peerId: "builder", meshTaskId: "task1", revision: 1, messages: [], serverId: "studio" } };
         if (contract.name === "mesh.task-action") return { entries: ["Review complete"] };
         if (contract.name === "mesh.recovery" && input.action === "inspect") return contract.output.parse({
           status: "inspected", base: "a".repeat(40), tree: "b".repeat(40), digest: "c".repeat(64), availability: "portable",
@@ -399,6 +402,18 @@ test("a stale worker cannot approve a pending request but an independently saved
   assert.ok(!button(view, "Request checkpoint"));
 });
 
+test("Overview shows a single summary per project and opens its own workspace", async t => {
+  const ui = install(t);
+  const opened = [];
+  const view = await ui.show("mesh", false, { navigation: { openWorkspace: ref => opened.push(ref) } });
+  const mobile = { ...decisionRun.tasks[0], projectId: "mobile" };
+  await ui.send([], [{ ...decisionRun, tasks: [mobile, decisionRun.tasks[1]] }, { ...decisionRun, id: "more" }]);
+  const links = view.root.findAllByType("Pressable").filter(b => b.props.accessibilityLabel === "Open Delivery");
+  assert.equal(links.length, 2);
+  await act(async () => links[0].props.onPress());
+  assert.deepEqual(opened, [{ workspaceId: "mobile-ws" }]);
+});
+
 test("Overview and workspace panel resolve the same run and decision", async t => {
   const ui = install(t);
   const dashboard = await ui.show("mesh");
@@ -572,7 +587,8 @@ for (const compact of [true, false]) test("named machines and the selected attem
 });
 
 test("Delivery traces only this workspace's draft to native diff, chat and exact task", async t => {
-  const ui = install(t);
+  const ui = install(t, undefined, [], [{ id: "api", name: "Business requirements", state: "missing",
+    reviewTask: { id: "review.api" }, issues: [], criteria: [], dependsOn: [], traces: [], implementation: [], sources: [] }]);
   const routed = [];
   const view = await ui.show("mesh-tasks", true, {
     navigation: { openAgent: target => routed.push(target) }, openScreen: target => routed.push(target),
@@ -582,16 +598,22 @@ test("Delivery traces only this workspace's draft to native diff, chat and exact
   const draft = { ...decisionRun, id: crypto.randomUUID(), lead: "lead", title: "Draft",
     schedule: { delivery: { teamId: "eng", revision: "r1", fingerprint: "a".repeat(64) },
       source: "Delivery", digest: "c".repeat(64), maxParallel: 1, requirements: [] },
-    tasks: [{ ...decisionRun.tasks[1], title: "Draft docs/brd.md", state: "completed", outputHead: sha }] };
+    tasks: [{ ...decisionRun.tasks[1], title: "Draft docs/brd.md", agentId: "current-worker", assignmentRevision: 1, state: "completed", outputHead: sha }] };
+  await ui.send([], [{ ...draft, tasks: [{ ...draft.tasks[0], state: "working" }] }]);
+  assert.match(text(view), /Drafting/);
+  assert.doesNotMatch(text(view), /Draft docs/);
   await ui.send([], [draft, { ...draft, id: "other", workspaceId: "elsewhere" }]);
+  assert.doesNotMatch(text(view), /Drafting/);
+  assert.doesNotMatch(text(view), /Draft docs/);
+  await press(view, "Business requirements");
   assert.equal((text(view).match(/Draft docs\/brd.md/g) ?? []).length, 1);
-  for (const label of ["Open diff", "Open lead chat", "Inspect draft"]) {
+  for (const label of ["Open diff", "Open agent chat", "Inspect draft"]) {
     await act(async () => view.root.findByProps({ accessibilityLabel: label }).props.onPress());
   }
   assert.deepEqual(ui.opened, [{ panelId: "paseo/commit-diff", params: { sha } }]);
-  assert.deepEqual(routed, [{ agentId: "lead" }, { screenId: "mesh", params: {
+  assert.deepEqual(routed, [{ agentId: "current-worker", serverId: "studio" }, { screenId: "mesh", params: {
     view: "teams", runId: draft.id, taskId: "api", meshTaskId: draft.tasks[0].meshTaskId,
   } }]);
   await ui.send([], [{ ...draft, tasks: [{ ...draft.tasks[0], stale: true }] }]);
-  assert.doesNotMatch(text(view), /Open diff|Open lead chat/);
+  assert.doesNotMatch(text(view), /Open diff|Open agent chat/);
 });

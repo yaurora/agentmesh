@@ -7,7 +7,7 @@ import { deliveryRpc, draftMilestonesRpc, linkSourceRpc, reviewMilestoneRpc, spe
 import { teamsListRpc } from "../shared/teams";
 import { PulseButton } from "./pulse";
 
-type Props = PluginWorkspacePanelProps & { projectId: string; children: ReactNode };
+type Props = PluginWorkspacePanelProps & { projectId: string; children: ReactNode; work: (item: Item, fingerprint: string) => { active?: string; details: ReactNode } };
 type ReviewProps = Props & { scan: DeliveryScan; refresh: () => void; busy: boolean };
 const scope = ({ workspaceId, projectId }: Props) => ({ workspaceId, projectId });
 
@@ -89,14 +89,17 @@ function Milestones(props: ReviewProps) {
     {drafting ? <Draft {...props} close={() => draft(false)} /> : <>
     {scan.items.map(item => {
       const open = item.id === expanded;
+      const work = props.work(item, scan.fingerprint);
       return <View key={item.id} style={{ gap: 8, paddingBottom: open ? 10 : 0, borderBottomWidth: 1, borderColor: colors.border }}>
         <Pressable accessibilityRole="button" accessibilityLabel={item.name} accessibilityState={{ expanded: open }}
           onPress={() => { expand(open ? "" : item.id); edit(false); save.reset(); }}
           style={{ ...row, minHeight: 48 }}>
           <Text style={{ ...title, flexGrow: 1, flexShrink: 1 }}>{open ? "⌄" : "›"}  {item.name}</Text>
-          <Text style={{ ...small, color: needsAttention(item) ? colors.statusWarning : colors.foregroundMuted }}>{milestoneStatus(item)}</Text>
+          <Text style={{ ...small, color: work.active ? colors.accent : needsAttention(item) ? colors.statusWarning : colors.foregroundMuted }}>{work.active ?? milestoneStatus(item)}</Text>
         </Pressable>
         {open && <>
+          {work.details}
+          {work.active && <Text style={small}>Repository · {milestoneStatus(item)}</Text>}
           <Text style={small}>{item.role} · {item.verdict}</Text>
           {item.issues.map((issue, index) => <Text key={index} style={{ ...small, color: colors.statusWarning }}>{issue}</Text>)}
           {item.criteria.map((criterion, index) => <Text key={index} style={small}>{criterion}</Text>)}

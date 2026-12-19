@@ -1,11 +1,11 @@
-import { Roster } from "./roster";
+import { Roster, library } from "./roster";
 import { useState } from "react";
 import { Text, View } from "react-native";
-import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { useRpc, useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { TextInput } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  teamsImportRpc, teamsListRpc, teamsResolveConflictRpc, teamsSaveRpc,
+  persistentMemberSchema, teamsImportRpc, teamsListRpc, teamsResolveConflictRpc, teamsSaveRpc,
   type PersistentTeam,
 } from "../shared/teams";
 import { AccentCard, MicroLabel, PulseButton, StatusPill } from "./pulse";
@@ -48,7 +48,7 @@ const blueprints: Array<{
 ];
 
 export function PersistentTeamsBar(props: PluginSurfaceProps & { stale?: boolean; runs: import("../shared/events").Run[];
-  machineNames?: ReadonlyMap<string, string>; returnToLive?: { teamId?: string }; createRun?: React.ReactNode; inspect: (id: string, task?: string, team?: string) => void }) {
+  machineNames?: ReadonlyMap<string, string>; machineIds?: string[]; returnToLive?: { teamId?: string; session?: string }; createRun?: React.ReactNode; inspect: (id: string, task?: string, team?: string, session?: string) => void }) {
   const { host, theme, layout, stale } = props;
   const { colors, fontSize } = theme;
   const listTeams = useRpc(teamsListRpc);
@@ -56,10 +56,24 @@ export function PersistentTeamsBar(props: PluginSurfaceProps & { stale?: boolean
   const importTeam = useRpc(teamsImportRpc);
   const resolveConflict = useRpc(teamsResolveConflictRpc);
   const qc = useQueryClient();
-  const [creating, setCreating] = useState(false);
+  const [createRequested, setCreating] = useState<boolean>();
   const [importing, setImporting] = useState(false);
-  const [name, setName] = useState("");
+  const [name, setName] = useState(blueprints[0]!.name);
   const [repo, setRepo] = useState("");
+  const profiles = useSettings(library);
+  const [template, choose] = useState(blueprints[0]);
+  const [picking, pick] = useState(false);
+  const [added, include] = useState<string[]>([]);
+  const available = profiles.status === "ready" ? profiles.values.profiles ?? [] : [];
+  const members = [...(template?.members ?? [])];
+  for (const id of added) {
+    const profile = available.find(p => p.id === id);
+    if (profile) members.push(persistentMemberSchema.parse({ ...profile, reportsTo: members[0]?.id }));
+  }
+  function start() {
+    setCreating(true); setName(blueprints[0]!.name); setRepo(""); setFormError("");
+    choose(blueprints[0]); include([]); pick(false);
+  }
   const [importJson, setImportJson] = useState("");
   const [formError, setFormError] = useState("");
 
@@ -93,7 +107,9 @@ export function PersistentTeamsBar(props: PluginSurfaceProps & { stale?: boolean
   const row = { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "center" as const, gap: 8 };
   const teams = query.data?.teams ?? [];
   const conflicts = query.data?.conflicts ?? [];
+  const creating = createRequested ?? (query.isSuccess && !teams.length && !importing && !props.runs.length);
 
+  if (query.isPending) return <Text style={detail}>Loading teams…</Text>;
   if (query.isError) return <View style={{ gap: 12 }}>
     <Text style={detail}>Team library unavailable. Check your connection.</Text>
     {props.createRun}
@@ -126,7 +142,7 @@ export function PersistentTeamsBar(props: PluginSurfaceProps & { stale?: boolean
         save={async input => { await createMut.mutateAsync(input); }}
         teamActions={<View style={row}>
           <PulseButton theme={theme} compact disabled={!!stale} label="New team" icon="Plus"
-            onPress={() => { setCreating(true); setFormError(""); }} />
+            onPress={start} />
           <PulseButton theme={theme} compact disabled={!!stale} label="Import team" icon="Folder"
             onPress={() => { setImporting(true); setFormError(""); }} />
         </View>} />}
@@ -136,38 +152,58 @@ export function PersistentTeamsBar(props: PluginSurfaceProps & { stale?: boolean
         <Text style={strong}>{creating ? "New team" : "Import team"}</Text>
       </View>}
 
-      {(!teams.length || creating) && !importing && <View style={row}>
-        {blueprints.map(bp => <PulseButton key={bp.slug} theme={theme} compact disabled={!!stale || createMut.isPending}
-          label={`${bp.name} · ${bp.summary}`}
-          onPress={() => createMut.mutate({
-            slug: bp.slug, name: bp.name, leadMemberId: bp.members[0]!.id,
-            process: ["plan", "build", "verify"], defaultTools: ["git"], defaultSkills: [],
-            repositories: [], members: bp.members,
-          })} />)}
-      </View>}
+      {!teams.length && !creating && !importing && query.isSuccess &&
+        <Text style={detail}>Start with a template or choose members from your library.</Text>}
 
-      {creating && <View style={{ gap: 8, paddingTop: 6, borderTopWidth: 1, borderColor: colors.border }}>
+      {creating && <View style={{ flexDirection: layout.compact ? "column" : "row", gap: 20 }}>
+        <View style={{ gap: 10, flex: layout.compact ? undefined : 1 }}>
+          <Text style={strong}>{teams.length ? "Build your team" : "Build your first team"}</Text>
+          {blueprints.map(bp => <PulseButton key={bp.slug} theme={theme} compact selected={template === bp}
+            label={bp.name + " · " + bp.summary} onPress={() => { if (name === template?.name) setName(bp.name); choose(bp); }} />)}
+          <PulseButton theme={theme} compact selected={!template} label="Library members only"
+            onPress={() => { if (name === template?.name) setName(""); choose(undefined); pick(true); }} />
+          <PulseButton theme={theme} compact label={picking ? "Done choosing" : "Choose members"} onPress={() => pick(!picking)} />
+          {picking && !available.length && <Text style={detail}>Create a profile in Member library first.</Text>}
+          {picking && available.map(p => <PulseButton key={p.id} theme={theme} compact label={p.name}
+            selected={added.includes(p.id)} onPress={() => include(added.includes(p.id) ? added.filter(id => id !== p.id) : [...added, p.id])} />)}
+          {!template && <Text style={detail}>The first member you choose will lead this team.</Text>}
         <TextInput accessibilityLabel="Persistent team name" value={name} onChangeText={setName}
           placeholder="Team name (e.g. Core Engineering)" placeholderTextColor={colors.foregroundMuted}
           style={{ color: colors.foreground, fontSize: fontSize?.base ?? 14, padding: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 8, backgroundColor: colors.surface0 }} />
         <TextInput accessibilityLabel="Repository ID" value={repo} onChangeText={setRepo}
           placeholder="Optional repository ID (e.g. github.com/acme/checkout-api)" placeholderTextColor={colors.foregroundMuted}
           style={{ color: colors.foreground, fontSize: fontSize?.base ?? 14, padding: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 8, backgroundColor: colors.surface0 }} />
-        <PulseButton theme={theme} primary compact disabled={!name.trim() || createMut.isPending}
-          label={createMut.isPending ? "Saving team…" : "Save persistent team"}
+        <PulseButton theme={theme} primary compact disabled={!!stale || !members.length || !name.trim() || createMut.isPending || added.some(id => !available.some(p => p.id === id))}
+          label={createMut.isPending ? "Saving team…" : "Create team"}
           onPress={() => {
             const slug = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "team";
             createMut.mutate({
               slug,
               name: name.trim(),
-              leadMemberId: "lead",
+              leadMemberId: members[0]!.id,
               process: ["plan", "build", "verify"],
               defaultTools: ["git"],
               defaultSkills: [],
               repositories: repo.trim() ? [repo.trim().toLowerCase()] : [],
-              members: blueprints[0]!.members,
+              members,
             });
           }} />
+        </View>
+        <View style={{ flex: layout.compact ? undefined : 1, backgroundColor: colors.surface1, borderRadius: 14,
+          padding: 20, alignItems: "center", justifyContent: "center", gap: 14 }}>
+          <Text style={detail}>Team preview</Text>
+          {members[0] && <View style={{ padding: 12, backgroundColor: colors.surface2, borderRadius: 10 }}>
+            <Text style={strong}>{members[0].name}</Text><Text style={detail}>Team lead</Text>
+          </View>}
+          {members.length > 1 && <>
+            <View style={{ width: 1, height: 20, backgroundColor: colors.border }} />
+            <View style={{ ...row, justifyContent: "center", borderTopWidth: 1, borderColor: colors.border, paddingTop: 12 }}>
+              {members.slice(1).map(m => <View key={m.id} style={{ padding: 12, borderRadius: 10, backgroundColor: colors.surface2 }}>
+                <Text style={strong}>{m.name}</Text>{m.role && <Text style={detail}>{m.role}</Text>}
+              </View>)}
+            </View>
+          </>}
+        </View>
       </View>}
 
       {importing && <View style={{ gap: 8, paddingTop: 6, borderTopWidth: 1, borderColor: colors.border }}>

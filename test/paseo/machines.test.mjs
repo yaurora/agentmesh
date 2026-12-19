@@ -83,6 +83,18 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   await press("Inspect machine · Compute");
   assert.match(visible(), /inference:\/\/model/);
   assert.match(visible(), /Compute isn't offering Paseo/);
+  peers = [studio, gpu, { ...studio, peerId: "new-peer", labels: { host: "Build Mac" } }];
+  await press("Discover nodes");
+  await t.waitFor(() => assert.match(visible(), /Machine ID · new-peer/));
+  assert.equal(find("Inspect machine · Compute").props.accessibilityHint, "Discovery only");
+  await press("Inspect machine · Compute");
+  await press("Discover nodes");
+  assert.match(visible(), /No new machines available/);
+  assert.match(visible(), /inference:\/\/model/);
+  await press("Overview");
+  await press("Machines");
+  await t.waitFor(() => assert.match(visible(), /Connect to send tasks/));
+  assert.doesNotMatch(visible(), /No new machines available|Machine ID · new-peer/);
   await press("Filter · MCP");
   assert.doesNotMatch(visible(), /Compute|inference:\/\/model/);
   await press("Inspect this machine");
@@ -120,19 +132,19 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   assert.doesNotMatch(visible(), /mcp:\/\/paseo/);
   assert.match(visible(), /Machine ID · lead/);
   peers = [{ ...studio, services: gpu.services }];
-  await press("Refresh");
+  await press("Discover nodes");
   await press("Inspect machine · Studio");
   assert.match(visible(), /Studio isn't answering right now/);
   assert.ok(find("Disconnect"));
   assert.equal(lines().length, 0);
   peers = Array.from({ length: 7 }, (_, i) => ({ ...gpu, peerId: "gpu-" + i, labels: { host: "GPU-" + i } }));
-  await press("Refresh");
+  await press("Discover nodes");
   await press("Next machines");
   assert.match(visible(), /GPU-6/);
   await press("Inspect machine · GPU-6");
   assert.match(visible(), /Machine ID · gpu-6/);
   peers = [];
-  await press("Refresh");
+  await press("Discover nodes");
   assert.doesNotMatch(visible(), /GPU-6|inference:\/\/model/);
   assert.match(visible(), /No other machines are online. Showing machines you connected before/);
   assert.match(visible(), /Offline/);
@@ -175,14 +187,15 @@ test("an incoming request is one tap from Overview, preselects matching reposito
 
 test("connected node summarizes assignments until editing, filters grants and updates only that node", async t => {
   const updates = [];
+  let projectsUnavailable = false;
   const member = { local: "lead", peerId: "builder", name: "Studio", service: "paseo", introducedAt: 1,
-    introducedBy: "registry", projects: ["repo"], skills: ["api"] };
+    introducedBy: "registry", projects: ["repo"], skills: ["api","legacy"] };
   const ui = await render(t, async (name, input) => {
     if (name === "mesh.peers") return { ready: true, localPeerId: "lead", peers: [
       { ...studio, labels: { ...studio.labels, skills: "api,qa" } }] };
     if (name === "mesh.links") return { links: [], members: [member], approved: ["repo","app"],
       projects: [{ id: "repo", name: "Checkout" }, { id: "app", name: "Mobile" }, { id: "secret", name: "Private" }],
-      projectsUnavailable: false, unattended: false };
+      projectsUnavailable, unattended: false };
     if (name === "mesh.worker") return { denied: true };
     if (name === "mesh.configure-machine") { updates.push(input); Object.assign(member, input); return { saved: true }; }
     return {};
@@ -191,13 +204,34 @@ test("connected node summarizes assignments until editing, filters grants and up
   await t.waitFor(() => assert.match(ui.visible(), /Approved projects/));
   assert.match(ui.visible(), /Checkout/);
   assert.doesNotMatch(ui.visible(), /Mobile|Private|Plan a task|qa/);
-  await ui.press("Edit projects");
+  assert.match(ui.visible(), /legacy · Unavailable/);
+  await ui.press("Edit assignments");
+  await ui.press("Mobile");
+  await ui.press("Cancel");
+  assert.deepEqual(updates, []);
+  await ui.press("Edit assignments");
   assert.doesNotMatch(ui.visible(), /Private/);
   await ui.press("Mobile");
-  await ui.press("Edit skills");
+  await ui.press("legacy · Unavailable");
   await ui.press("qa");
+  assert.deepEqual(updates, []);
+  await ui.press("Save changes");
   assert.deepEqual(updates, [
-    { local: "lead", peerId: "builder", projects: ["repo","app"] },
-    { local: "lead", peerId: "builder", skills: ["api","qa"] },
+    { local: "lead", peerId: "builder", projects: ["repo","app"], skills: ["api","qa"] },
   ]);
+  await ui.press("Edit assignments");
+  assert.equal(ui.find("Save changes").props.disabled, true);
+  await ui.press("qa");
+  member.skills = ["qa"];
+  await ui.refreshLinks();
+  assert.equal(ui.find("Save changes").props.disabled, true);
+  assert.match(ui.visible(), /Assignments changed/);
+  await ui.press("Cancel");
+  projectsUnavailable = true;
+  await ui.refreshLinks();
+  await ui.press("Edit assignments");
+  assert.doesNotMatch(ui.visible(), /Checkout|Mobile|Assignments changed/);
+  await ui.press("api");
+  await ui.press("Save changes");
+  assert.deepEqual(updates[1], { local: "lead", peerId: "builder", skills: ["qa","api"] });
 });

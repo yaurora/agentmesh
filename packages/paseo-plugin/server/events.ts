@@ -186,7 +186,7 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
       return run.lead;
     }
     const lead = currentLead();
-    if (action === "exchanges" && (!lead || !record.remoteAgentId ||
+    if (action === "exchanges" && (!lead || !record.remoteAgentId || !record.relayed?.exchanges?.length &&
       !tasks.recentExchanges(meshTaskId, lead, record.remoteAgentId).length)) return { entries: [] };
     const { entries } = await tasks.status(meshTaskId);
     if (runtime.tasks !== tasks || currentLead() !== lead) throw new Error("Refresh the active mesh host.");
@@ -200,7 +200,13 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
       const exchanges = tasks.recentExchanges(meshTaskId, lead, record.remoteAgentId);
       const machine = runtime.machines?.list(record.callerPeerId).find(m =>
         m.peerId === calleePeerId && m.service === record.calleeServiceName && m.verifiedAt && !m.disconnected);
+      const latest = tasks.store.get(meshTaskId);
+      if (latest?.remoteAgentId !== record.remoteAgentId || latest.calleePeerId !== calleePeerId)
+        throw new Error("Refresh the current attempt.");
+      const relay = latest.relayed;
+      if (action === "exchanges" && !relay?.exchanges?.length && !exchanges.length) return { entries: [] };
       return { entries: messages.map(m => m.text), conversation: { meshTaskId, worker: record.remoteAgentId,
+        ...(relay?.exchanges?.length && { relay: { role: relay.role, peerId: relay.peerId, phase: relay.phase, exchanges: relay.exchanges } }),
         ...(exchanges.length && { exchanges }), ...(machine?.serverId && { serverId: machine.serverId }),
         peerId: record.calleePeerId, lead, revision: assignment.revision, messages } };
     }

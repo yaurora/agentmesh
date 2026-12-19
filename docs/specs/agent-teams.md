@@ -41,7 +41,7 @@ Machines in one Paseo app connect automatically; adding a host to the app is the
 
 ### Machines and capabilities
 
-**Approved Machines view.** Follow the [Machines frames](../design/README.md) and [state rules](mesh-team-redesign.md#product-surfaces). The hub-free spike was retired by ADR-0012. Show local, connected, available and offline states distinctly. Discover within the eligible set. Select a node to inspect identity, connect or disconnect, edit approved project and skill assignments, or explicitly remove it. Disconnect retains membership. Removal revokes future exchange and removes the node from the normal map.
+**Approved Machines view.** Follow the [Machines frames](../design/README.md) and [state rules](mesh-team-redesign.md#product-surfaces). The hub-free spike was retired by ADR-0012. Show local, connected, available and offline states distinctly. Discover within the eligible set. Select a node to inspect identity, connect or disconnect, edit approved project and skill assignments, or explicitly remove it. Discover nodes refreshes the map and focuses a newly available candidate once. Keep the current selection if no new candidate appears. Stage edits to the selected machine’s approved projects and skills together. Cancel discards the draft. Save changes validates the current selection before applying it. When the project list is unavailable, only skills may change. Previously assigned skills that are no longer advertised remain visible for removal. Disconnect retains membership. Removal revokes future exchange and removes the node from the normal map.
 
 Keep friendly names personal to the viewer and keyed by verified peer ID. Apply a saved name consistently across map, roster, live graph and task views. Cancel leaves the prior name intact. Restore uses the reported name. Keep the reported name and verified ID inspectable even for duplicate labels. No label changes the host, route or permissions.
 
@@ -51,7 +51,7 @@ Keep friendly names personal to the viewer and keyed by verified peer ID. Apply 
 
 ### Teams and members
 
-**Approved Teams target.** The [final design](../design/README.md) defines the experience. Start from a template or choose library members. Org chart is the default. Compact layouts preserve relationships with an expandable hierarchy and inline inspection.
+**Approved Teams target.** The [final design](../design/README.md) defines the experience. Start from a template or choose library members. Preview the roster and repository choices before explicitly creating the team. A member edit must use the revision observed when editing began. Reject a changed revision and keep the draft for inspection. Org chart is the default. Compact layouts preserve relationships with an expandable hierarchy and inline inspection.
 
 - Build and inspect the org chart. Select a member to customize their role and reporting relationship within the team.
 - Define reusable profiles in the member library with a name, avatar, role, optional technology focus, skills, tools, role prompt and memory instructions.

@@ -9,9 +9,10 @@ import { relationship, linkLabel } from "./trust";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import type { Peer } from "../shared/discovery";
 import { MachineCard, machineName, type MachineProps } from "./machines";
+import { PulseButton, StatusPill } from "./pulse";
 import { RenameMachine, type useNames } from "./names";
 
-type Props = Omit<MachineProps, "peer"> & { focus?: string | undefined;
+type Props = Omit<MachineProps, "peer"> & { focus?: string | undefined; discover: () => Promise<Peer[] | undefined>;
   preferences: ReturnType<typeof useNames>; runs: Run[]; stale: boolean; openTeam: (run: string, task: string) => void;
 };
 const pageSize = 6;
@@ -55,7 +56,9 @@ export function MachineMap(props: Props) {
   const caption = (peer: Peer) => {
     if (!evidence) return "Checking";
     const member = members.find(m => m.peerId === peer.peerId);
-    if (!member) return linkLabel(relationship(peer, links));
+    const link = relationship(peer, links);
+    if (!member && !link && peer.services.length && !peer.services.some(s => s.type === "mcp")) return "Discovery only";
+    if (!member) return linkLabel(link);
     if (!peer.services.some(s => s.type === "mcp" && s.name === member.service)) return "Offline";
     return member.disconnected ? "Available" : "Connected";
   };
@@ -82,11 +85,40 @@ export function MachineMap(props: Props) {
   }
   const [requestedService, selectService] = useState<string>();
   function inspect(id: string, service?: string) {
+    report("");
     selectService(service);
     move(current);
     select({ id: id || props.caller, open: !!id && !members.some(m => m.peerId === id) });
   }
+  const [scan, scanned] = useState<Peer[]>();
+  const [discovering, busy] = useState(false);
+  const [feedback, report] = useState("");
+  useEffect(() => {
+    if (!scan || !evidence) return;
+    scanned(undefined);
+    const candidate = scan.find(p => !evidence.removed?.includes(p.peerId) && p.services.length && caption(p) === "Available");
+    if (candidate) {
+      choose("");
+      inspect(candidate.peerId);
+    } else report("No new machines available to connect.");
+  }, [scan, evidence]);
   return <View onLayout={event => resize(event.nativeEvent.layout.width)} style={{ gap: 12 }}>
+    <View style={{ ...row, justifyContent: "space-between" }}>
+      <View style={{ gap: 5 }}>
+        <Text accessibilityRole="header" style={{ color: colors.foreground, fontWeight: "600", fontSize: fontSize?.xl ?? 20 }}>Machines</Text>
+        <View style={row}>
+          <StatusPill theme={theme} label={`${props.peers.length} other ${props.peers.length === 1 ? "machine" : "machines"} online`} tone="success" dot />
+        </View>
+      </View>
+      <PulseButton theme={theme} compact primary disabled={discovering}
+        label={discovering ? "Discovering…" : "Discover nodes"} onPress={async () => {
+          busy(true);
+          try {
+            scanned(await props.discover());
+          } finally { busy(false); }
+        }} />
+    </View>
+    {!!feedback && <Text accessibilityLiveRegion="polite" style={detail}>{feedback}</Text>}
     {!props.peers.length && peers.length > 0 && <Text style={detail}>No other machines are online. Showing machines you connected before.</Text>}
     {query.isError && <Text style={detail}>Couldn't check connections. Refresh to try again.</Text>}
     {links.filter(l => l.phase === "incoming" && l.peerId !== peer?.peerId).map(l => <Pressable key={l.peerId + ":" + l.service}
