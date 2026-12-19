@@ -13,6 +13,10 @@
 - Isolate planned future offline local candidate execution on explicit candidate branches without claiming task ownership, shared writes, or Class B delivery.
 - Preserve clear honesty boundaries for two-host partitions, arbitrary voter topologies (illustrating 3 pre-authorized voters with 2 agreeing without hardcoding a consensus protocol), and observed `2026-12-18` post-completion sole-Anchor HTTP `502` behavior.
 
+### Owner-visible readiness
+
+Report recoverability separately from current ability to take over. Re-evaluate all four conditions when a machine sleeps or a route changes. A reachable provider on a partitioned worker cannot renew an execution lease. Provider loss with an intact lease follows task policy. Neither signal independently authorizes a new writer. A NAS with a checkpoint may lack authority or an eligible executor. Explain the missing condition and re-evaluate automatically. See the [partition and survivor checks](../acceptance.md#owner-workflow-review).
+
 ## Actors, Inputs & Resulting Information
 
 - **Actors:** Movable Delivery Authority, Original/Surviving Workers, Offline Pre-Authorized Local Worker (future target), Returning Stale Worker.

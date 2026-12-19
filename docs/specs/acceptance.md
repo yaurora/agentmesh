@@ -20,6 +20,21 @@ Apply the [project workflow](../../AGENTS.md#requirements-and-branch-completion)
 - Record the branch, revision, applicable checks and architecture verdict. Keep test results and approval separate. If approval is missing, ask the owner when the branch is ready. If architecture conflicts remain, identify the conflict and retain the branch.
 - For tested, approved and compatible work, confirm inclusion on `origin/main` and cleanup of merged task branches and worktrees. Explicitly remind the owner about anything outstanding and explain what is needed to finish.
 
+## Owner workflow review
+
+[Product priority](../product/prd.md#simplification-priority) · [Design and evidence](../architecture/owner-workflow.md) · [Module map](mesh/README.md). Use these review scenarios alongside the existing module cases. They do not change BDD counts or claim release coverage.
+
+| Check | Observable pass condition | Evidence still needed |
+| --- | --- | --- |
+| Visibility during outage (MS02, MS03, MS04, MS10) | With a known host, make Mesh unavailable. On the iPhone distinguish Paseo status, stale task data and unavailable execution. A single registration gives no reverse trust. Unenrolled and revoked identities cannot access projects or start work. | Direct SDK loopback covered direction and restart only. Verify the plugin handler and phone, including failed list reads and zero unauthorized calls. |
+| Background work (MS05, MS06, MS10) | Close the phone app after one authorized submission. Drop the response, reopen and retry. Find the same task and one execution on the intended provider. No duplicate worker or manual repair. | Physical daemon-to-daemon operation and receiver-side duplicate prevention. |
+| Peer partition (MS07, MS08, MS09) | Keep the model reachable while cutting worker access to authority. Stop protected work at expiry. With all four prerequisites, one successor restores the last confirmed checkpoint automatically. Reject old writes and prevent duplicate external effects on rejoin. | Real separate machines and independent outcome receipts. Repeat with the provider unavailable but the route healthy to distinguish failures. |
+| No remote repository (MS06, MS07) | Restore the exact authorized revision, task brief and artifacts on another physical device without the producer disk or a Git hosting account. Missing base or evidence blocks takeover. | Independent physical restore, including a corrupt or incomplete bundle. |
+| Insufficient survivors (MS08, MS10) | Put one worker to sleep, then lose the original owner or NAS. Withhold protected changes when decision authority, a route, a worker or restorable data is missing. Identify the missing condition. Resume when all return. | Three-host exercise with a sleeping worker, separate loss of the authority host, and a stale return. |
+| Operational cost (MS01, MS04, MS10) | Compare the same installation, upgrade, roam, shutdown and recovery journeys before and after. Record required processes, manual actions, recurring costs and lost capabilities. A simplification must remove a concrete burden without widening access. | Actual before/after observations, including restoration of the previous build with no revoked grant restored. |
+
+Use disposable projects and pre-authorized test hosts. Record source and installed revisions, physical failure domains, failure injected, last confirmed checkpoint, active epochs, accepted writes and required human actions. Omit secrets. Never label a route test as completed task recovery.
+
 ## How to decide a result
 
 1. Select the exact build, deployment track and criterion below. Find its `@ID` in the linked feature. `@FR-*`, `@J*`, `@NFR-*`, `@NG-*` and `@M*` refer to the PRD. Story numbers in the final table are local to each linked specification. The detailed source requirements and linked acceptance checklists still apply; examples do not narrow them.

@@ -11,6 +11,10 @@
 - Preserve remote delivery progress, inbox items, and pending reviews transparently when Paseo Desktop or Mobile closes and reopens.
 - Communicate honest host-topology expectations across `1`-node, `2`-node, and `3+`-node deployments without overpromising unavailable failover or locking a consensus protocol in UI text.
 
+### Phone continuity
+
+When the selected daemon is reachable, distinguish registered host presence, the execution route, authorized task state and current takeover readiness in existing surfaces. Show the observation source and age. Withhold protected details on lost authorization. Closing the phone must not interrupt an authorized attempt. On return, reconcile the original task before permitting another start. See the [owner workflow checks](../acceptance.md#owner-workflow-review).
+
 ## Actors, Inputs & Resulting Information
 
 - **Actors:** Operator (Desktop/Web/Mobile), Cockpit State Presenter.

@@ -37,6 +37,14 @@ The [Agent Mesh redesign](../specs/mesh-team-redesign.md) makes the run the unit
 
 **Platform foundation.** The host-agnostic core (`@agentmesh/core`) and Paseo plugin (`@agentmesh/paseo`) use `google/agentmesh` discovery and bidirectional A2A 1.0 and MCP. Optional Tailscale or Paseo relay pairing adds native IDE access. [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) builds Three-Plane separation and stock `google/agentmesh` `v0.4.0` compatibility on top of this foundation while preserving the current deployment gate.
 
+### Simplification priority
+
+**2026-12-19 · Confirmed direction.** Pause feature expansion and isolated reconnect patches on the current design while reviewing how to reduce operational and maintenance costs. A user still reported `LEGACY_HUB_UNAVAILABLE` on 0.1.2 after the install and retry fixes. Passing package tests did not establish working collaboration. This review takes priority over the roadmap below. [The design review](../architecture/owner-workflow.md) evaluates which dependencies can be removed. No replacement transport, mandatory NAS, new hosted service or production election protocol has been approved.
+
+The owner should be able to open Paseo on an iPhone, see known machines and trustworthy work status, delegate a single task or use a team, close the app and return to the same work. Keep ordinary network changes, sleep, restart and upgrade free of routine identity resets or manual infrastructure repair. Distinguish a working Paseo connection from a verified execution route. Explain missing recovery prerequisites before promising automatic takeover. Preserve local-only Git projects, machine-native providers and unattended recovery when safe. Never turn visibility into permission.
+
+Assess each retained dependency against an owner task, the failure it handles and its ongoing cost. A replacement must preserve receiver authorization, exclusive ownership, recovery evidence and non-Paseo requirements or receive a separate explicit scope decision. [Acceptance evidence](../specs/acceptance.md#owner-workflow-review) distinguishes simulated behavior, direct SDK experiments and physical operation.
+
 ---
 
 ## 2. Current Implementation Status vs. Target Scope
