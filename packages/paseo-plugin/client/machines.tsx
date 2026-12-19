@@ -35,7 +35,7 @@ export type MachineProps = PluginSurfaceProps & {
   delegate: (target: { peerId: string; service: string; projectId: string; provider: string }) => void;
 };
 
-export function MachineCard(props: MachineProps & Relationships & { member?: MeshMachine; status: string; approved: string[]; displayName: string; initialService?: string; details: boolean; expand: (open: boolean) => void }) {
+export function MachineCard(props: MachineProps & Relationships & { rename: React.ReactNode; member?: MeshMachine; status: string; approved: string[]; displayName: string; initialService?: string; details: boolean; expand: (open: boolean) => void }) {
   const { host, theme: { colors, fontSize }, peer, details, expand } = props;
   const [choice, choose] = useState(props.initialService ?? "");
   const advertised = peer.services.filter(item => item.type === "mcp").map(item => item.name);
@@ -52,6 +52,7 @@ export function MachineCard(props: MachineProps & Relationships & { member?: Mes
   const [error, fail] = useState("");
   const configure = useRpc(configureMachineRpc);
   const [busy, pending] = useState(false);
+  const [editing, edit] = useState<"projects" | "skills">();
   async function update(changes: Pick<MeshMachine, "disconnected" | "projects" | "skills"> | "remove") {
     if (busy) return;
     const identity = { local: props.caller, peerId: peer.peerId };
@@ -68,8 +69,10 @@ export function MachineCard(props: MachineProps & Relationships & { member?: Mes
   }
   const skills = [...new Set(peer.labels.skills?.split(",").map(s => s.trim()).filter(s => /^[\w.:-]{1,64}$/.test(s)) ?? [])];
   const toggle = (values: string[], id: string) => values.includes(id) ? values.filter(v => v !== id) : [...values, id];
+  const projects = props.projects.filter(p => props.approved.includes(p.id));
+  const assigned = (member?.projects ?? props.approved).filter(id => props.approved.includes(id));
   const info = useQuery({
-    queryKey: ["agentmesh", host.id, "machine", props.caller, peer.peerId, service, link?.requestId], enabled: trusted,
+    queryKey: ["agentmesh", host.id, "machine", props.caller, peer.peerId, service, link?.requestId], enabled: trusted && (!member || details),
     queryFn: () => inspect({ peerId: peer.peerId, service: service! }), retry: false, gcTime: 0, refetchInterval: 10_000,
   });
   const worker = trusted && info.isSuccess && info.isFetchedAfterMount && !("denied" in info.data) ? info.data : undefined;
@@ -87,26 +90,32 @@ export function MachineCard(props: MachineProps & Relationships & { member?: Mes
     {[peer.labels.os, peer.labels.arch, peer.labels.gpu].some(Boolean) &&
       <Text selectable style={detail}>{[peer.labels.os, peer.labels.arch, peer.labels.gpu].filter(Boolean).join(" · ")}</Text>}
     {!!error && <Text style={{ ...detail, color: colors.statusDanger }}>{error}</Text>}
+    {props.rename}
     {member ? <>
-      {props.status !== "Offline" && <PulseButton theme={props.theme} compact disabled={busy}
-        label={member.disconnected ? "Connect" : "Disconnect"} onPress={() => update({ disconnected: !member.disconnected })} />}
       {trusted && <>
-        <Text style={action}>Approved projects</Text>
-        {props.projects.filter(p => props.approved.includes(p.id)).map(p => {
-          const ids = (member.projects ?? props.approved).filter(id => props.approved.includes(id));
-          return <PulseButton key={p.id} theme={props.theme} compact label={p.name} selected={ids.includes(p.id)}
-            disabled={busy} onPress={() => update({ projects: toggle(ids, p.id) })} />;
-        })}
-        {!props.approved.length && <Text style={detail}>No approved projects</Text>}
-        <Text style={action}>Skills</Text>
-        {skills.map(id => <PulseButton key={id} theme={props.theme} compact label={id} disabled={busy}
-          selected={member.skills?.includes(id) ?? false} onPress={() => update({ skills: toggle(member.skills ?? [], id) })} />)}
-        {!skills.length && <Text style={detail}>No skills advertised</Text>}
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+          <Text style={{ ...action, flexGrow: 1 }}>Approved projects</Text>
+          {!!projects.length && <PulseButton theme={props.theme} compact disabled={busy || props.projectsUnavailable}
+            label={editing === "projects" ? "Done" : "Edit projects"}
+            onPress={() => edit(editing === "projects" ? undefined : "projects")} />}
+        </View>
+        {props.projectsUnavailable ? <Text style={detail}>Project access unavailable</Text> : editing === "projects" ?
+          projects.map(p => <PulseButton key={p.id} theme={props.theme} compact label={p.name} selected={assigned.includes(p.id)}
+            disabled={busy} onPress={() => update({ projects: toggle(assigned, p.id) })} />) :
+          <Text style={detail}>{projects.filter(p => assigned.includes(p.id)).map(p => p.name).join(" · ") || "No projects assigned"}</Text>}
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+          <Text style={{ ...action, flexGrow: 1 }}>Skills</Text>
+          {!!skills.length && <PulseButton theme={props.theme} compact disabled={busy} label={editing === "skills" ? "Done" : "Edit skills"}
+            onPress={() => edit(editing === "skills" ? undefined : "skills")} />}
+        </View>
+        {editing === "skills" ? skills.map(id => <PulseButton key={id} theme={props.theme} compact label={id} disabled={busy}
+          selected={member.skills?.includes(id) ?? false} onPress={() => update({ skills: toggle(member.skills ?? [], id) })} />) :
+          <Text style={detail}>{skills.filter(id => member.skills?.includes(id)).join(" · ") || "No skills assigned"}</Text>}
       </>}
     </> : service ? <TrustControls key={JSON.stringify([service, link?.requestId, link?.state, link?.phase])} {...props}
       local={props.caller} peerId={peer.peerId} name={name} service={service} link={link} advertised={advertised.includes(service)} />
       : <Text style={detail}>{name} isn't offering Paseo. It can still provide other mesh services.</Text>}
-    {service && trusted && <>
+    {service && trusted && (!member || details) && <>
       {info.isPending && <Text style={detail}>Checking what {name} shares with you…</Text>}
       {info.isError && <Text style={detail}>Couldn't reach {name}. Try again in a moment.</Text>}
       {info.isSuccess && "denied" in info.data && <Text style={{ ...detail, color: colors.statusWarning }}>
@@ -140,10 +149,14 @@ export function MachineCard(props: MachineProps & Relationships & { member?: Mes
       </Pressable>}
       <PairHostButton key={JSON.stringify([service, trusted])} host={host} theme={props.theme} peerId={peer.peerId}
         service={service ?? ""} trusted={trusted} canRequest={worker?.supportsNativePairing === true} />
-      <PulseButton theme={props.theme} compact danger disabled={removedNotice}
+    </>}
+    {(member || details) && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+      {member && props.status !== "Offline" && <PulseButton theme={props.theme} compact disabled={busy}
+        label={member.disconnected ? "Connect" : "Disconnect"} onPress={() => update({ disconnected: !member.disconnected })} />}
+      <PulseButton theme={props.theme} compact danger disabled={removedNotice || busy}
         label={removedNotice ? "Removed from mesh" : "Remove from mesh"}
         onPress={() => update("remove")} />
-    </>}
+    </View>}
   </View>;
 }
 

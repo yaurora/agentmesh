@@ -39,7 +39,6 @@ function Dashboard(props: PluginScreenProps) {
     linked || planLink ? "Teams" : routedPeer ? "Machines" : "Overview",
   );
   const [focusPeer, focusOn] = useState(routedPeer);
-  const [details, expand] = useState(false);
   const [guide, showGuide] = useState(false);
   const [editor, plan] = useState<Target>();
   const [focus, select] = useState<{ run?: string; task?: string; attempt?: string }>(linked
@@ -112,6 +111,7 @@ function Dashboard(props: PluginScreenProps) {
   const [review, choose] = useState("");
   const conflicts = work.filter(needsReview);
   const approvals = ready && !disconnected ? live.tasks.filter(t => t.pendingPermission) : [];
+  const projectName = (id: string) => relationships?.projects?.find(p => p.id === id)?.name ?? id;
   const projects = new Map<string, typeof live.runs>();
   for (const run of live.runs) {
     for (const id of new Set(run.tasks.map(t => t.projectId))) projects.set(id, [...(projects.get(id) ?? []), run]);
@@ -123,10 +123,6 @@ function Dashboard(props: PluginScreenProps) {
 
   const lastUpdatedMs = Math.max(0, ...live.runs.flatMap(r => r.tasks.map(t => Date.parse(t.updatedAt ?? "") || 0)));
   const lastConfirmed = lastUpdatedMs ? new Date(lastUpdatedMs).toLocaleTimeString() : undefined;
-
-  const connection = ready && details && <Text selectable style={detail}>Machine ID · {data.localPeerId}</Text>;
-  const connectionButton = <PulseButton theme={theme} compact
-    label={details ? "Hide connection details" : "Connection details"} onPress={() => expand(!details)} />;
 
   return <PulseShell
     theme={theme}
@@ -163,14 +159,13 @@ function Dashboard(props: PluginScreenProps) {
           </View>
           <View style={row}>
             <PulseButton theme={theme} compact label={isFetching ? "Refreshing…" : "Refresh"} onPress={() => void refetch()} />
-            <PulseButton theme={theme} compact primary={!peers.length}
+            <PulseButton theme={theme} compact primary
               label={guide ? "Close discovery" : "Discover nodes"} onPress={() => showGuide(!guide)} />
           </View>
         </View>
         {guide && <ConnectGuide {...props} />}
         <MachineMap {...props} preferences={preferences} key={data.localPeerId + (focusPeer ?? "")} peers={peers} caller={data.localPeerId} focus={focusPeer}
           runs={live.runs} stale={staleStream} openTeam={openTeam}
-          local={() => expand(true)} connection={<>{connectionButton}{connection}</>}
           delegate={target => { if (mutatingLocked) return; plan(target); switchTo("Teams"); }} />
       </>}
 
@@ -219,10 +214,19 @@ function Dashboard(props: PluginScreenProps) {
           const run = live.runs.find(r => r.tasks.some(t => t.meshTaskId === task.meshTaskId));
           const assignment = run?.tasks.find(t => t.meshTaskId === task.meshTaskId);
           if (run && assignment) return <AccentCard key={task.meshTaskId} theme={theme} tone="warning">
-            <Text style={detail}>Approval needed · {task.projectId} · {names.get(task.peerId) ?? task.peerId}</Text>
-            <Text style={title}>{task.pendingPermission?.title ?? assignment.title}</Text>
-            <PulseButton theme={theme} compact label={"Open assignment · " + assignment.title}
-              onPress={() => openTeam(run.id, assignment.id, task.meshTaskId)} />
+            <View style={{ ...row, gap: 12 }}>
+              <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 260, gap: 6 }}>
+                <Text style={{ ...detail, color: colors.statusWarning }}>Approval needed</Text>
+                <Text style={title}>{task.pendingPermission?.title ?? assignment.title}</Text>
+                <Text style={detail}>{projectName(task.projectId)} · {assignment.title} · {names.get(task.peerId) ?? task.peerId}</Text>
+              </View>
+              <Pressable accessibilityRole="button" accessibilityLabel={"Open assignment · " + assignment.title}
+                style={{ ...row, flexWrap: "nowrap", minHeight: 44, paddingHorizontal: 14, borderRadius: 9, backgroundColor: colors.surface2 }}
+                onPress={() => openTeam(run.id, assignment.id, task.meshTaskId)}>
+                <Icon name="ArrowUpRight" color={colors.foreground} size={16} />
+                <Text style={title}>Review request</Text>
+              </Pressable>
+            </View>
           </AccentCard>;
           return <View key={task.meshTaskId} style={{ gap: 5 }}>
             <TaskCard {...props} task={task} />
@@ -238,37 +242,47 @@ function Dashboard(props: PluginScreenProps) {
               </Text>
             </AccentCard>
           </Pressable>)}
-        <Text accessibilityRole="header" style={title}>Active projects</Text>
+        <View style={row}>
+          <Text accessibilityRole="header" style={title}>Active projects</Text>
+          {ready && !!projects.size && <Text style={detail}>{projects.size}</Text>}
+        </View>
         {ready && !projects.size && <Text style={detail}>Open Delivery in a project's Explorer to review its milestones.</Text>}
-        {ready && !!projects.size && <View style={{ ...card, padding: 0, gap: 0 }}>
-          {[...projects].map(([project, runs]) => {
-            const tasks = runs.flatMap(run => run.tasks.filter(t => t.projectId === project));
-            const peers = new Set(runs.flatMap(r => r.tasks.filter(t => t.projectId === project)
-              .map(t => t.currentPeer ?? r.members.find(m => m.id === t.memberId)?.peerId)).filter(Boolean));
-            const active = tasks.some(t => t.state === "working");
-            const name = relationships?.projects?.find(p => p.id === project)?.name ?? project;
-            return <View key={project} style={{ padding: 14, gap: 10, borderBottomWidth: 1, borderColor: colors.border }}>
-              <View style={row}>
-                <Icon name="Folder" color={colors.accent} size={17} />
-                <Text style={{ ...title, flexGrow: 1 }}>{name}</Text>
-                <Text style={detail}>{peers.size} {peers.size === 1 ? "machine" : "machines"}</Text>
-                <Text style={{ ...detail, color: colors.accent }}>{staleStream ? "Last confirmed" : active ? "In progress" :
-                  tasks.some(t => t.state === "input_required") ? "Needs input" : "Activity"}</Text>
-              </View>
-              {runs.map(run => <View key={run.id} style={row}>
+        {ready && !!projects.size && <View style={{ ...card, padding: 0, gap: 0, overflow: "hidden" }}>
+          {[...projects].map(([project, runs], index) => <View key={project} style={{ gap: 12, padding: 18,
+            borderTopWidth: index ? 1 : 0, borderColor: colors.border }}>
+            {runs.map(run => {
+              const tasks = run.tasks.filter(t => t.projectId === project);
+              const peers = new Set(tasks.map(t => t.currentPeer ?? run.members.find(m => m.id === t.memberId)?.peerId).filter(Boolean));
+              const count = new Set(tasks.map(t => t.memberId)).size;
+              const needsInput = tasks.some(t => t.state === "input_required" || approvals.some(a => a.meshTaskId === t.meshTaskId));
+              let status = "Activity";
+              if (tasks.some(t => t.state === "working")) status = "In progress";
+              if (tasks.every(t => t.state === "completed")) status = "Completed";
+              if (needsInput) status = "Needs input";
+              if (run.approval === "pending") status = "Awaiting approval";
+              if (staleStream || tasks.some(t => t.stale)) status = "Last confirmed";
+              return <View key={run.id} style={{ ...row, gap: 16 }}>
                 <Pressable accessibilityRole="button" accessibilityLabel={"Inspect run · " + run.title}
-                  onPress={() => openTeam(run.id)} style={{ flexGrow: 1, flexBasis: 210, minHeight: 44, gap: 4 }}>
-                  <Text style={title}>{run.title}</Text>
-                  <Text style={detail}>{run.members.map(m => m.role + " · " + (names.get(m.peerId) ?? m.peerId)).join("  /  ")}</Text>
+                  onPress={() => openTeam(run.id)} style={{ ...row, flexWrap: "nowrap", flexGrow: 2, flexBasis: 265, minHeight: 50, gap: 12 }}>
+                  <View style={{ backgroundColor: colors.surface2, borderRadius: 9, padding: 10 }}>
+                    <Icon name="Folder" color={colors.accent} size={18} />
+                  </View>
+                  <View style={{ gap: 5, flexShrink: 1 }}>
+                    <Text style={title}>{projectName(project)}</Text>
+                    <Text style={detail}>{run.title}</Text>
+                  </View>
                 </Pressable>
-                {run.workspaceId && !staleStream && run.tasks.some(t => t.projectId === project && t.state === "completed") &&
+                <View style={{ flexGrow: 1, flexBasis: 145, gap: 5 }}>
+                  {run.schedule?.delivery && <Text style={title}>{run.schedule.source.replace(/^Delivery · /, "")}</Text>}
+                  <Text style={detail}>{count} {count === 1 ? "member" : "members"} · {peers.size} {peers.size === 1 ? "machine" : "machines"}</Text>
+                </View>
+                {run.workspaceId && !staleStream && tasks.some(t => t.state === "completed") &&
                   <ProjectOutcomes {...props} run={run} projectId={project} workspaceId={run.workspaceId} />}
-                {run.approval === "pending" && <Text style={detail}>Awaiting approval</Text>}
-                {run.workspaceId && props.navigation && !staleStream &&
-                  <OpenDelivery {...props} workspaceId={run.workspaceId} />}
-              </View>)}
-            </View>;
-          })}
+                <Text style={{ ...detail, color: needsInput ? colors.statusWarning : colors.accent }}>● {status}</Text>
+                {run.workspaceId && props.navigation && !staleStream && <OpenDelivery {...props} workspaceId={run.workspaceId} />}
+              </View>;
+            })}
+          </View>)}
         </View>}
         {!!remaining.length && <Text accessibilityRole="header" style={section}>Tasks</Text>}
         {remaining.map(task => <TaskCard key={task.meshTaskId} {...props} task={task} />)}

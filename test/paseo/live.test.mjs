@@ -404,6 +404,8 @@ test("Overview and workspace panel resolve the same run and decision", async t =
   const dashboard = await ui.show("mesh");
   await press(dashboard, "Overview");
   await ui.send([task], [decisionRun]);
+  assert.match(text(dashboard), /2 members/);
+  assert.match(text(dashboard), /Review request/);
   await press(dashboard, "Open assignment · Guard retries");
   assert.match(text(dashboard), /Confirmed · pi/);
   let route;
@@ -555,6 +557,9 @@ for (const compact of [true, false]) test("named machines and the selected attem
   const view = await ui.show("mesh", compact);
   await ui.send([task], [decisionRun]);
   await press(view, "Teams");
+  await press(view, "Live");
+  await press(view, "Inspect session · Guard retries");
+  await press(view, "Inspect assignment");
   assert.match(text(view), /Single-machine dependency · Studio/);
   await press(view, "Review input · Guard retries");
   assert.match(text(view), /Developer · Studio/);
