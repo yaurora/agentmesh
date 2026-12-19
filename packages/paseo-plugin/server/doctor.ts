@@ -1,9 +1,10 @@
 import { diagnoseNode, generateNodeConfig, type Diagnostic } from "@agentmesh/core";
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { z } from "zod";
 import { discoveryStatus } from "./discovery";
 import { pairingChecks } from "./pairing";
-import { configRpc, doctorRpc, repairNodeRpc, rolesRpc } from "../shared/settings";
+import { configRpc, doctorRpc, gitRevision, pluginGitUrl, pluginUpdateRpc, repairNodeRpc, rolesRpc } from "../shared/settings";
 import type { registerBridge } from "./bridge";
 
 async function binary(check: string, path: string | null): Promise<Diagnostic> {
@@ -24,7 +25,57 @@ async function binary(check: string, path: string | null): Promise<Diagnostic> {
   }
 }
 
+// Embedded by the standalone build. Source checkouts have no release identity.
+declare const __AGENTMESH_BUILD__: { version: string; revision: string };
+
+const pluginId = z.literal("agentmesh");
+// Paseo 0.21.3 filters both commands by the requested plugin ID. Reject ambiguous responses.
+const installation = z.tuple([z.object({
+  id: pluginId, status: z.literal("running"), source: z.literal("git"),
+  remote: z.literal(pluginGitUrl), commit: gitRevision,
+})]);
+const preview = z.tuple([z.union([z.object({ id: pluginId, outcome: z.literal("error") }), z.object({
+  id: pluginId, outcome: z.enum(["current", "update"]),
+  current: z.object({
+    currentRevision: gitRevision,
+    identity: z.object({ kind: z.literal("git"), remote: z.literal(pluginGitUrl), pluginPath: z.literal(".") }),
+  }),
+  target: z.object({ kind: z.literal("git"), commit: gitRevision }),
+})])]);
+
+async function checkUpdate(command: string, home: string) {
+  if (!isAbsolute(home)) return null;
+  const query = async (...args: string[]) => {
+    const { stdout } = await execCommand(command, ["plugin", ...args, "--home", home, "--json"],
+      { timeout: 15000, maxBuffer: 128 * 1024 });
+    return JSON.parse(stdout) as unknown;
+  };
+  let installed: string | undefined;
+  try {
+    const [{ commit }] = installation.parse(await query("ls", "agentmesh"));
+    installed = commit;
+    const [offer] = preview.parse(await query("update", "agentmesh", "--check"));
+    if (offer.outcome === "error") {
+      console.warn({ component: "agentmesh", step: "preview", code: "PREVIEW_FAILED" });
+      return { installed, offered: null };
+    }
+    if (offer.current.currentRevision !== commit ||
+        (offer.outcome === "current") !== (offer.target.commit === commit)) return null;
+    return { installed: commit, offered: offer.outcome === "update" ? offer.target.commit : "current" };
+  } catch (error) {
+    // Never log CLI output, command arguments or validation issues containing user data.
+    const code = error instanceof z.ZodError || error instanceof SyntaxError ? "INVALID_RESPONSE" : "COMMAND_FAILED";
+    console.warn({ component: "agentmesh", step: installed ? "preview" : "installation", code });
+    // A failed GitHub preview need not hide a verified local installation.
+    return installed ? { installed, offered: null } : null;
+  }
+}
+
 export function registerSetup(server: PluginServerContext, runtime: ReturnType<typeof registerBridge>) {
+  server.handle(pluginUpdateRpc, async () => ({
+    running: typeof __AGENTMESH_BUILD__ === "undefined" ? null : __AGENTMESH_BUILD__,
+    git: await checkUpdate(runtime.values?.paseoPath ?? "paseo", runtime.paseoHome),
+  }));
   server.handle(repairNodeRpc, async input => ({
     state: await runtime.repairNode(input.action === "repair" && input.confirm),
   }));

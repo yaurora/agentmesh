@@ -109,6 +109,16 @@ export const repairNodeRpc = defineRpc({
   output: z.strictObject({ state: repairState }),
 });
 
+export const pluginGitUrl = "https://github.com/yaurora/agentmesh.git";
+export const gitRevision = z.string().regex(/^[0-9a-f]{40}$/);
+export const pluginUpdateRpc = defineRpc({
+  name: "mesh.plugin-update", input: z.strictObject({}),
+  output: z.strictObject({
+    running: z.strictObject({ version: z.string(), revision: z.string().regex(/^[0-9a-f]{40}(-dirty)?$/) }).nullable(),
+    git: z.strictObject({ installed: gitRevision, offered: z.union([gitRevision, z.literal("current")]).nullable() }).nullable(),
+  }),
+});
+
 export const doctorRpc = defineRpc({
   name: "mesh.doctor", input: z.strictObject({}),
   output: z.object({ checks: z.array(z.object({ check: z.string(), ok: z.boolean(), detail: z.string(), optional: z.literal(true).optional() })) }),

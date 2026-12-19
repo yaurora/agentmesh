@@ -5,6 +5,7 @@
 ## Responsibilities
 
 - Render the five core Cockpit navigation tabs (`Cockpit`, `Overview`, `Teams`, `Machines`, `Settings`) responsively across wide desktop screens and compact mobile screens using portable React Native primitives.
+- In Agent Mesh settings, show the selected host’s installed and offered Git revisions separately from the running source build. Clear stale offers on a failed recheck, label the status unknown and direct the owner to Paseo’s **Settings → Plugins** for approval ([PA-07](../acceptance.md)).
 - Show every run's live trajectory, current durability state (`saved`, `synced`, `recoverable`, `verified`, `delivered`), plain-language failure/pause reason, and concrete actionable next step (recovery guidance on runtime, policy, router, lease, or verification blockers).
 - Keep Cockpit strictly free of secret material (tokens, private keys, `.env` secrets, raw internal IPs).
 - Preserve remote delivery progress, inbox items, and pending reviews transparently when Paseo Desktop or Mobile closes and reopens.

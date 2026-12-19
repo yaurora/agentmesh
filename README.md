@@ -24,14 +24,22 @@ Use the [two-machine validation runbook](docs/runbooks/m0.md) for #3. The isolat
 
 **Upgrading an existing Mac.** On Apple Silicon, the plugin can restart a [previously enrolled Paseo node](docs/architecture/design.md#persistent-two-mac-discovery) when its login service is gone. This applies to the dedicated, automatically detected profile on a computer that connects to a separate Hub. The plugin verifies the saved binding and certificate, keeps the original identity and permissions, and retries if the original network is offline. Explicitly configured nodes remain externally managed.
 
-On a Paseo 0.21.3 or later host with plugins enabled, enter `https://github.com/yaurora/agentmesh.git` in the Git installer or run the following commands.
+**First install.** In Paseo 0.21.3 or later, select the host where Agent Mesh should run. Open **Settings → Plugins**, enable plugins, paste `https://github.com/yaurora/agentmesh.git` into **Plugin source** and select **Install plugin**. Review the source before trusting it. Plugin code runs on that host. Your projects can live anywhere.
+
+**Update in place.** On each host, open **Settings → Plugins** and check Agent Mesh for updates. Review the change and approve or decline it. Keep the existing installation to retain settings and project grants. Once the new settings screen is installed, **Agent Mesh settings → Check for updates** shows the installed and offered Git revisions and the running build’s source revision. Source and distribution IDs come from different branches. If a check fails, reconnect and check again.
+
+The equivalent [Paseo CLI](https://paseo.sh/docs/plugins.md) commands run on the target host.
 
 ```sh
-paseo plugin install https://github.com/yaurora/agentmesh.git --ref paseo-plugin
+# First install
+paseo plugin install https://github.com/yaurora/agentmesh.git
+# Later updates
+paseo plugin update agentmesh --check
+paseo plugin update agentmesh
 paseo plugin ls agentmesh
 ```
 
-The default `paseo-plugin` branch contains the standalone package. [GitHub Actions](.github/workflows/publish-paseo.yml) updates it after [release checks](docs/architecture/design.md#standalone-packaging) pass on `feat/delivery-network-v2`. On each host with a Git installation, run `paseo plugin update agentmesh --check` to check for a new revision, then `paseo plugin update agentmesh` to review and install it.
+[GitHub Actions](.github/workflows/publish-paseo.yml) publishes the verified standalone package to the default `paseo-plugin` branch after the [release checks](docs/architecture/design.md#standalone-packaging) on `feat/delivery-network-v2`. The same URL serves every release.
 
 Use **Mesh → Settings → Run checks** to verify the connection.
 
