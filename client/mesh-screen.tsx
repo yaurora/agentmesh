@@ -162,13 +162,12 @@ function Dashboard(props: PluginScreenProps) {
 
       {privateNetwork && (tab === "Cockpit" || tab === "Machines") &&
         <Text style={detail}>Private network ready on this computer. No other machines are connected.</Text>}
-      {tab === "Cockpit" && <CockpitScreen {...props} initialGoalId={routedGoal} initialEscalationId={routedEscalation} openSettings={() => switchTo("Settings")} />}
 
       {tab === "Overview" && <>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
           <KpiTile theme={theme} compact={layout.compact} label="Mesh hosts"
             value={ready ? `${peers.length + 1} / ${peers.length + 1}` : "—"}
-            note={ready ? (peers.length ? `${peers.length} remote ${peers.length === 1 ? "host" : "hosts"} online` : "Local host online") : "Checking mesh"}
+            note={ready ? (peers.length ? `${peers.length} remote ${peers.length === 1 ? "host" : "hosts"} online` : "Local host online") : failed ? "Mesh unavailable" : "Checking mesh"}
             tone={ready ? "success" : failed ? "danger" : "warning"} />
           <KpiTile theme={theme} compact={layout.compact} label="Active sessions"
             value={String(liveSessions)}
@@ -206,7 +205,7 @@ function Dashboard(props: PluginScreenProps) {
           delegate={target => { if (mutatingLocked) return; plan(target); switchTo("Teams"); }} />
       </>}
 
-      {(tab === "Overview" || (tab === "Machines" && !ready)) && <AccentCard theme={theme}
+      {(failed || tab === "Overview" || (tab === "Machines" && !ready)) && <AccentCard theme={theme}
         tone={ready ? "success" : failed ? "danger" : "warning"}>
         <View style={row}>
           <View style={{ width: 9, height: 9, borderRadius: 5,
@@ -226,14 +225,17 @@ function Dashboard(props: PluginScreenProps) {
         </>}
         <View style={row}>
           {ready && connectionButton}
-          {(tab === "Machines" || !peers.length) && <PulseButton theme={theme} compact
+          {failed && <PulseButton theme={theme} compact primary label="Open settings" onPress={() => switchTo("Settings")} />}
+          {!failed && (tab === "Machines" || !peers.length) && <PulseButton theme={theme} compact
             label={guide ? "Close guide" : "Add a machine"} onPress={() => showGuide(!guide)} />}
           <PulseButton theme={theme} compact label={isFetching ? "Refreshing…" : "Refresh"} onPress={() => void refetch()} />
           {tab === "Overview" && !!peers.length && <PulseButton theme={theme} compact label="View machines" onPress={() => switchTo("Machines")} />}
         </View>
       </AccentCard>}
 
-      {guide && (tab === "Overview" || (tab === "Machines" && !ready)) && <ConnectGuide {...props} />}
+      {tab === "Cockpit" && <CockpitScreen {...props} initialGoalId={routedGoal} initialEscalationId={routedEscalation} openSettings={() => switchTo("Settings")} />}
+
+      {!failed && guide && (tab === "Overview" || (tab === "Machines" && !ready)) && <ConnectGuide {...props} />}
 
       {tab === "Machines" && work.length > 0 && <View style={card}>
         <MicroLabel theme={theme}>Reserved work by machine</MicroLabel>
