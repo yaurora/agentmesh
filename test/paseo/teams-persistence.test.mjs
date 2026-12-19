@@ -139,9 +139,11 @@ test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 
           return { ok: true };
         }
         if (contract.name === "mesh.task-action") {
-          assert.equal(input.action, "activity");
+          assert.ok(["activity", "exchanges"].includes(input.action));
           return { entries: [], conversation: { worker: "nova", lead: "lead", peerId: "studio",
-            meshTaskId: "m1", revision: 1, messages: [{ at: new Date().toISOString(), text: "Checking retry limits" }] } };
+            meshTaskId: "m1", revision: 1, serverId: "paseo-studio",
+            exchanges: [{ direction: "to-worker", at: new Date().toISOString() }],
+            messages: input.action === "exchanges" ? [] : [{ at: new Date().toISOString(), text: "Checking retry limits" }] } };
         }
         if (contract.name === "mesh.paired") return { peerIds: [] };
         if (contract.name === "mesh.introduce-machine") return { local: "mbp", peerId: "studio", name: "Mac Studio", service: "paseo", introducedAt: 1, introducedBy: "registry" };
@@ -156,6 +158,7 @@ test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 
     addComposerPillItem: noop, addComposerItem: noop, onNotificationOpen: noop,
   });
 
+  const opened = [];
   let root;
   t.after(async () => { await act(async () => root?.unmount()); client.clear(); dispose(); });
   const theme = {
@@ -168,7 +171,7 @@ test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 
   };
   await act(async () => {
     root = create(h(query.QueryClientProvider, { client }, h(Screen, {
-      host: { id: "mbp", label: "MacBook Pro" }, layout: { platform: "web", compact: false }, theme, params: {},
+      host: { id: "mbp", label: "MacBook Pro" }, navigation: { openAgent: ref => opened.push(ref) }, layout: { platform: "web", compact: false }, theme, params: {},
     })));
   });
 
@@ -190,7 +193,7 @@ test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 
 
   // Switch to Teams -> Persistent Teams bar + ADR-0007 conflict resolution + 4-tab Inspector
   await press("Teams");
-  await act(async () => push({
+  const snapshot = {
     tasks: [],
     runs: [{
       id: "r1", owner: "mbp", lead: "lead", workspaceId: "ws", title: "Checkout", revision: 1, total: 1, completed: 0,
@@ -201,7 +204,8 @@ test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 
         relayed: { role: "QA", peerId: "worker", phase: "Test results", state: "working", asOf: new Date().toISOString() },
       }],
     }],
-  }));
+  };
+  await act(async () => push(snapshot));
 
   await t.waitFor(async () => {
     await act(async () => { await new Promise(r => setImmediate(r)); });
@@ -216,11 +220,17 @@ test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 
   assert.doesNotMatch(text(), /Backend Engineer → Lead Architect/);
   await t.waitFor(async () => {
     await act(async () => { await new Promise(r => setImmediate(r)); });
-    assert.ok(root.root.findAllByProps({ accessibilityLabel: "QA → Backend Engineer · Test results" }).length);
+    assert.ok(root.root.findAllByProps({ accessibilityLabel: "lead → Backend Engineer" }).length);
   });
+  assert.equal(root.root.findAllByProps({ accessibilityLabel: "QA → Backend Engineer · Test results" }).length, 0);
   assert.doesNotMatch(text(), /Checking retry limits/);
   await press("Inspect session · Guard retries");
-  assert.match(text(), /Checking retry limits/);
+  await t.waitFor(async () => {
+    await act(async () => { await new Promise(r => setImmediate(r)); });
+    assert.match(text(), /Checking retry limits/);
+  });
+  await press("Open worker chat");
+  assert.deepEqual(opened, [{ agentId: "nova", serverId: "paseo-studio" }]);
   await press("Inspect assignment");
   assert.doesNotMatch(text(), /Member library|New profile/);
   await press("Back to team");
@@ -244,4 +254,8 @@ test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 
   assert.match(text(), /No verified checkpoint/);
   await press("Inspector · All");
   assert.match(text(), /Confirmed · codex/);
+  const replacement = structuredClone(snapshot);
+  replacement.runs[0].tasks[0].meshTaskId = "m2";
+  await act(async () => push(replacement));
+  assert.match(text(), /This attempt is no longer current/);
 });

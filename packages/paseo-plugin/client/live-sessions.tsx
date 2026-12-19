@@ -25,15 +25,15 @@ export function LiveSessions({ theme, host, machineNames, navigation, layout, st
     const peer = task.currentPeer ?? member.peerId;
     const key = JSON.stringify([host.id, run.id, run.lead, task.id, task.meshTaskId, task.assignmentRevision, peer, task.agentId]);
     const locked = !!stale || !!task.stale || !!task.pendingEffect;
-    const enabled = !locked && !!task.meshTaskId && task.protocol === "mcp" && !!task.agentId && !!task.assignmentRevision &&
-      (key === selected || !!task.relayed);
+    const enabled = !locked && !!task.meshTaskId && task.protocol === "mcp" && !!task.agentId && !!task.assignmentRevision;
     return [{ run, task, member, peer, key, locked, enabled }];
   }));
   const activity = useQueries({ queries: sessions.map(({ key, run, task, peer, enabled }) => ({
-    queryKey: ["agentmesh", "live", key, enabled],
+    queryKey: ["agentmesh", "live", key, enabled, key === selected],
     enabled, retry: false, gcTime: 0, refetchInterval: pollIntervalMs,
     queryFn: async () => {
-      const { conversation } = await read({ meshTaskId: task.meshTaskId!, action: "activity" });
+      const { conversation } = await read({ meshTaskId: task.meshTaskId!, action: key === selected ? "activity" : "exchanges" });
+      if (!conversation && key !== selected) return null;
       if (!conversation || conversation.worker !== task.agentId || conversation.meshTaskId !== task.meshTaskId ||
         conversation.lead !== run.lead || conversation.peerId !== peer || conversation.revision !== task.assignmentRevision)
         throw new Error("Session changed.");
@@ -46,6 +46,7 @@ export function LiveSessions({ theme, host, machineNames, navigation, layout, st
   };
   const now = Date.now();
   const recent = (at?: string) => at && Date.parse(at) <= now && now - Date.parse(at) <= windowMinutes * 60_000;
+  const exchanges = (i: number) => current(i)?.exchanges?.filter(e => recent(e.at)) ?? [];
   const index = sessions.findIndex(s => s.key === selected);
   const focused = sessions[index];
   const conversation = current(index);
@@ -71,21 +72,24 @@ export function LiveSessions({ theme, host, machineNames, navigation, layout, st
         <View style={{ ...row, gap: 14, alignItems: "stretch" }}>
           {sessions.map(({ key, task, member, peer, locked, run: owner }, i) => {
             if (owner.id !== run.id) return null;
-            // Only a verified relay identifies both ends. Reporting lines are never traffic.
-            const relay = current(i) && recent(task.relayed?.asOf) ? task.relayed : undefined;
+            const edges = exchanges(i);
             return <View key={key} style={{ flexDirection: compact ? "column" : "row", alignItems: "stretch",
-              flexGrow: 1, flexBasis: compact || relay ? "100%" : 200, gap: 6 }}>
-              {relay && <>
+              flexGrow: 1, flexBasis: compact || edges.length ? "100%" : 200, gap: 6 }}>
+              {!!edges.length && <>
                 <View style={node}>
-                  <Text style={heading}>{relay.role}</Text>
-                  <Text style={muted}>{name(relay.peerId)}</Text>
+                  <Text style={heading}>{run.lead}</Text>
+                  <Text style={muted}>Lead · {name(run.owner)}</Text>
                 </View>
-                <View accessible accessibilityLabel={relay.role + " → " + member.role + " · " + relay.phase}
-                  style={{ alignItems: "center", justifyContent: "center", padding: 6, maxWidth: compact ? undefined : 130 }}>
-                  <Text style={{ ...muted, color: colors.accent }}>{relay.phase}</Text>
-                  <Icon name={compact ? "ArrowDown" : "ArrowRight"} size={22} color={colors.accent} />
-                  <Text style={muted}>{new Date(relay.asOf).toLocaleTimeString()}</Text>
-                </View>
+                {edges.map(event => {
+                  const sent = event.direction === "to-worker";
+                  return <View key={event.direction} accessible
+                    accessibilityLabel={sent ? run.lead + " → " + member.role : member.role + " → " + run.lead}
+                    style={{ alignItems: "center", justifyContent: "center", padding: 6 }}>
+                    <Text style={{ ...muted, color: colors.accent }}>{sent ? "Follow-up" : "Update"}</Text>
+                    <Icon name={compact ? (sent ? "ArrowDown" : "ArrowUp") : (sent ? "ArrowRight" : "ArrowLeft")} size={20} color={colors.accent} />
+                    <Text style={muted}>{new Date(event.at).toLocaleTimeString()}</Text>
+                  </View>;
+                })}
               </>}
               <Pressable accessibilityRole="button" accessibilityLabel={"Inspect session · " + task.title}
                 accessibilityState={{ selected: key === selected }} onPress={() => choose(key === selected ? "" : key)}
@@ -108,14 +112,16 @@ export function LiveSessions({ theme, host, machineNames, navigation, layout, st
       <Text style={muted}>Current task</Text>
       <Text style={text}>{focused.task.title}</Text>
       <Text style={muted}>{focused.task.projectId} · {name(focused.peer)}</Text>
-      {conversation && focused.task.relayed && recent(focused.task.relayed.asOf) &&
-        <Text style={{ ...muted, color: colors.accent }}>{focused.task.relayed.role} → {focused.member.role} · {focused.task.relayed.phase}</Text>}
+      {exchanges(index).map(event => <Text key={event.direction} style={{ ...muted, color: colors.accent }}>
+        {event.direction === "to-worker" ? focused.run.lead + " → " + focused.member.role : focused.member.role + " → " + focused.run.lead}
+        {" · " + new Date(event.at).toLocaleTimeString()}
+      </Text>)}
       <Text style={heading}>Recent activity</Text>
       {!conversation && <Text style={muted}>{focused.enabled && activity[index]?.isFetching ? "Checking access…" : "Conversation unavailable"}</Text>}
       {messages?.length === 0 && <Text style={muted}>No recent messages</Text>}
       {messages?.map((m, i) => <Text key={i} selectable style={muted}>{new Date(m.at!).toLocaleTimeString()} · {m.text}</Text>)}
-      {conversation && navigation && <PulseButton theme={theme} label="Open lead chat" compact
-        onPress={() => navigation.openAgent({ agentId: conversation.lead })} />}
+      {conversation?.serverId && navigation && <PulseButton theme={theme} label="Open worker chat" compact
+        onPress={() => navigation.openAgent({ agentId: conversation.worker, serverId: conversation.serverId })} />}
       <PulseButton theme={theme} compact label="Inspect assignment" disabled={focused.locked}
         onPress={() => inspect?.(focused.run.id, focused.task.id)} />
     </View>}
