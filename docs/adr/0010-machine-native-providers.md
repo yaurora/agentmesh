@@ -14,6 +14,10 @@ Each machine declares its providers, their readiness, models and modes. The rece
 
 Usage and cost come from the executing machine's reports for each attempt. The requested provider and model are shown beside the ones that actually ran; anything unreported is labeled unknown.
 
+### Unattended dispatch · accepted design target
+
+An owner cannot answer concurrent tool prompts across machines. Before placement and again at launch or resume, require a verified non-interactive mode within the project grant, receiver policy and any member constraints. An interactive-only or unknown executor is ineligible. If none qualifies, block that task and explain the constraint. Refuse unexpected prompts without leaving a pending human tool request. This does not grant unrestricted access or replace approval for protected external effects.
+
 ## Consequences
 
 - Launches no longer depend on per-provider gateway integration. The Codex routing patch is removed; the peer-binding patch is still required.

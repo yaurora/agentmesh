@@ -8,7 +8,7 @@ I work across several machines that are all in my Paseo app. I want one agent te
 
 ## Solution
 
-Machines in one Paseo app connect automatically; adding a host to the app is the only trust decision. Each machine declares what it can do. A team is a persistent entity in replicated team state with members, a lead and report lines, process, tools, skills and memory. It can be assigned to several projects. A team member is one identity that can run several sessions at once on different machines with different providers. Members either pin machines or are placed automatically by capability. Repositories are identified by their Git remote, not their path, and every session works in its own worktree. Code moves between machines as Git commits, artifacts as verified files and context as team state. Agents run on each machine's own providers without an LLM gateway.
+Machines in one Paseo app connect automatically; adding a host establishes a relationship only. Project access and execution require separate grants. Each machine declares what it can do. A team is a persistent entity in replicated team state with members, a lead and report lines, process, tools, skills and memory. It can be assigned to several projects. A team member is one identity that can run several sessions at once on different machines with different providers. Members either pin machines or are placed automatically by capability. Repositories are identified by their Git remote, not their path, and every session works in its own worktree. Code moves between machines as Git commits, artifacts as verified files and context as team state. Agents run on each machine's own providers without an LLM gateway.
 
 ## User Stories
 
@@ -35,7 +35,7 @@ Machines in one Paseo app connect automatically; adding a host to the app is the
 21. As an owner, I want my `paseo-agent-team` teams imported, so that I do not rebuild them by hand.
 22. As an owner, I want a team edit during a run to leave approved work unchanged, so that a change never silently alters what I approved.
 23. As an owner, I want to rename any node and restore its reported name without changing its verified identity.
-24. As an owner, I want to spot available nodes and manage connections, approved projects and skills from the selected node.
+24. As an owner, I want to spot available nodes and manage connections and skills on the node, see which executors can run unattended and open a linked project to change access.
 25. As a lead, I want reusable member profiles and an org chart so I can customize a team without rebuilding it for each project.
 26. As a lead, I want a live graph of tasks, machines and recent exchanges so I can see who is working together and inspect an authorized conversation.
 
@@ -43,7 +43,7 @@ Machines in one Paseo app connect automatically; adding a host to the app is the
 
 ### Machines and capabilities
 
-**Approved Machines view.** Follow the [Machines frames](../design/README.md) and [state rules](mesh-team-redesign.md#product-surfaces). The hub-free spike was retired by ADR-0012. Show local, connected, available and offline states distinctly. Discover within the eligible set. Select a node to inspect identity, connect or disconnect, edit approved project and skill assignments, or explicitly remove it. Discover nodes refreshes the map and focuses a newly available candidate once. Keep the current selection if no new candidate appears. Stage edits to the selected machine’s approved projects and skills together. Cancel discards the draft. Save changes validates the current selection before applying it. When the project list is unavailable, only skills may change. Previously assigned skills that are no longer advertised remain visible for removal. Disconnect retains membership. Removal revokes future exchange and removes the node from the normal map.
+**Approved Machines view.** Follow the [Machines frames](../design/README.md) and [state rules](mesh-team-redesign.md#product-surfaces). The hub-free spike was retired by ADR-0012. Show local, connected, available and offline states distinctly. Discover within the eligible set. Select a node to inspect identity, connect or disconnect, inspect executors and linked projects, edit skills, or explicitly remove it. Discover nodes refreshes the map and focuses a newly available candidate once. Keep the current selection if no new candidate appears. Project links open the project access editor. Cancel discards the skill draft. Save skills validates the selected machine without changing any grants. Previously assigned skills that are no longer advertised remain visible for removal. Disconnect retains membership. Removal revokes future exchange and removes the node from the normal map.
 
 Keep friendly names personal to the viewer and keyed by verified peer ID. Apply a saved name consistently across map, roster, live graph and task views. Cancel leaves the prior name intact. Restore uses the reported name. Keep the reported name and verified ID inspectable even for duplicate labels. No label changes the host, route or permissions.
 
@@ -94,7 +94,7 @@ Keep friendly names personal to the viewer and keyed by verified peer ID. Apply 
 ### Providers and launch modes
 
 - Follow [ADR-0010](../adr/0010-machine-native-providers.md). Sessions run on the executing machine's Paseo providers with its own credentials. No launch wrap, trust zone or gateway setting exists.
-- Choose a member's launch mode in this order unless the member sets one: the provider's reviewed automatic mode, such as Codex Auto-review or Claude Auto, then its default mode. Unattended modes such as Full Access are used only when the member explicitly allows them. Provider permission prompts reach the owner through Paseo and notify the lead.
+- Members may express an executor preference. Automatic placement considers only eligible, authorized, unattended executors. If the required executor needs interaction, block the task with the reason and links to the machine and project. Never request a one-off approval or silently broaden privileges.
 - Usage and cost come from the executing machine for each attempt. Unreported values are unknown.
 
 ### Authority

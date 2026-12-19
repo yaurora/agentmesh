@@ -29,6 +29,33 @@ Feature: Pulse Mesh in Paseo
     And returning preserves selection without a second host header, goal form or machine setup toolbar
     And a project without evidence has no invented completion or backup percentage
 
+  @UI-01 @J5 @FR-11.1 @visual
+  Scenario Outline: Bind a repository without granting access
+    Given a connected machine with access to a different project
+    When I use Add project to <action>
+    Then the project overview shows the bound repository with no machine grants
+    And I can inspect tasks and evidence without creating a team
+    Examples:
+      | action                          |
+      | link an existing Git repository  |
+      | clone a Git repository           |
+      | initialize a new local repository |
+
+  @UI-01 @J5 @FR-11.1 @visual
+  Scenario: Access is edited in the project and enforced by both sides
+    Given Checkout grants Build Mac repository access only
+    When I inspect Checkout on Build Mac in Machines
+    Then its project link opens Checkout and the machine cannot run tasks for it
+    When I enable task execution in Checkout but the receiving machine denies execution
+    Then no task starts and the machine restriction is shown
+
+  @TM-06 @FR-7.3 @FR-10.6 @visual
+  Scenario: A required executor cannot run unattended
+    Given an authorized machine where the only permitted executor requires interaction
+    When Mesh evaluates the task
+    Then the task is blocked with its machine and reason and no tool approval prompt
+    And other eligible tasks can continue without granting unrestricted access
+
   @UI-02 @J5 @FR-11.2 @paseo
   Scenario: Contribute Mesh tasks to Explorer only
     Given the Agent Mesh client is installed
@@ -93,8 +120,9 @@ Feature: Pulse Mesh in Paseo
   @UI-07 @J7 @FR-11.4 @visual
   Scenario: Manage a verified node in one inspector
     Given an eligible disconnected machine and an unapproved project
-    When I connect the machine and assign an approved project and available skill
-    Then the assignments affect only the selected machine and grant no unapproved access
+    When I connect the machine and assign an available skill
+    Then the skill affects only the selected machine and grants no project access
+    And I can inspect executor readiness and linked projects without editing grants in Machines
     When I disconnect the machine
     Then membership remains but new work cannot be sent
     When I explicitly remove the machine
@@ -125,8 +153,8 @@ Feature: Pulse Mesh in Paseo
   Scenario: Keep everyday settings small and defaults safe
     Given a host with saved defaults and no unattended launch consent
     When I open Settings
-    Then the initial controls cover only agent defaults, tool requests and notifications
-    And advanced settings are collapsed and node assignments remain in Machines
+    Then I see only Notifications, collapsed Advanced and About Agent Mesh
+    And there is no global agent selector, project assignment or tool approval policy
     When I enter an invalid advanced override
     Then validation prevents saving and existing defaults and permissions are unchanged
 
