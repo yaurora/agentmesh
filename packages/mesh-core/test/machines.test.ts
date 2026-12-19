@@ -3,8 +3,17 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { AgentMeshClient, MeshMachines, PeerLinks, startInspectionBridge } from "../src/index.js";
+import { AgentMeshClient, MeshMachines, MeshTaskStore, PeerLinks, startInspectionBridge, TaskCoordinator } from "../src/index.js";
 import { startNode, MemoryHost } from "./seam.js";
+
+async function legacyShare(a: Awaited<ReturnType<typeof meshPair>>["a"], projects: string[]) {
+  const row = {
+    local: a.local, peerId: a.remote, service: "paseo", localService: "paseo", phase: "accepted",
+    requestId: crypto.randomUUID(), level: "unattended", name: a.remote, projects, history: [],
+  };
+  await writeFile(join(a.dir, "peer-links.json"), JSON.stringify([row]), { mode: 0o600 });
+  return PeerLinks.open(a.client, "paseo", a.dir);
+}
 
 async function meshPair(t: TestContext) {
   const mk = async (local: string, remote: string) => {
@@ -26,7 +35,7 @@ async function meshPair(t: TestContext) {
     });
     t.after(() => bridge.close());
     const tokenFile = await import("node:fs/promises").then(fs => fs.readFile(join(dir, "bridge.token"), "utf8"));
-    return { dir, local, remote, node, client, machines, bridge, target: { port: bridge.address.port, token: tokenFile } };
+    return { dir, local, remote, node, client, machines, bridge, host, target: { port: bridge.address.port, token: tokenFile } };
   };
   const a = await mk("alpha", "beta");
   const b = await mk("beta", "alpha");
@@ -35,7 +44,7 @@ async function meshPair(t: TestContext) {
   return { a, b };
 }
 
-test("unintroduced peers are denied at the bridge, then admitted across all local projects once introduced", async t => {
+test("introduction admits a machine but only receiver grants expose projects", async t => {
   const { a, b } = await meshPair(t);
   assert.equal(a.machines.admits("beta"), false);
   assert.deepEqual(a.machines.projectsFor("beta"), []);
@@ -49,7 +58,9 @@ test("unintroduced peers are denied at the bridge, then admitted across all loca
   await b.machines.introduce({ local: "beta", peerId: "alpha", serverId: "srv-alpha", name: "Alpha", service: "paseo", method: "registry" });
 
   assert.equal(a.machines.admits("beta"), true);
-  assert.deepEqual(a.machines.projectsFor("beta"), ["alpha", "beta"]);
+  assert.deepEqual(a.machines.projectsFor("beta"), []);
+  await a.machines.configure({ local: "alpha", peerId: "beta", projects: ["alpha"] });
+  assert.deepEqual(a.machines.projectsFor("beta"), ["alpha"]);
   assert.equal(b.machines.admits("alpha"), true);
   const caps = await a.client.callMcp("beta", "paseo", "mesh_node_info", {}) as any;
   assert.equal(caps.runtime, "memory");
@@ -125,10 +136,8 @@ test("removal survives stale notification acceptance, reload and registry reconn
 test("clearing removal cannot revive an accepted legacy link before fresh introduction", async t => {
   const { a } = await meshPair(t);
   await a.machines.stop();
-  const legacyLinks = await PeerLinks.open(a.client, "paseo", a.dir);
+  const legacyLinks = await legacyShare(a, ["legacy"]);
   t.after(() => legacyLinks.stop());
-  t.mock.method(legacyLinks, "admits", () => true);
-  t.mock.method(legacyLinks, "projectsFor", () => ["legacy"]);
   const machines = await MeshMachines.open(a.client, "paseo", a.dir, { legacyLinks });
   assert.equal(machines.admits("beta"), true);
   const peer = { local: "alpha", peerId: "beta" };
@@ -143,6 +152,8 @@ test("clearing removal cannot revive an accepted legacy link before fresh introd
   assert.deepEqual(reopened.projectsFor("beta"), []);
   await reopened.introduce(peer);
   assert.equal(reopened.admits("beta"), true);
+  assert.deepEqual(reopened.projectsFor("beta"), []);
+  assert.deepEqual(legacyLinks.projectsFor("beta"), []);
 });
 
 test("oversized removal replies and persistence overflow cannot publish draft membership", async t => {
@@ -208,4 +219,123 @@ test("disconnection survives automatic introduction and scoped assignments canno
   await a.machines.remove(peer);
   await assert.rejects(a.machines.configure({ ...peer, disconnected: false }));
   assert.equal(a.machines.admits("beta"), false);
+});
+
+test("introduction cannot widen a caller's legacy share to a different peer's project", async t => {
+  const { a } = await meshPair(t);
+  await a.machines.stop();
+  const legacyLinks = await legacyShare(a, ["beta"]);
+  t.after(() => legacyLinks.stop());
+  const machines = await MeshMachines.open(a.client, "paseo", a.dir, {
+    legacyLinks, getLocalProjects: () => ["alpha", ...legacyLinks.sharedProjects()],
+  });
+  t.after(() => machines.stop());
+  const peer = { local: "alpha", peerId: "beta" };
+  await machines.introduce(peer);
+  assert.deepEqual(machines.projectsFor("beta"), ["beta"]);
+  assert.deepEqual(legacyLinks.sharedProjects(), ["beta"]);
+  await machines.configure({ ...peer, projects: [] });
+  assert.deepEqual(machines.projectsFor("beta"), []);
+  assert.deepEqual(legacyLinks.sharedProjects(), []);
+  await assert.rejects(legacyLinks.allowsUnattended({ ...peer, service: "paseo" }, "beta"), { code: "FORBIDDEN" });
+  await machines.remove(peer);
+  await machines.clearRemoval("alpha", "beta");
+  await machines.introduce(peer);
+  assert.deepEqual(machines.projectsFor("beta"), []);
+});
+
+test("a conflicting installation cannot inherit a project's grant, and revocation works while the peer sleeps", async t => {
+  const { a } = await meshPair(t);
+  const peer = { local: "alpha", peerId: "beta" };
+  await a.machines.introduce({ ...peer, serverId: "original" });
+  await a.machines.configure({ ...peer, projects: ["alpha"] });
+  await assert.rejects(a.machines.introduce({ ...peer, serverId: "different" }), { code: "FORBIDDEN" });
+  a.node.catalog.mcp = [];
+  await a.client.refresh();
+  await a.machines.configure({ ...peer, projects: [] });
+  await assert.rejects(a.machines.configure({ ...peer, projects: ["beta"] }), { code: "FORBIDDEN" });
+  assert.deepEqual(a.machines.projectsFor("beta"), []);
+});
+
+test("a bridge bearer without an authenticated peer cannot read scoped projects", async t => {
+  const { a } = await meshPair(t);
+  const response = await fetch("http://127.0.0.1:" + a.target.port + "/mcp", {
+    method: "POST", headers: { authorization: "Bearer " + a.target.token, "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "mesh_list_projects" } }),
+  });
+  assert.equal(response.status, 403);
+});
+
+test("inspection cannot return a project revoked during host lookup", async t => {
+  const { a, b } = await meshPair(t);
+  const peer = { local: "beta", peerId: "alpha" };
+  await b.machines.introduce(peer);
+  await b.machines.configure({ ...peer, projects: ["alpha"] });
+  t.mock.method(b.host, "listProjects", async () => {
+    await b.machines.configure({ ...peer, projects: [] });
+    return [{ projectId: "alpha", name: "alpha" }];
+  });
+  await assert.rejects(a.client.callMcp("beta", "paseo", "mesh_list_projects", {}), { code: "FORBIDDEN" });
+});
+
+test("a revoked project invalidates recovery preflight while the receiver verifies the base", async t => {
+  const { a } = await meshPair(t);
+  const peer = { local: "alpha", peerId: "beta" };
+  await a.machines.introduce(peer);
+  await a.machines.configure({ ...peer, projects: ["alpha"], executionProjects: ["alpha"] });
+  const tasks = new TaskCoordinator({
+    client: a.client, host: a.host, store: await MeshTaskStore.open(a.dir), serviceName: "paseo",
+    access: a.machines, allowedProjectIds: ["alpha"],
+    recovery: [{ peerId: "beta", projectId: "alpha", repositoryId: "repo", mode: "portable" }],
+  });
+  t.after(() => tasks.stop());
+  t.mock.method(a.host, "hasCommit", async () => {
+    await a.machines.configure({ ...peer, projects: [] });
+    return true;
+  });
+  await assert.rejects(tasks.receive("beta", "mesh_check_team", {
+    meshTaskId: "preflight", assignment: { runId: crypto.randomUUID(), taskId: "task", revision: 1 },
+    projectId: "alpha", repositoryId: "repo", base: "a".repeat(40), provider: "model", portable: true,
+  }), { code: "FORBIDDEN" });
+  assert.deepEqual(a.host.created, []);
+  assert.deepEqual(a.host.spawns, []);
+});
+
+test("ambiguous legacy services cannot combine separate grants for one caller", async t => {
+  const { a } = await meshPair(t);
+  await a.machines.stop();
+  const rows = ["alpha", "beta"].map(service => ({
+    local: "alpha", peerId: "beta", service, localService: "paseo", phase: "accepted",
+    requestId: crypto.randomUUID(), level: "unattended", name: "beta", projects: [service], history: [],
+  }));
+  await writeFile(join(a.dir, "peer-links.json"), JSON.stringify(rows), { mode: 0o600 });
+  const links = await PeerLinks.open(a.client, "paseo", a.dir);
+  t.after(() => links.stop());
+  assert.deepEqual(links.projectsFor("beta"), []);
+  assert.equal(links.admits("beta"), false);
+  assert.deepEqual(links.sharedProjects(), []);
+});
+
+test("MS03-04: read access cannot start work, and restoring a share never restores its execution grant", async t => {
+  const { a } = await meshPair(t);
+  const peer = { local: "alpha", peerId: "beta" };
+  await a.machines.introduce(peer);
+  const config = { client: a.client, host: a.host, store: await MeshTaskStore.open(a.dir), serviceName: "paseo",
+    access: a.machines, allowedProjectIds: ["alpha"] };
+  const tasks = new TaskCoordinator(config);
+  t.after(() => tasks.stop());
+  const launch = (id: string) => tasks.receive("beta", "mesh_spawn_agent", {
+    meshTaskId: id, projectId: "alpha", title: "Build", prompt: "Run", createWorktree: { action: "branch-off" },
+  });
+  await a.machines.configure({ ...peer, projects: ["alpha"] });
+  assert.deepEqual(a.machines.projectsFor("beta"), ["alpha"]);
+  await assert.rejects(launch("read"), { code: "FORBIDDEN" });
+  assert.deepEqual(a.host.created, []);
+  const permit = { ...peer, executionProjects: ["alpha"] };
+  await a.machines.configure(permit);
+  await launch("confirmed");
+  await a.machines.configure({ ...peer, projects: [] });
+  await a.machines.configure({ ...peer, projects: ["alpha"] });
+  await assert.rejects(launch("revoked"), { code: "FORBIDDEN" });
+  assert.equal(a.host.spawns.length, 1);
 });

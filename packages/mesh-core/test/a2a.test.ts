@@ -372,3 +372,86 @@ test("reconciliation notices a peer resolving input without waking twice for the
   assert.deepEqual(methods, ["SendMessage", "GetTask", "GetTask"]);
   assert.equal(host.wakeups.length, 2);
 });
+
+test("MS06-04/07: a sender's A2A message ID binds the original instructions", async t => {
+  const peer = await backend(t);
+  const submit = async (params: ReturnType<typeof send>) => {
+    const response = await rpc(peer, "SendMessage", params);
+    assert.equal(response.status, 200);
+    return JSON.parse(await response.text()).result.task.id;
+  };
+  const id = await submit(send());
+  assert.equal(await submit(send()), id);
+  const before = peer.tasks.store.get(id);
+  assert.ok(before);
+  const changed = send();
+  changed.message.parts[0]!.text = "Replace the original work";
+  assert.equal((await rpc(peer, "SendMessage", changed)).status, 409);
+  assert.deepEqual(peer.tasks.store.get(id), before);
+  assert.equal(peer.host.spawns.length, 1);
+});
+
+test("MS06-06: a lost first A2A response stays tied to one durable operation across restart", async t => {
+  let sends = 0;
+  const node = await external(t, async (req, res) => {
+    for await (const _ of req) { /* request accepted */ }
+    sends++;
+    res.writeHead(503).end();
+  });
+  const request = { ...input, idempotencyKey: "delegation-1" };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const store = await MeshTaskStore.open(node.dataDir);
+    const tasks = new TaskCoordinator({ store, host: new MemoryHost(), client: node.client, allowedProjectIds: [], serviceName: "coding" });
+    const outbound = new A2AClient(node.client, tasks);
+    try {
+      await assert.rejects(outbound.call(request, "caller"));
+      assert.equal(store.list().length, 1);
+      assert.equal(store.list()[0]?.state, "submitted");
+      assert.ok(store.list()[0]?.requestDigest);
+      await assert.rejects(outbound.call({ ...request, prompt: "different" }, "caller"), { code: "CONFLICT" });
+    } finally { outbound.dispose(); tasks.stop(); }
+  }
+  assert.equal(sends, 1);
+});
+
+test("MS06-06: concurrent keyless A2A calls cannot duplicate an unconfirmed launch", async t => {
+  let sends = 0;
+  const node = await external(t, async (req, res) => {
+    for await (const _ of req) { /* request accepted */ }
+    sends++;
+    res.writeHead(503).end();
+  });
+  const store = await MeshTaskStore.open(node.dataDir);
+  const tasks = new TaskCoordinator({ store, host: new MemoryHost(), client: node.client, allowedProjectIds: [], serviceName: "coding" });
+  const outbound = new A2AClient(node.client, tasks);
+  try {
+    await Promise.allSettled([outbound.call(input, "caller"), outbound.call(input, "caller")]);
+    assert.equal(sends, 1);
+    assert.equal(store.list().length, 1);
+  } finally { outbound.dispose(); tasks.stop(); }
+});
+
+test("MS06-06: an A2A discovery failure permits the original key to be sent once after recovery", async t => {
+  let sends = 0;
+  const node = await external(t, async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    sends++;
+    res.end(JSON.stringify({ jsonrpc: "2.0", id: JSON.parse(body).id, result: {
+      task: { id: "receipt", contextId: "job", status: { state: "TASK_STATE_COMPLETED" } },
+    } }));
+  });
+  const store = await MeshTaskStore.open(node.dataDir);
+  const tasks = new TaskCoordinator({ store, host: new MemoryHost(), client: node.client, allowedProjectIds: [], serviceName: "coding" });
+  const outbound = new A2AClient(node.client, tasks);
+  const submit = () => outbound.call({ ...input, idempotencyKey: "same" }, "caller");
+  try {
+    const path = "/mesh/builder/a2a/coding";
+    const target = node.a2a.get(path)!;
+    node.a2a.delete(path);
+    await assert.rejects(submit());
+    node.a2a.set(path, target);
+    assert.deepEqual(await submit(), await submit());
+    assert.equal(sends, 1);
+  } finally { outbound.dispose(); tasks.stop(); }
+});

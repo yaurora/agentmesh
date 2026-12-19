@@ -18,6 +18,7 @@ const colors = { surface0: "#111", surface1: "#222", surface2: "#333", foregroun
 
 function install(t, authorityStatus, peers = []) {
   const parts = new Map();
+  const subscriptions = [];
   const calls = [];
   let notify, push, root, status = "live";
   const opened = [];
@@ -34,6 +35,7 @@ function install(t, authorityStatus, peers = []) {
       useSubscription(contract, input, onEvent) {
         if (contract.name === "mesh.anchor.events") return { status };
         assert.equal(contract.name, "mesh.events");
+        subscriptions.push(contract.input.parse(input));
         push = (tasks, runs, version) => onEvent(contract.event.parse({ tasks, runs, ...version }));
         return { status };
       },
@@ -96,7 +98,7 @@ function install(t, authorityStatus, peers = []) {
     assert.equal(notify, undefined);
   });
   return {
-    calls, opened, notify, connection(value) { status = value; },
+    calls, opened, notify, subscriptions, connection(value) { status = value; },
     send: (tasks, runs, version) => act(async () => push(tasks, runs, version)),
     async show(id, compact = false, extra = {}) {
       const Component = typeof id === "string" ? parts.get(id) : id;
@@ -576,4 +578,25 @@ for (const compact of [true, false]) test("named machines and the selected attem
   assert.match(text(view), /Confirmed · pi/);
   await press(view, "Machine identity");
   assert.match(text(view), /Peer ID · builder/);
+});
+
+test("MS10-04: a closed task stream resubscribes and accepts an unchanged reconnect snapshot", async t => {
+  const ui = install(t);
+  const version = { streamId: crypto.randomUUID(), revision: 6 };
+  const view = await ui.show("mesh-tasks", true);
+  await ui.send([task], [], version);
+  assert.match(text(view), /Check changes/);
+  ui.connection("closed");
+  await ui.show("mesh-tasks", true);
+  assert.doesNotMatch(text(view), /Check changes/);
+  await t.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    assert.notDeepEqual(ui.subscriptions.at(-1), ui.subscriptions[0]);
+  }, { timeout: 2500 });
+  ui.connection("live");
+  await ui.show("mesh-tasks", true);
+  await ui.send([task], [], { ...version, revision: 5 });
+  assert.doesNotMatch(text(view), /Check changes/);
+  await ui.send([task], [], version);
+  assert.match(text(view), /Check changes/);
 });

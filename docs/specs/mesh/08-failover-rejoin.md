@@ -44,6 +44,10 @@ Report recoverability separately from current ability to take over. Re-evaluate 
 
 Hands fenced Epoch `N + 1` completions and rejoined candidate branches (`MS08`) to [09 — Independent Verification & Delivery](09-verification-delivery.md).
 
+### Local implementation boundary · 2026-12-20
+
+Enforce the earlier of signed expiry and a local monotonic deadline. A failed native stop leaves the attempt fenced with its slot occupied. Retry stopping while healthy siblings renew independently. A failed stop cannot be reported as confirmed. The local stop queue is not a durable process supervisor. The fixed witness harness cannot establish production election safety.
+
 ## Acceptance Cases
 
 - **`MS08-01` (`positive` — Simultaneous whole-host loss takeover by authorized survivors):** Physical host running creator, enrollment/control, original router, Anchor, and milestone store disappears mid-run while independent survivors satisfy all four takeover prerequisites (`recoverable` closure, trusted backup router/network, movable decision authority, eligible executor) -> Epoch increments without manual reconfiguration and resumes from the last confirmed milestone without original host or disk.

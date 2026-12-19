@@ -148,6 +148,7 @@ async function mount(t, { compact = false, snapshot = {}, state = {}, notificati
   });
   return {
     all, button, press, fill, calls, copies, route,
+    async close() { await act(async () => tree.unmount()); tree = undefined; client.clear(); },
     text: () => all("Text").map(node => node.children.join("")).join(" "),
     inputs: name => calls.filter(([rpc]) => rpc === name).map(([, input]) => input),
     async lock(reason) {
@@ -515,3 +516,19 @@ for (const compact of [false, true]) {
     });
   }
 }
+
+test("MS10-04/06: reopened Cockpit reads the same checkpoint and inbox without claiming takeover", async t => {
+  const milestone = { attemptId: crypto.randomUUID(), epoch: 3, seq: 4, headSha: head,
+    baseSha: baseCommit, bundleDigest: digest, ref: "refs/agentmesh/attempts/g/t/a", pushedAt: 5 };
+  const projection = { snapshot: { openEscalations: [escalation] }, state: { tasks: [{ ...task, latestMilestone: milestone }] } };
+  for (const compact of [false, true]) {
+    const ui = await mount(t, { ...projection, compact });
+    await ui.press("Delivery details");
+    assert.match(ui.text(), /Milestone #4/);
+    assert.match(ui.text(), /Clarify scope/);
+    assert.match(ui.text(), /Whole-host takeover blocked/);
+    assert.match(ui.text(), /Independent restore unconfirmed/);
+    assert.doesNotMatch(ui.text(), /Verified independently|Ready for takeover/);
+    await ui.close();
+  }
+});

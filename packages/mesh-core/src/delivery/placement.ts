@@ -81,7 +81,8 @@ export async function recommendWorkers(client: AgentMeshClient, request: Placeme
   // The inspected host may have changed while downstream MCP calls were in flight.
   const current = client.snapshot({ type: "mcp", ...(input.labels && { labels: input.labels }) });
   if (!current.ready || current.localPeerId !== snapshot.localPeerId ||
-      workers.some(w => !current.peers.some(p => p.peerId === w.peerId && p.services.some(s => s.name === service)))) {
+      workers.some(w => (eligible && !eligible(current.localPeerId, w.peerId, service)) ||
+        !current.peers.some(p => p.peerId === w.peerId && p.services.some(s => s.name === service)))) {
     throw new MeshError("UNREADY", "Mesh identity or eligibility changed. Refresh the worker search.");
   }
   workers.sort((a, b) => {

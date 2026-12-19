@@ -1,3 +1,4 @@
+import { useRetryClosed } from "./reconnect";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useRpc, useSubscription, type PluginSurfaceProps } from "@getpaseo/plugin/client";
@@ -41,14 +42,15 @@ type AnchorSubscriptionSnapshot = {
 export function useAnchorEvents(hostId: string) {
   const [snapshot, setSnapshot] = useState<AnchorSubscriptionSnapshot>();
 
-  const { status } = useSubscription(anchorEvents, {}, event => {
+  const [generation, setGeneration] = useState(0);
+  const { status } = useSubscription(anchorEvents, { generation }, event => {
     setSnapshot(previous => {
       const prior = previous?.hostId === hostId ? previous : undefined;
       if (prior?.streamId && (!event.streamId || event.revision === undefined || prior.retired.includes(event.streamId))) {
         return previous;
       }
       if (prior && prior.streamId === event.streamId && prior.revision !== undefined &&
-          event.revision <= prior.revision) {
+          (event.revision < prior.revision || (event.revision === prior.revision && !prior.disconnected))) {
         return previous;
       }
       const retired = prior?.streamId && prior.streamId !== event.streamId
@@ -72,6 +74,7 @@ export function useAnchorEvents(hostId: string) {
     }
   }, [status, hostId]);
 
+  const retry = useRetryClosed(status, generation, setGeneration);
   const current = snapshot?.hostId === hostId ? snapshot : undefined;
   const disconnected = status === "error" || status === "closed" || Boolean(current?.disconnected);
   const live = status === "live" && Boolean(current?.event) && !current?.disconnected;
@@ -81,6 +84,7 @@ export function useAnchorEvents(hostId: string) {
   const role: AnchorRole | undefined = event?.role;
 
   return {
+    retry,
     status,
     disconnected,
     live,
@@ -258,6 +262,7 @@ export function CockpitScreen({
         <StaleLockBanner
           theme={theme}
           lastConfirmed={live.lastConfirmed}
+          onRetry={live.retry}
           detail={live.anchorStatus === "unreachable"
             ? "Delivery Anchor is unreachable. Escalation approvals and worker fleet actions are locked."
             : "Anchor subscription disconnected. Operator controls are locked until reconnection is verified."}
@@ -483,6 +488,9 @@ export function CockpitScreen({
             <GoalInspector
               theme={theme}
               goalState={goalStateQuery.data}
+              observedAt={goalStateQuery.dataUpdatedAt}
+              route={live.nodeNetwork?.status}
+              workers={live.anchorReady && !workersQuery.isError ? workersQuery.data?.workers : undefined}
               loading={goalStateQuery.isLoading}
               error={goalStateQuery.isError ? errorMessage(goalStateQuery.error, "Failed to read goal state.") : undefined}
               mutatingLocked={mutatingLocked}

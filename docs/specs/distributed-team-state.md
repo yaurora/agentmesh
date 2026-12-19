@@ -71,6 +71,10 @@ A resolution is a team-state record that names the proposals it supersedes. Only
 - Preserve ADR-0005 and existing work reservations. Replication must not grant authority, dispatch tasks, issue approvals, transfer ownership or replay external effects. If ownership is uncertain, protected actions stay blocked.
 - Prefer an established replication library if it meets these behaviors, scope-per-unit replication, per-change author signatures and runtime boundaries. No library, wire format or conflict-resolution UI is selected by this spec.
 
+## Local publication checks
+
+Race two saves based on the same revision. Only one may succeed. Inject a storage failure during a local edit and remote import. Neither edit may appear in exports, notifications, or a subsequent successful save after reopen. The tests in `team-state.test.ts` and `teams-persistence.test.mjs` exercise these local boundaries. Partition convergence and physical-host recovery remain separate acceptance criteria.
+
 ## Testing Decisions
 
 Use the existing in-process mesh and host seam, following peer discovery, task recovery and protected-run tests. Exercise the public state and peer interfaces, not a library's internal clocks, database tables or message order.

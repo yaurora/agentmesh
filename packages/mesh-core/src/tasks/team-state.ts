@@ -2,11 +2,11 @@ import {
   createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, verify,
 } from "node:crypto";
 import { lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { AgentMeshClient } from "../client/discovery.js";
 import { MeshError } from "../client/errors.js";
-import type { PeerAccess } from "../mcp/access.js";
+import { receiverDecision, type PeerAccess } from "../mcp/access.js";
 import { checkOwnerOnly } from "../windows-acl.js";
 
 const peerIdSchema = z.string().regex(/^[\w-]{1,128}$/);
@@ -30,7 +30,7 @@ const persistedReplicaSchema = z.strictObject({
   changes: z.array(teamStateChangeSchema),
   acknowledgements: z.record(changeIdSchema, z.array(peerIdSchema)),
   peerKeys: z.record(peerIdSchema, z.string()),
-  quarantineDecisions: z.record(changeIdSchema, z.enum(["accepted", "rejected"])),
+  quarantineDecisions: z.record(changeIdSchema, z.enum(["accepted", "rejected", "pending"])),
 });
 
 const syncRequestSchema = z.strictObject({
@@ -48,6 +48,14 @@ const syncReplySchema = z.strictObject({
 
 export type TeamStateChange = z.infer<typeof teamStateChangeSchema>;
 export type TeamStateKind = z.infer<typeof kindSchema>;
+
+type LocalChange = {
+  scope: string;
+  kind: TeamStateKind;
+  payload: Record<string, unknown>;
+  parents?: string[] | undefined;
+  recordedAt?: number | undefined;
+};
 
 export interface FieldConflict {
   entityId: string;
@@ -137,10 +145,10 @@ export class TeamStateReplica {
   private readonly storePath: string;
   private readonly access: PeerAccess;
   private readonly scopes: Set<string>;
-  private readonly changes = new Map<string, TeamStateChange>();
-  private readonly acks = new Map<string, Set<string>>();
-  private readonly peerKeys = new Map<string, string>();
-  private readonly quarantineDecisions = new Map<string, "accepted" | "rejected">();
+  private changes = new Map<string, TeamStateChange>();
+  private acks = new Map<string, Set<string>>();
+  private peerKeys = new Map<string, string>();
+  private quarantineDecisions = new Map<string, "accepted" | "rejected" | "pending">();
   private readonly listeners = new Set<(scope: string) => void>();
   private writes = Promise.resolve();
 
@@ -197,13 +205,23 @@ export class TeamStateReplica {
     return [...(this.acks.get(changeId) ?? [])].sort();
   }
 
-  private persist(notifyScope?: string) {
+  // Never expose the draft to readers, subscribers or another writer before rename succeeds.
+  private commit<T>(notifyScope: string | undefined, apply: (draft: TeamStateReplica) => T) {
     const next = this.writes.then(async () => {
+      const draft = new TeamStateReplica({
+        localPeerId: this.localPeerId, dataDir: dirname(this.storePath), access: this.access, scopes: [...this.scopes],
+      }, { publicKeyPem: this.publicKeyPem, privateKeyPem: this.privateKeyPem });
+      draft.changes = new Map(this.changes);
+      draft.acks = structuredClone(this.acks);
+      draft.peerKeys = new Map(this.peerKeys);
+      draft.quarantineDecisions = new Map(this.quarantineDecisions);
+      const result = apply(draft);
+      if (!draft.dirty) return result;
       const payload = persistedReplicaSchema.parse({
-        changes: [...this.changes.values()],
-        acknowledgements: Object.fromEntries([...this.acks.entries()].map(([k, v]) => [k, [...v]])),
-        peerKeys: Object.fromEntries(this.peerKeys.entries()),
-        quarantineDecisions: Object.fromEntries(this.quarantineDecisions.entries()),
+        changes: [...draft.changes.values()],
+        acknowledgements: Object.fromEntries([...draft.acks.entries()].map(([k, v]) => [k, [...v]])),
+        peerKeys: Object.fromEntries(draft.peerKeys.entries()),
+        quarantineDecisions: Object.fromEntries(draft.quarantineDecisions.entries()),
       });
       const temp = `${this.storePath}.${randomUUID()}`;
       try {
@@ -214,15 +232,22 @@ export class TeamStateReplica {
       } finally {
         await rm(temp, { force: true });
       }
+      this.changes = draft.changes;
+      this.acks = draft.acks;
+      this.peerKeys = draft.peerKeys;
+      this.quarantineDecisions = draft.quarantineDecisions;
       if (notifyScope) {
         for (const fn of this.listeners) {
           try { fn(notifyScope); } catch { /* Listeners cannot fail durable writes. */ }
         }
       }
+      return result;
     });
     this.writes = next.then(() => {}, () => {});
     return next;
   }
+
+  private dirty = false;
 
   private scopeHeads(scope: string): string[] {
     const inScope = [...this.changes.values()].filter(c => c.scope === scope);
@@ -232,13 +257,18 @@ export class TeamStateReplica {
   }
 
   /** Durably append a signed local change before returning. */
-  async append(input: {
-    scope: string;
-    kind: TeamStateKind;
-    payload: Record<string, unknown>;
-    parents?: string[] | undefined;
-    recordedAt?: number | undefined;
-  }): Promise<TeamStateChange> {
+  append(input: LocalChange) {
+    return this.commit(input.scope, draft => draft.stageChange(input));
+  }
+
+  appendBatch(scope: string, changes: readonly Omit<LocalChange, "scope">[], checkCurrent: () => void) {
+    return this.commit(scope, draft => {
+      checkCurrent();
+      for (const change of changes) draft.stageChange({ ...change, scope });
+    });
+  }
+
+  private stageChange(input: LocalChange): TeamStateChange {
     const scope = scopeSchema.parse(input.scope);
     if (!this.scopes.has(scope)) throw new MeshError("FORBIDDEN", `Scope ${scope} is not held on this replica.`, 403);
     const parents = input.parents ? [...new Set(input.parents)].sort() : this.scopeHeads(scope);
@@ -261,7 +291,7 @@ export class TeamStateReplica {
     const sig = sign(null, signingBytes(unsigned), createPrivateKey(this.privateKeyPem)).toString("base64");
     const change = teamStateChangeSchema.parse({ ...unsigned, signature: sig });
     this.changes.set(change.id, change);
-    await this.persist(scope);
+    this.dirty = true;
     return change;
   }
 
@@ -278,8 +308,21 @@ export class TeamStateReplica {
   async decideQuarantine(changeId: string, decision: "accepted" | "rejected") {
     const ch = this.changes.get(changeId);
     if (!ch) throw new MeshError("INVALID_RESPONSE", "Unknown quarantined change.");
-    this.quarantineDecisions.set(changeId, decision);
-    await this.persist(ch.scope);
+    await this.commit(ch.scope, draft => {
+      draft.quarantineDecisions.set(changeId, decision);
+      draft.dirty = true;
+    });
+  }
+
+  private authorized(peer: string, scope: string) {
+    const decision = receiverDecision(this.access, peer);
+    return decision.admitted && (!scope.startsWith("project:") || decision.projects.includes(scope.slice("project:".length)));
+  }
+
+  private requireScope(peer: string, scope: string) {
+    if (!this.scopes.has(scope) || !this.authorized(peer, scope)) {
+      throw new MeshError("FORBIDDEN", "Peer is not authorized for this team-state scope.", 403);
+    }
   }
 
   private verifyChange(change: TeamStateChange, expectedScope: string): boolean {
@@ -307,63 +350,83 @@ export class TeamStateReplica {
     }
   }
 
+  private withheld(id: string) {
+    const decision = this.quarantineDecisions.get(id);
+    return decision === "pending" || decision === "rejected";
+  }
+
   exportScope(scope: string, excludeIds: readonly string[] = []): TeamStateChange[] {
     if (!this.scopes.has(scope)) throw new MeshError("FORBIDDEN", `Scope ${scope} is not held on this replica.`, 403);
     const known = new Set(excludeIds);
     return [...this.changes.values()]
-      .filter(c => c.scope === scope && !known.has(c.id))
+      .filter(c => c.scope === scope && !known.has(c.id) && !this.withheld(c.id))
       .sort((a, b) => a.id.localeCompare(b.id));
   }
 
   /** Apply validated remote changes idempotently (tolerates duplicates, partial, and reversed order). */
   async applyRemote(fromPeer: string, scope: string, rawChanges: readonly unknown[]): Promise<{ accepted: number; rejected: number; acceptedIds: string[] }> {
-    if (!this.scopes.has(scope)) throw new MeshError("FORBIDDEN", `Scope ${scope} is not held on this replica.`, 403);
-    if (fromPeer !== this.localPeerId && !this.access.admits(fromPeer)) {
-      throw new MeshError("FORBIDDEN", "Caller is not an admitted mesh machine.", 403);
-    }
+    const result = await this.commit(scope, draft => draft.stageRemote(fromPeer, scope, rawChanges));
+    this.requireScope(fromPeer, scope);
+    return result;
+  }
+
+  private stageRemote(fromPeer: string, scope: string, rawChanges: readonly unknown[]) {
+    this.requireScope(fromPeer, scope);
     let accepted = 0;
     let rejected = 0;
     const acceptedIds: string[] = [];
-    let dirty = false;
+
 
     for (const item of rawChanges) {
       const parsed = teamStateChangeSchema.safeParse(item);
       if (!parsed.success) { rejected++; continue; }
       const ch = parsed.data;
-      if (this.changes.has(ch.id)) {
-        acceptedIds.push(ch.id);
+      const existing = this.changes.get(ch.id);
+      if (existing) {
+        if (existing.scope !== scope || canonicalString(existing) !== canonicalString(ch) ||
+            this.withheld(ch.id)) rejected++;
+        else acceptedIds.push(ch.id);
         continue;
       }
       if (!this.verifyChange(ch, scope)) { rejected++; continue; }
       this.changes.set(ch.id, ch);
+      // A trusted forwarding peer and a valid historical signature do not restore an author's grant.
+      if (ch.authorPeerId !== this.localPeerId && !this.authorized(ch.authorPeerId, scope)) {
+        this.quarantineDecisions.set(ch.id, "pending");
+        this.dirty = true;
+        rejected++;
+        continue;
+      }
       accepted++;
       acceptedIds.push(ch.id);
-      dirty = true;
+      this.dirty = true;
     }
-    if (dirty) await this.persist(scope);
     return { accepted, rejected, acceptedIds };
+  }
+
+  private acknowledge(peer: string, scope: string, ids: string[], notify = false) {
+    return this.commit(notify ? scope : undefined, draft => {
+      draft.requireScope(peer, scope);
+      for (const id of ids) {
+        if (draft.changes.get(id)?.scope !== scope || draft.withheld(id)) continue;
+        const set = draft.acks.get(id) ?? new Set<string>();
+        if (set.has(peer)) continue;
+        set.add(peer);
+        draft.acks.set(id, set);
+        draft.dirty = true;
+      }
+    });
   }
 
   /** Inbound MCP handler for `mesh_team_state_sync` on the authenticated bridge. */
   async receiveSync(caller: string, rawArgs: unknown) {
-    if (!this.access.admits(caller)) {
-      throw new MeshError("FORBIDDEN", "Caller is not an admitted mesh machine.", 403);
-    }
     const req = syncRequestSchema.parse(rawArgs);
-    if (!this.scopes.has(req.scope)) {
-      throw new MeshError("FORBIDDEN", `Scope ${req.scope} is not authorized on this machine.`, 403);
-    }
+    this.requireScope(caller, req.scope);
     const { rejected, acceptedIds } = await this.applyRemote(caller, req.scope, req.changes);
     const missingChanges = this.exportScope(req.scope, [...req.knownIds, ...req.changes.map(c => c.id)]);
     // Record that caller now holds every change it sent or knew about
-    let ackDirty = false;
-    for (const id of [...req.knownIds, ...acceptedIds]) {
-      if (!this.changes.has(id)) continue;
-      let set = this.acks.get(id);
-      if (!set) { set = new Set(); this.acks.set(id, set); }
-      if (!set.has(caller)) { set.add(caller); ackDirty = true; }
-    }
-    if (ackDirty) await this.persist();
+    await this.acknowledge(caller, req.scope, [...req.knownIds, ...acceptedIds]);
+    this.requireScope(caller, req.scope);
     return syncReplySchema.parse({
       scope: req.scope,
       acceptedIds,
@@ -374,12 +437,9 @@ export class TeamStateReplica {
 
   /** Outbound authenticated sync with a remote mesh machine for one scope. */
   async syncWith(client: AgentMeshClient, peerId: string, service: string, scope: string) {
-    if (!this.scopes.has(scope)) {
-      throw new MeshError("FORBIDDEN", `Local machine does not hold scope ${scope}.`, 403);
-    }
-    if (!this.access.admits(peerId)) {
-      throw new MeshError("FORBIDDEN", `Peer ${peerId} is not an admitted mesh machine.`, 403);
-    }
+    this.requireScope(peerId, scope);
+    await this.access.refreshRemovals?.(peerId, service);
+    this.requireScope(peerId, scope);
     const localChanges = this.exportScope(scope);
     const knownIds = localChanges.map(c => c.id);
     const reply = syncReplySchema.parse(await client.callMcp(peerId, service, "mesh_team_state_sync", {
@@ -387,15 +447,12 @@ export class TeamStateReplica {
       knownIds,
       changes: localChanges,
     }));
-    const applied = await this.applyRemote(peerId, scope, reply.missingChanges);
-    let ackDirty = false;
-    for (const id of reply.acceptedIds) {
-      if (!this.changes.has(id)) continue;
-      let set = this.acks.get(id);
-      if (!set) { set = new Set(); this.acks.set(id, set); }
-      if (!set.has(peerId)) { set.add(peerId); ackDirty = true; }
+    const sent = new Set(knownIds);
+    if (reply.scope !== scope || reply.acceptedIds.some(id => !sent.has(id))) {
+      throw new MeshError("FORBIDDEN", "Invalid team-state acknowledgement scope.", 403);
     }
-    if (ackDirty) await this.persist(scope);
+    const applied = await this.applyRemote(peerId, scope, reply.missingChanges);
+    await this.acknowledge(peerId, scope, reply.acceptedIds, true);
     return { sentAccepted: reply.acceptedIds.length, receivedAccepted: applied.accepted, rejected: applied.rejected + reply.rejectedCount };
   }
 
@@ -426,7 +483,7 @@ export class TeamStateReplica {
     const removedPeers = new Set<string>();
     const removalAncestors = new Map<string, Set<string>>();
     for (const ch of scopeMap.values()) {
-      if (ch.kind !== "machine-removed") continue;
+      if (ch.kind !== "machine-removed" || this.withheld(ch.id)) continue;
       const target = typeof ch.payload.removedPeerId === "string" ? ch.payload.removedPeerId : undefined;
       if (!target) continue;
       removedPeers.add(target);
@@ -440,11 +497,13 @@ export class TeamStateReplica {
     const active: TeamStateChange[] = [];
     const quarantined: TeamStateChange[] = [];
     for (const ch of [...scopeMap.values()].sort((a, b) => a.id.localeCompare(b.id))) {
+      const disposition = this.quarantineDecisions.get(ch.id);
+      if (disposition === "rejected") continue;
+      if (disposition === "pending") { quarantined.push(ch); continue; }
       if (removedPeers.has(ch.authorPeerId) && ch.kind !== "machine-removed") {
         const allowedBeforeRemoval = removalAncestors.get(ch.authorPeerId)?.has(ch.id) ?? false;
-        const decision = this.quarantineDecisions.get(ch.id);
-        if (!allowedBeforeRemoval && decision !== "accepted") {
-          if (decision !== "rejected") quarantined.push(ch);
+        if (!allowedBeforeRemoval && disposition !== "accepted") {
+          quarantined.push(ch);
           continue;
         }
       }

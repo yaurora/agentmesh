@@ -43,6 +43,10 @@
 
 Hands authorized, policy-bound peers (`MS03`) to [04 — Connections, Routers, Roaming & Outage Limits](04-connections.md) and [05 — Capabilities & Placement](05-capabilities-placement.md).
 
+### Local implementation boundary · 2026-12-20
+
+An introduced machine starts with no execution grants. The receiver stores `executionProjects` separately from `projects`. The owner can enable execution only for a shared project. Removing that share also removes its execution grant. Restoring read access or reintroducing a removed installation cannot restore the grant. Legacy-only pairs keep their existing explicit trust levels during migration. A bridge token without an authenticated caller cannot enumerate a configured receiver’s projects.
+
 ## Acceptance Cases
 
 - **`MS03-01` (`positive` — ADR-0009 fast path on enrolled hosts in one Paseo app):** Two already-enrolled hosts in one Paseo app complete same-app machine association -> association succeeds with no extra trust screen, no duplicate enrollment prompt, and zero exchanged shared secrets.

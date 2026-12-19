@@ -57,9 +57,13 @@ export interface MeshTaskRecord {
   waitingForCoordinator?: boolean;
   workBlocked?: boolean;
   requestDigest?: string;
+  scopeDigest?: string;
+  worktreeDigest?: string;
+  dispatchKey?: string;
   work?: WorkClaim;
   workVersion?: string;
   spawnClaimed?: boolean;
+  wakeupUnconfirmed?: boolean;
   assignment?: Assignment;
   confirmedProvider?: string;
   progress?: Progress;
@@ -109,8 +113,12 @@ function valid(row: unknown): row is MeshTaskRecord {
     (row.workDrift === undefined || typeof row.workDrift === "boolean") &&
     (row.waitingForCoordinator === undefined || typeof row.waitingForCoordinator === "boolean") &&
     (row.workBlocked === undefined || typeof row.workBlocked === "boolean") &&
+    (row.scopeDigest === undefined || (typeof row.scopeDigest === "string" && /^[a-f0-9]{64}$/.test(row.scopeDigest))) &&
+    (row.worktreeDigest === undefined || (typeof row.worktreeDigest === "string" && /^[a-f0-9]{64}$/.test(row.worktreeDigest))) &&
+    (row.dispatchKey === undefined || (typeof row.dispatchKey === "string" && /^[a-f0-9]{64}$/.test(row.dispatchKey))) &&
     (row.requestDigest === undefined || (typeof row.requestDigest === "string" && /^[a-f0-9]{64}$/.test(row.requestDigest))) &&
     (row.work === undefined ? row.workVersion === undefined : workClaim.safeParse(row.work).success && teamId.safeParse(row.workVersion).success) &&
+    (row.wakeupUnconfirmed === undefined || typeof row.wakeupUnconfirmed === "boolean") &&
     (row.spawnClaimed === undefined || typeof row.spawnClaimed === "boolean") &&
     (row.stopReported === undefined || typeof row.stopReported === "boolean") &&
     (row.retired === undefined || typeof row.retired === "boolean") &&
@@ -184,6 +192,13 @@ export class MeshTaskStore {
     const row = structuredClone(record);
     const write = this.#writes.then(async () => {
       const original = this.#records.get(row.meshTaskId);
+      if (!original && !previous && !row.assignment && row.direction === "outbound" && !row.dispatchKey &&
+          row.requestDigest && [...this.#records.values()].some(r => r.protocol === row.protocol && r.direction === "outbound" &&
+            r.callerPeerId === row.callerPeerId && r.callerAgentId === row.callerAgentId &&
+            r.calleeServiceName === row.calleeServiceName && r.requestDigest === row.requestDigest && r.state === "submitted" && !r.remoteTaskId))
+        throw new MeshError("UNREADY", "Launch unconfirmed. Check the original task.");
+      if (!original && row.dispatchKey && [...this.#records.values()].some(r => r.dispatchKey === row.dispatchKey))
+        throw new MeshError("CONFLICT", "Submission already recorded. Reconcile the original task before retrying.", 409);
       if (bind) {
         if (!original || original.assignment) throw new MeshError("FORBIDDEN", "Task is already assigned.");
         Object.assign(row, structuredClone(original), { assignment: bind });

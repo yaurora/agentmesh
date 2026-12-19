@@ -86,7 +86,7 @@ export function registerTrust(server: PluginServerContext, runtime: Runtime) {
     const list = await projects(paseo).catch(() => undefined);
     return {
       members: runtime.machines?.list(local) ?? [], removed: runtime.machines?.removed(local).map(r => r.peerId) ?? [],
-      approved: runtime.meshProjects,
+      approved: runtime.values?.allowedProjectIds ?? [],
       links: await suggestions(local, rows, list ?? []),
       projects: (list ?? []).map(project => ({ id: project.projectId, name: project.name || project.projectId })),
       projectsUnavailable: !list,

@@ -75,14 +75,14 @@ export function registerTeams(server: PluginServerContext, runtime: Runtime) {
       ["repositories", input.repositories],
       ["members", input.members],
     ];
-    for (const [field, value] of fields) {
-      if (current && JSON.stringify(current[field as keyof PersistentTeam]) === JSON.stringify(value)) continue;
-      await replica.append({
-        scope: TEAMS_SCOPE,
-        kind: "team-field",
-        payload: { entityId, field, value },
-      });
-    }
+    const edits = fields.filter(([field, value]) => !current ||
+      JSON.stringify(current[field as keyof PersistentTeam]) !== JSON.stringify(value));
+    await replica.appendBatch(TEAMS_SCOPE, edits.map(([field, value]) => ({
+      kind: "team-field", payload: { entityId, field, value },
+    })), () => {
+      if (projectTeams(replica).teams.find(t => t.id === id)?.revision !== input.expectedRevision)
+        throw new Error("Team changed. Review the latest revision.");
+    });
     const projected = projectTeams(replica).teams.find(t => t.id === id);
     if (!projected) throw new Error("Saved team failed projection validation.");
     return projected;
@@ -116,13 +116,11 @@ export function registerTeams(server: PluginServerContext, runtime: Runtime) {
       ["repositories", team.repositories],
       ["members", team.members],
     ];
-    for (const [field, value] of fields) {
-      await replica.append({
-        scope: TEAMS_SCOPE,
-        kind: "team-field",
-        payload: { entityId, field, value },
-      });
-    }
+    await replica.appendBatch(TEAMS_SCOPE, fields.map(([field, value]) => ({
+      kind: "team-field", payload: { entityId, field, value },
+    })), () => {
+      if (projectTeams(replica).teams.some(t => t.id === id)) throw new Error("Team already exists.");
+    });
     const projected = projectTeams(replica).teams.find(t => t.id === id);
     if (!projected) throw new Error("Imported team failed projection validation.");
     const importedFolders: Record<string, string[]> = {};

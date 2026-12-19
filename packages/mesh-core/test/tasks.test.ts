@@ -826,3 +826,92 @@ test("a proposal rechecks placement against the injected host runtime", async t 
   assert.equal((await a.tasks.release(plan.id, 2))[0]?.status, "fulfilled");
   assert.equal(b.host.spawns.length, 1);
 });
+
+test("MS06-06: a direct worker never repeats a launch after losing the native receipt", async t => {
+  const { b } = await taskPair(t);
+  const request = { meshTaskId: "single", projectId: "alpha", title: "Build", prompt: "Compile",
+    createWorktree: { action: "branch-off" } };
+  b.host.loseSpawnReply = true;
+  await assert.rejects(b.tasks.receive("a", "mesh_spawn_agent", request, "a2a"), /Lost agent creation/);
+  const restarted = new TaskCoordinator({ ...b.config, store: await MeshTaskStore.open(b.node.dataDir) });
+  t.after(() => restarted.stop());
+  b.host.loseSpawnReply = false;
+  await assert.rejects(restarted.receive("a", "mesh_spawn_agent", request, "a2a"));
+  assert.equal(b.host.spawns.length, 1);
+});
+
+test("MS05-06: workspace failure before launch releases the only worker slot across restart", async t => {
+  const { b } = await taskPair(t);
+  const base = "a".repeat(40);
+  const request = { meshTaskId: "prepare", projectId: "alpha", base, provider: "model",
+    assignment: { runId: "ed98c200-3d0a-410f-ac99-07a260f2abb8", taskId: "build", revision: 2 },
+    createWorktree: { action: "branch-off", baseBranch: base } };
+  b.host.createWorkspace = async () => { throw new Error("Workspace unavailable"); };
+  await assert.rejects(b.tasks.receive("a", "mesh_create_workspace", request), /Workspace unavailable/);
+  const store = await MeshTaskStore.open(b.node.dataDir);
+  assert.equal(store.admission.freeSlots("b", 1), 1);
+  assert.equal(store.get("prepare")?.state, "failed");
+  assert.equal(b.host.spawns.length, 0);
+});
+
+test("MS06: wake-up receipt loss cannot redeliver the same committed completion on restart", async t => {
+  const { a } = await taskPair(t);
+  const { meshTaskId } = await a.tasks.spawn("caller", spawn);
+  let delivered = 0;
+  a.host.deliverWakeup = async () => { delivered++; throw new Error("Lost wake acknowledgement"); };
+  const event = { meshTaskId, state: "completed", seq: 1, lastSummary: "Complete" };
+  await assert.rejects(a.tasks.callback("b", event));
+  const reopened = new TaskCoordinator({ ...a.config, store: await MeshTaskStore.open(a.node.dataDir) });
+  t.after(() => reopened.stop());
+  assert.equal(reopened.store.get(meshTaskId)?.state, "completed");
+  await reopened.callback("b", event);
+  assert.equal(delivered, 1);
+});
+
+test("MS06-06/07: a lost single dispatch reply is reconciled before retry, never retargeted", async t => {
+  const { a, b } = await taskPair(t);
+  a.node.dropReply.add("mesh_spawn_agent");
+  await assert.rejects(a.tasks.spawn("caller", spawn, "original"));
+  a.node.dropReply.clear();
+  const reopened = new TaskCoordinator({ ...a.config, store: await MeshTaskStore.open(a.node.dataDir) });
+  await assert.rejects(reopened.spawn("caller", spawn, "original"), { code: "UNREADY" });
+  await assert.rejects(reopened.spawn("caller", { ...spawn, serviceName: "other" }, "original"), { code: "CONFLICT" });
+  await reopened.reconcile();
+  await assert.rejects(reopened.spawn("caller", spawn, "different"), { code: "CONFLICT" });
+  const handle = await reopened.spawn("caller", spawn, "original");
+  assert.equal(handle.remoteAgentId, "agent-1");
+  assert.equal(b.host.spawns.length, 1);
+  reopened.stop();
+});
+
+test("MS05-06: receiver revalidates the project after asynchronous inventory reads", async t => {
+  const { b } = await taskPair(t);
+  const list = b.host.listProjects.bind(b.host);
+  b.host.listProjects = async () => {
+    const result = await list();
+    b.config.allowedProjectIds.length = 0;
+    return result;
+  };
+  await assert.rejects(b.tasks.receive("a", "mesh_spawn_agent", { ...spawn, meshTaskId: "race" }), { code: "FORBIDDEN" });
+  assert.deepEqual(b.host.created, []);
+  assert.deepEqual(b.host.spawns, []);
+});
+
+test("MS06-06: an unconfirmed keyless MCP operation cannot be launched again", async t => {
+  const { a, b } = await taskPair(t);
+  const { idempotencyKey, ...request } = spawn;
+  a.node.dropReply.add("mesh_spawn_agent");
+  await assert.rejects(a.tasks.spawn("caller", request));
+  a.node.dropReply.clear();
+  await assert.rejects(a.tasks.spawn("caller", request), { code: "UNREADY" });
+  assert.equal(b.host.spawns.length, 1);
+});
+
+test("MS06-07: a worker rejects changed scope before returning a saved handle", async t => {
+  const { b } = await taskPair(t);
+  const args = { ...spawn, meshTaskId: "bound", writes: ["src"] };
+  await b.tasks.receive("a", "mesh_spawn_agent", args);
+  await assert.rejects(b.tasks.receive("a", "mesh_spawn_agent", { ...args, writes: ["other"],
+    workspaceId: b.store.get("bound")!.localWorkspaceId }), { code: "CONFLICT" });
+  assert.equal(b.host.spawns.length, 1);
+});

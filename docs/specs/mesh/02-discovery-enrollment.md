@@ -41,6 +41,10 @@ A registration belongs to the selected daemon. Its visibility does not imply a r
 
 Hands enrolled peers with verified catalog visibility (`MS02`) to [03 — Trust Checks, Pairing & Access Control](03-pairing-access.md).
 
+### Local implementation boundary · 2026-12-20
+
+The selected daemon supplies a bounded, read-only list even when the Mesh bridge is absent. A directory row is unassociated until a verified introduction succeeds. An empty result, unsupported response and failed read have distinct presentations. The isolated loopback probe exercises restart and directionality only.
+
 ## Acceptance Cases
 
 - **`MS02-01` (`positive` — Seeded automatic temporary bootstrap and join):** Plugin seeds restrictive catalog-only policy pre-start without LAN IP pinning and automatically prepares an ordinary-PC local private network with zero paid servers or public exposure, issues a single-use invitation, and joining Mac enrolls under explicit consent, attaches via [04](04-connections.md), reaches `/readyz == 200`, and sees authenticated discovery.

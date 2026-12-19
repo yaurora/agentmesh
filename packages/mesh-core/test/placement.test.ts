@@ -88,3 +88,17 @@ test("matching labels require fresh capacity and tools and never suggest the cal
   assert.match(revoked.excluded[0]!.reason, /unknown capacity/);
   assert.deepEqual([...ops.spawns, ...builder.spawns, ...builder.created, ...ops.created], []);
 });
+
+test("placement rechecks receiver eligibility after asynchronous inspection", async t => {
+  const { lead, builder } = await candidates(t);
+  let authorized = true;
+  const inspect = builder.getNodeCapabilities.bind(builder);
+  t.mock.method(builder, "getNodeCapabilities", async () => {
+    authorized = false;
+    return inspect();
+  });
+  await assert.rejects(recommendWorkers(lead.client, { projectId: "alpha" },
+    (_, peer) => peer === "builder" && authorized), { code: "UNREADY" });
+  assert.deepEqual(builder.created, []);
+  assert.deepEqual(builder.spawns, []);
+});

@@ -20,6 +20,7 @@ function view(record: MeshTaskRecord): Task {
     ownership: record.waitingForCoordinator ? "waiting" : record.workDrift ? "drift" :
       record.work && !record.stopReported && !record.retired && ["failed","completed","canceled"].includes(record.state)
         ? "unconfirmed" : undefined,
+    ...(record.wakeupUnconfirmed && { wakeupUnconfirmed: true }),
     lastSummary: record.lastSummary, git: record.git, pendingPermission: record.pendingPermission,
   };
 }

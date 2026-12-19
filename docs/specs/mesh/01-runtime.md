@@ -43,6 +43,10 @@
 
 Hands an enrollment-capable local runtime (`MS01` verified, durable host identity present) to [02 — Discovery, Bootstrap & Enrollment](02-discovery-enrollment.md).
 
+### Local implementation boundary · 2026-12-20
+
+The managed macOS build selects a slot by pinned archive digest and verifies both executables before use. The original unversioned folder is eligible only for its historical pin. A failed digest check stops the launch. A compatible rollback selects its own slot and keeps the same private identity. Verify real plugin upgrade separately from synthetic cache selection.
+
 ## Acceptance Cases
 
 - **`MS01-01` (`positive` — Verified install-only setup and pre-enrollment runtime):** Clean Mac with empty profile installs `@agentmesh/paseo`, verifies pinned archive and executable digests, persists a durable host key with restricted permissions, avoids LAN IP pinning, and automatically starts a healthy owned loopback runtime (`503` allowed on `/readyz` pre-enrollment, `LOCAL ONLY` label, same Peer ID on reload) with zero terminal commands -> auto-prep proceeds to [02](02-discovery-enrollment.md).

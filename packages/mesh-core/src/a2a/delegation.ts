@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { AgentMeshClient } from "../client/discovery.js";
 import { MeshError } from "../client/errors.js";
 import type { TaskCoordinator } from "../tasks/coordinator.js";
@@ -15,30 +15,55 @@ export class A2AClient {
     this.#shutdown.abort();
   }
 
-  async call(input: A2ARequest, callerAgentId: string, workspaceId?: string | null) {
+  async call(input: A2ARequest & { idempotencyKey?: string }, callerAgentId: string, workspaceId?: string | null) {
     const status = this.client.status();
     if (!status.ready || this.#shutdown.signal.aborted) throw new MeshError("UNREADY", "Check mesh readiness.");
-    const updates = this.client.delegateA2A(input, this.#shutdown.signal);
-    const initial = await updates.next();
-    if (initial.done) throw new MeshError("INVALID_RESPONSE", "Expected a remote A2A task or message.");
+    const hash = (values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
+    const requestDigest = hash([workspaceId, input.peerId, input.serviceName, input.projectId, input.prompt]);
+    const dispatchKey = input.idempotencyKey && hash(["a2a", status.localPeerId, callerAgentId, input.idempotencyKey]);
+    const prior = this.tasks.store.list().find(r => (dispatchKey && r.dispatchKey === dispatchKey) ||
+      (!input.idempotencyKey && r.protocol === "a2a" && r.direction === "outbound" &&
+       r.callerPeerId === status.localPeerId && r.callerAgentId === callerAgentId && r.requestDigest === requestDigest &&
+       r.state === "submitted" && !r.remoteTaskId));
+    if (prior) {
+      if (prior.requestDigest !== requestDigest) throw new MeshError("CONFLICT", "A2A operation already bound to different work.");
+      if (!prior.remoteTaskId) throw new MeshError("UNREADY", "Launch unconfirmed. Check the original A2A task " + prior.meshTaskId + " before resubmitting.");
+      return { meshTaskId: prior.meshTaskId, peerId: prior.calleePeerId, protocol: "a2a", remoteTaskId: prior.remoteTaskId };
+    }
     const meshTaskId = randomUUID();
-    const { remoteTaskId } = initial.value;
     const now = new Date().toISOString();
     const row: MeshTaskRecord = {
-      meshTaskId, direction: "outbound", protocol: "a2a", projectId: input.projectId ?? input.serviceName,
+      meshTaskId, ...(dispatchKey && { dispatchKey }), requestDigest, direction: "outbound", protocol: "a2a", projectId: input.projectId ?? input.serviceName,
       callerPeerId: status.localPeerId, callerAgentId, calleePeerId: input.peerId, calleeServiceName: input.serviceName,
-      ...(workspaceId ? { localWorkspaceId: workspaceId } : {}), remoteTaskId,
+      ...(workspaceId ? { localWorkspaceId: workspaceId } : {}),
       state: "submitted", lastSeq: 0, createdAt: now, updatedAt: now,
     };
+    // Only the sender knows the operation before the first frame. A third party may
+    // allocate its own task ID, so never invent a remote ID or resend on a timeout.
+    let submitted = false;
+    const updates = this.client.delegateA2A({ ...input, messageId: meshTaskId, beforeSubmit: async () => {
+      if (submitted) return;
+      // Discovery and credential setup have no launch effect. Commit before the first POST.
+      await this.tasks.store.put(row);
+      submitted = true;
+    } }, this.#shutdown.signal);
     try {
+      const initial = await updates.next();
+      if (initial.done) throw new MeshError("INVALID_RESPONSE", "Expected a remote A2A task or message.");
+      row.remoteTaskId = initial.value.remoteTaskId;
       await this.tasks.store.put(row);
       await this.#record(row, initial.value);
     } catch (error) {
       await updates.return();
+      if (submitted && !row.remoteTaskId) {
+        const refused = error instanceof MeshError && (error.status === 401 || error.status === 403);
+        await this.tasks.store.put({ ...row, state: refused ? "failed" : "submitted",
+          stale: !refused, lastSummary: refused ? "A2A access denied." : "Launch unconfirmed. Check the original worker before retrying." });
+      }
       throw error;
     }
     void this.#watch(row, updates);
-    return { meshTaskId, peerId: input.peerId, protocol: "a2a", remoteTaskId };
+    return { meshTaskId, peerId: input.peerId, protocol: "a2a", remoteTaskId: row.remoteTaskId };
   }
 
   async #record(row: MeshTaskRecord, update: A2AUpdate) {

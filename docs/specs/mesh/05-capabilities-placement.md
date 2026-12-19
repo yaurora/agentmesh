@@ -33,6 +33,10 @@
 
 Hands verified peer and provider placement (`MS05`) to [06 — Project, Team, Plan & Local Execution](06-project-execution.md).
 
+### Local implementation boundary · 2026-12-20
+
+After inspection, re-evaluate current discovery and eligibility. At the receiver, repeat the identity, project and execution checks before creating a workspace and again at native launch after provider lookup. Unknown provider availability blocks launch. A definite refusal before launch releases preparation capacity. An uncertain launch retains it.
+
 ## Acceptance Cases
 
 - **`MS05-01` (`positive` — Filtered automatic placement selects fresh authorized peer):** Multiple enrolled peers exist, only one holds fresh heartbeat, project access, execution consent, and matching native provider -> automatic placement selects that peer and records exclusion reasons for others.

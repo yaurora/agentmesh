@@ -877,3 +877,83 @@ test("managed Class A binds locally before voter writes and blocks issuance afte
   await assert.rejects(DeliveryAnchor.open(settings), { code: "FORBIDDEN" });
   await assert.rejects(DeliveryAnchor.open({ ...settings, handoff: await ClassAHandoff.open(config) }), { code: "UNREADY" });
 });
+
+test("MS08-02: elapsed lease expiration fences a worker despite wall clock rollback", async t => {
+  const f = await fixture(t);
+  await f.plan();
+  let elapsed = 0;
+  const options = { maxConcurrentAttempts: 1, monotonicNow: () => elapsed };
+  const { worker, stopped, first } = await f.worker(f.a, options);
+  f.advance(-4000);
+  elapsed += first.leaseToken.expiresAt - first.leaseToken.issuedAt + 1;
+  await worker.tickHeartbeat();
+  assert.deepEqual(stopped, [[first.agentId, "lease_expired_offline"]]);
+  assert.equal(worker.activeAttempts().length, 0);
+});
+
+test("MS08-02: a failed stop keeps a fenced slot and retries only the stop", async t => {
+  const f = await fixture(t);
+  await f.plan();
+  const { worker, host, first } = await f.worker(f.a, { maxConcurrentAttempts: 1 });
+  let attempts = 0;
+  host.stopAttempt = async agentId => {
+    assert.equal(agentId, first.agentId);
+    if (++attempts === 1) throw new Error("Stop not acknowledged");
+  };
+  f.advance(135_000);
+  await assert.rejects(worker.tickHeartbeat(), /Stop not acknowledged/);
+  assert.equal(worker.activeAttempts()[0]?.fenced, true);
+  await worker.tickHeartbeat();
+  assert.equal(attempts, 2);
+  assert.deepEqual(worker.activeAttempts(), []);
+});
+
+test("MS07/MS09: an oversize final milestone cannot complete a previous revision", async t => {
+  const f = await fixture(t);
+  await f.plan();
+  const { worker, first, events } = await f.worker(f.a, { maxTransferBytes: 4096 });
+  await edit(first.cwd, "ok");
+  const saved = await worker.onTurnSettled(first.agentId);
+  assert.ok(saved?.headSha);
+  await edit(first.cwd, "large", randomBytes(10000).toString("hex"));
+  await worker.onTurnSettled(first.agentId);
+  assert.ok(events.some(e => e.type === "milestone_oversize"));
+  await assert.rejects(worker.completeAttempt(first.agentId, { outcome: "completed", verified: true }), { code: "CONFLICT" });
+  assert.ok(!f.a.stats.calls.includes("anchor_complete_attempt"));
+});
+
+test("MS08-02: pending stop does not suppress a healthy sibling heartbeat", async t => {
+  const f = await fixture(t);
+  await f.plan();
+  const { worker, host, first } = await f.worker(f.a);
+  f.advance(10_000);
+  await f.plan("docs");
+  await worker.pollOnce();
+  const second = worker.activeAttempts()[1]!;
+  assert.ok(second.leaseExpiresAt > first.leaseExpiresAt);
+  host.stopAttempt = async agent => { if (agent === first.agentId) throw new Error("Stop not acknowledged"); };
+  f.advance(first.leaseExpiresAt - f.now());
+  try {
+    await assert.rejects(worker.tickHeartbeat(), /Stop not acknowledged/);
+    const live = worker.activeAttempts().find(s => s.agentId === second.agentId);
+    assert.ok(live && !live.fenced && live.leaseExpiresAt > second.leaseExpiresAt);
+  } finally { host.stopAttempt = async () => {}; }
+});
+
+test("MS04-02: route loss inside the lease renews the original worker without redispatch", async t => {
+  const f = await fixture(t);
+  await f.plan();
+  const { worker, stopped, first } = await f.worker(f.a);
+  f.a.stats.offline = true;
+  await assert.rejects(worker.tickHeartbeat(), { code: "UNREACHABLE" });
+  f.advance(10_000);
+  f.a.stats.offline = false;
+  await worker.tickHeartbeat();
+  const active = worker.activeAttempts();
+  assert.equal(active.length, 1);
+  assert.equal(active[0]?.attempt.attemptId, first.attempt.attemptId);
+  assert.equal(active[0]?.attempt.epoch, first.attempt.epoch);
+  assert.equal(active[0]?.agentId, first.agentId);
+  assert.ok(active[0]!.leaseExpiresAt > first.leaseExpiresAt);
+  assert.deepEqual(stopped, []);
+});

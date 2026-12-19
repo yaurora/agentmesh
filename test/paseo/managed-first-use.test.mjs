@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as fs from "node:fs/promises";
@@ -10,12 +11,13 @@ import { serverHost } from "./host.mjs";
 
 const release = "https://github.com/google/agentmesh/releases/download/v0.4.0/agentmesh_Darwin_arm64.tar.gz";
 
-async function fixture(t, { settings, env = null, existing = false, savedPeer, acquire, start, realAcquisition = false, corruptCache = false } = {}) {
+async function fixture(t, { settings, env = null, existing = false, savedPeer, acquire, start, pins, realAcquisition = false, corruptCache = false } = {}) {
   const home = await fs.mkdtemp(join(os.tmpdir(), "mesh-install-"));
   const data = join(home, "plugins", "agentmesh");
   if (typeof settings === "function") settings = settings(home);
+  const cache = corruptCache === "versioned" ? "runtime-e0f599ce0a39cba810b71718ae722f9818c27676b193576e28f33bf1962656cf" : "runtime";
   if (corruptCache) {
-    const dir = join(data, "runtime");
+    const dir = join(data, cache);
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
     for (const tool of ["agentmesh-one", "agentmesh-node"]) {
       await fs.writeFile(join(dir, tool), "CANARY corrupt binary", { mode: 0o700 });
@@ -43,10 +45,19 @@ async function fixture(t, { settings, env = null, existing = false, savedPeer, a
   };
   if (corruptCache) {
     const observe = fn => (path, ...args) => {
-      if (["agentmesh-node", "agentmesh-one"].some(tool => path === join(data, "runtime", tool))) inspected.push(path);
+      if (["agentmesh-node", "agentmesh-one"].some(tool => path === join(data, cache, tool))) inspected.push(path);
       return fn(path, ...args);
     };
     modules["node:fs/promises"] = { ...fs, open: observe(fs.open), readFile: observe(fs.readFile), lstat: observe(fs.lstat) };
+  }
+  if (pins) {
+    modules["./runtime-release"] = pins;
+    for (const slot of ["old", "new"]) {
+      const dir = join(data, "runtime-" + hash(slot));
+      await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+      for (const tool of Object.keys(pins.binaries))
+        await fs.writeFile(join(dir, tool), slot + tool, { mode: 0o700 });
+    }
   }
   if (!realAcquisition) modules["./managed-runtime"] = {
     async acquireRuntime(dir, signal) {
@@ -121,6 +132,36 @@ test("defaults retain the saved private identity when an empty platform director
   assert.equal(f.starts[0].root, join(f.data, "private"));
 });
 
+const hash = text => createHash("sha256").update(text).digest("hex");
+const releasePins = name => ({ archiveHash: hash(name), binaries: {
+  "agentmesh-node": hash(name + "agentmesh-node"), "agentmesh-one": hash(name + "agentmesh-one"),
+} });
+
+test("MS01: offline runtime upgrade and rollback verify the selected cache and preserve identity", async t => {
+  const node = await startNode(t, "unix", "saved-peer");
+  const pins = releasePins("old");
+  const f = await fixture(t, { savedPeer: "saved-peer", pins, realAcquisition: true,
+    async start({ root }) {
+      const { peerId } = JSON.parse(await fs.readFile(join(root, "profile.json"), "utf8"));
+      return { dataDir: node.dataDir, configPath: join(root, "agentmesh-node.yaml"), peerId, async stop() {} };
+    },
+  });
+  for (const [index, version] of ["old", "new", "old"].entries()) {
+    Object.assign(pins, releasePins(version));
+    if (index) await f.host.update({ nodeTransport: "auto" });
+    await t.waitFor(() => assert.equal(f.starts.length, index + 1));
+    await t.waitFor(async () => assert.deepEqual(await f.host.rpc("mesh.status"),
+      { ready: true, runtime: "private", localPeerId: "saved-peer" }));
+    const start = f.starts[index];
+    assert.equal(start.root, join(f.data, "private"));
+    assert.equal(start.nodePath, join(f.data, "runtime-" + hash(version), "agentmesh-node"));
+    assert.equal(start.onePath, join(f.data, "runtime-" + hash(version), "agentmesh-one"));
+    if (index) assert.equal(f.starts[index - 1].signal.aborted, true);
+  }
+  assert.deepEqual(f.downloads, []);
+  assert.deepEqual(f.commands, []);
+});
+
 test("disposing during private acquisition aborts startup before launching a node", async t => {
   const f = await fixture(t, { acquire: (_, signal) => new Promise((_, reject) => {
     const timer = setTimeout(() => reject(new Error("Abort missing")), 3000);
@@ -178,8 +219,8 @@ test("archive digest mismatch fails before extraction or spawn and returns safe 
   assert.doesNotMatch(JSON.stringify(status), /CANARY|https?:|mesh-install-|token|BEGIN PRIVATE KEY/i);
 });
 
-test("a corrupt runtime cache is rejected without executing or downloading replacements", async t => {
-  const f = await fixture(t, { realAcquisition: true, corruptCache: true });
+for (const corruptCache of [true, "versioned"]) test("a corrupt runtime cache is rejected without executing or downloading replacements · " + corruptCache, async t => {
+  const f = await fixture(t, { realAcquisition: true, corruptCache });
   const status = await settled(t, f.host);
   assert.equal(status.ready, false);
   assert.ok(f.inspected.length > 0);

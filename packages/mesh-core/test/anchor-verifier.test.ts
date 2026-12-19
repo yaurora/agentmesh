@@ -491,3 +491,29 @@ for (const reason of ["epoch_fenced", "lease_expired_offline"]) test("verifier i
   assert.equal(v.cleaned.length, 1);
   assert.equal((await f.state()).verdicts.length, 0);
 });
+
+test("MS09-01: a long-running verification reads the renewed token before its next check", async t => {
+  const f = await fixture(t);
+  await f.candidate();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let initial = 0;
+  const v = verifier(f, async input => {
+    initial = input.leaseToken.expiresAt;
+    await gate;
+    assert.ok(f.now() >= initial && input.leaseToken.expiresAt > f.now());
+    return { passed: true, summary: "green", checks: [result], evidence: [{ checkId: "test", text: "passed after renewal" }] };
+  });
+  try {
+    await v.client.pollOnce();
+    await t.waitFor(() => assert.ok(initial));
+    while (f.now() < initial) {
+      f.advance(Math.min(10_000, initial - f.now()));
+      await v.client.tickHeartbeat();
+    }
+    release();
+    await t.waitFor(() => assert.equal(v.cleaned.length, 1));
+    const [verdict] = (await f.state()).verdicts;
+    assert.ok(verdict?.passed && verdict.evidenceRefs.length);
+  } finally { release(); await v.client.stop(); }
+});

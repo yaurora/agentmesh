@@ -17,6 +17,9 @@ import {
 export function GoalInspector({
   theme,
   goalState,
+  observedAt,
+  workers,
+  route,
   loading,
   error,
   mutatingLocked,
@@ -26,6 +29,9 @@ export function GoalInspector({
 }: {
   theme: Theme;
   goalState?: GoalStateData;
+  observedAt: number;
+  workers?: AnchorWorkerRecord[] | undefined;
+  route?: string | undefined;
   loading: boolean;
   error?: string;
   mutatingLocked: boolean;
@@ -114,6 +120,10 @@ export function GoalInspector({
       ) : (
         tasks.map(task => {
           const repairRound = task.repairRound ?? 0;
+          const current = attempts.find(a => a.attemptId === task.activeAttemptId);
+          const alternative = workers?.some(w => w.fresh && w.peerId !== current?.workerPeerId &&
+            (!task.requirements.pinnedPeerId || w.peerId === task.requirements.pinnedPeerId));
+          const active = !["failed", "completed", "canceled"].includes(task.state);
           return (
             <AccentCard key={task.taskId} theme={theme} tone={taskTone(task.state)}>
               <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
@@ -141,6 +151,25 @@ export function GoalInspector({
                 <Text style={styles.warning}>Operator guidance: {task.operatorGuidance}</Text>
               )}
 
+              {active && (
+                <View style={{ gap: 4 }}>
+                  <Text style={styles.muted}>Anchor snapshot · {formatTime(observedAt)}{mutatingLocked ? " · Last confirmed" : ""}</Text>
+                  {task.effectClass === "B" ? (
+                    <Text style={styles.warning}>External action · Reconcile the original outcome before retrying.</Text>
+                  ) : (
+                    <>
+                      <Text style={styles.warning}>Whole-host takeover blocked · No movable authority confirmed</Text>
+                      <Text style={styles.muted}>{task.latestMilestone
+                        ? "Saved on Anchor · Independent restore unconfirmed"
+                        : "No saved milestone · Work since launch is at risk"}</Text>
+                      <Text style={styles.muted}>{mutatingLocked || route === "detached" || route === "degraded"
+                        ? "Check the execution route. Keep the original task until its lease is reconciled."
+                        : alternative === false ? "No fresh alternate worker for this placement. Bring an eligible worker online."
+                        : "Keep the Anchor reachable. An eligible replacement and backup route must be verified."}</Text>
+                    </>
+                  )}
+                </View>
+              )}
               {task.latestMilestone && (
                 <View style={{ gap: 2 }}>
                   <Text selectable style={styles.mono}>

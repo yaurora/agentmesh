@@ -17,6 +17,10 @@ Paseo app introduction provides fast-path machine pairing for already-enrolled P
 5. **No discovery beyond the introduced set (Paseo fast path).** Machines owned by other people remain neither listed nor connectable. For Paseo app hosts, AgentMesh discovery surfaces app-introduced mesh machines; under the [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md) amendment (Phases 1–3 target), Plane 2 additionally admits non-Paseo `acp://` headless workers and `a2a://` experts enrolled on the owner's `google/agentmesh`.
 6. **Removal is explicit.** Removing a machine in Machines applies to every reachable mesh machine and is retained so an offline machine learns of it on next contact. Removing a host from one app does not remove it from the mesh, because different apps can list different hosts.
 
+### Receiver grants during migration · 2026-12-20
+
+A verified introduction establishes membership only. Project visibility, permission to start work and Class B approval are separate decisions. Store the execution subset on the receiving installation. Require a live approved project and explicit execution grant for new work and restore. A legacy share can narrow access. A new introduction cannot inherit execution from that legacy share. Legacy-only pairs remain under ADR-0006 until migrated. Retained removal evidence suppresses retired requests. A local reset permits only a fresh introduction with empty grants.
+
 ## Consequences
 
 - No extra machine-level trust screen or tap is needed for already-enrolled machines the app holds; introduction establishes only the machine relationship and never performs mesh enrollment. The first introduction requires the app to be open with both hosts online, and a headless machine must be added to the app first.

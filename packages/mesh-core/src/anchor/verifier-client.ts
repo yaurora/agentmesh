@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LeaseWindow } from "./lease-window.js";
 import { boundedText } from "../a2a/artifacts.js";
 import { MeshError } from "../client/errors.js";
 import type { AnchorRpcClient, AnchorVerificationClaim } from "./client.js";
@@ -49,11 +50,13 @@ export interface AnchorVerifierOptions {
   heartbeatIntervalMs?: number;
   maxTransferBytes?: number;
   now?: () => number;
+  monotonicNow?: () => number;
 }
 
 type Assignment = Extract<AnchorVerificationClaim, { task: TaskRecord }>;
 type Running = Assignment & {
   controller: AbortController;
+  window: LeaseWindow;
   deadline?: NodeJS.Timeout;
   done?: Promise<void>;
   stopping?: Promise<void>;
@@ -81,7 +84,7 @@ export class AnchorVerifierClient {
       maxConcurrentVerifications: z.int().min(1).max(64).default(1).parse(options.maxConcurrentVerifications),
       maxTransferBytes: z.int().positive().max(DEFAULT_MAX_ANCHOR_TRANSFER_BYTES)
         .default(DEFAULT_MAX_ANCHOR_TRANSFER_BYTES).parse(options.maxTransferBytes),
-      now: options.now ?? Date.now,
+      now: options.now ?? Date.now, monotonicNow: options.monotonicNow ?? (() => performance.now()),
     };
   }
 
@@ -141,7 +144,7 @@ export class AnchorVerifierClient {
       if (!claim.task || this.closing) return;
       const leaseToken = this.verify(claim, claim.leaseToken);
       if (leaseToken.expiresAt !== claim.attempt.leaseExpiresAt || this.active.has(claim.attempt.attemptId)) invalid();
-      const job: Running = { ...claim, leaseToken, controller: new AbortController() };
+      const job: Running = { ...claim, leaseToken, window: new LeaseWindow(leaseToken, this.options), controller: new AbortController() };
       this.active.set(job.attempt.attemptId, job);
       this.arm(job);
       job.done = this.run(job).catch(error => this.emit("error", job, error)).finally(() => {
@@ -164,14 +167,14 @@ export class AnchorVerifierClient {
     clearTimeout(job.deadline);
     job.deadline = setTimeout(() => {
       if (job.controller.signal.aborted) return;
-      if (this.options.now() < job.leaseToken.expiresAt) return this.arm(job);
+      if (job.window.remaining() > 0) return this.arm(job);
       void this.halt(job, "lease_expired_offline").catch(error => this.emit("error", job, error));
-    }, Math.max(1, job.leaseToken.expiresAt - this.options.now())).unref();
+    }, Math.max(1, job.window.remaining())).unref();
   }
 
   private live(job: Running) {
     if (job.controller.signal.aborted) return false;
-    if (this.options.now() >= job.leaseToken.expiresAt) {
+    if (job.window.remaining() <= 0) {
       void this.halt(job, "lease_expired_offline").catch(error => this.emit("error", job, error));
       return false;
     }
@@ -199,6 +202,7 @@ export class AnchorVerifierClient {
       if (leaseTokens.length !== 1) invalid();
       const token = this.verify(job, leaseTokens[0]);
       if (token.expiresAt < job.leaseToken.expiresAt) invalid();
+      job.window.renew(token);
       job.leaseToken = token;
       job.attempt.leaseExpiresAt = token.expiresAt;
       this.arm(job);
@@ -231,7 +235,8 @@ export class AnchorVerifierClient {
       if (!this.live(job)) return;
       this.emit("started", job);
       const result = verificationRunSchema.parse(await host.runVerification({
-        ...structuredClone({ goal, task, attempt, leaseToken: job.leaseToken, ...prepared }), signal: controller.signal,
+        ...structuredClone({ goal, task, attempt, ...prepared }), signal: controller.signal,
+        get leaseToken() { return structuredClone(job.leaseToken); },
       }));
       if (!this.live(job)) return;
       const evidenceRefs: string[] = [];

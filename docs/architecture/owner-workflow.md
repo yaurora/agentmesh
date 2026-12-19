@@ -1,6 +1,6 @@
 # An owner's machines, tasks and recovery
 
-**Design review against `d862527` (0.1.2), 2026-12-19.** The [product constraint](../product/prd.md#simplification-priority) is settled. The module allocation, deployment and removal sequence below are proposals. They change no deployed permissions, protocols or UI. [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) and [ADR-0013](../adr/0013-mesh-product-boundary.md) still govern execution. No finding here attributes the reported outage to an upstream defect.
+**Design review against `d862527` (0.1.2), 2026-12-19.** The [product constraint](../product/prd.md#simplification-priority) is settled. The [implementation register](../specs/mesh/README.md#implementation-in-progress) records local changes as of 2026-12-20. Deployment topology and transport removal remain proposals. [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) and [ADR-0013](../adr/0013-mesh-product-boundary.md) still govern execution. No finding here attributes the reported outage to an upstream defect.
 
 ## Start with failure
 
@@ -42,6 +42,14 @@ These are responsibilities within the existing packages. They require no new dae
 Read the selected daemon's directory from the server handler's existing Paseo context. It must work before the Mesh store exists. Return only the observation time, count and rows containing a local display key, safe display name and reported state. Exclude connection strings, arbitrary metadata, raw errors, paths and host credentials. Resolve any association with an admitted machine on the server using verified identity evidence. Never join by label. With no evidence show only a distinct registration, subject to local visibility policy. Drop stale rows on scope change or removal.
 
 Keep `mesh_discover_peers`, placement and dispatch restricted to verified services. Do not merge directory entries into their results. Keep the last authorized task snapshot separate from the directory. When switching daemon, project or viewer, clear protected data before fetching again. When a read fails, expire its freshness and withhold anything whose authorization cannot be revalidated. Use separate error states for host list, Mesh route, authorization, checkpoint and authority. Report which operation will retry and which requires a decision. Never suggest changing trust to restore connectivity.
+
+### Integrated execution boundary
+
+The [receiver](../../packages/mesh-core/src/mcp/access.ts) uses one caller-specific decision across inspection, placement and execution. A local project inventory is never itself a remote grant. A settings reload binds a fresh replica to current access. Before replay, authenticated removal evidence applies to introduced peers. An owner clearing a removal still needs a fresh introduction and explicit new grants. The local core operation is not yet an end-to-end rejoin UI.
+
+The [coordinator](../../packages/mesh-core/src/tasks/coordinator.ts) and [A2A client](../../packages/mesh-core/src/a2a/delegation.ts) persist the operation before submitting it. A2A card lookup precedes the submission boundary. A failed lookup can retry. MCP status can recover a lost handle. An external A2A service that never returned its task ID may require investigation. Never invent that ID. Persist the result and sequence before waking the lead. Expose an unconfirmed wake-up without delivering the same result again.
+
+The [lease window](../../packages/mesh-core/src/anchor/lease-window.ts) takes the earlier of signed expiry and a local elapsed-time bound. A later valid renewal can advance a still-live lease. The stop path retains fenced attempts until the native host confirms closure. Cumulative state survives only where the owning store is durable. A live timer or the in-memory stop queue is not proof of recovery across process death.
 
 ## Transport decision
 
@@ -86,7 +94,7 @@ With three authorized voters, two agreeing is one possible decision mechanism. W
 
 ## Reproducible evidence
 
-Run `node --test scripts/probe-paseo-directory.mjs` with Paseo CLI and project client 0.21.3. The [non-shipping test](../../scripts/probe-paseo-directory.mjs) creates two temporary homes on loopback, with relay and plugins disabled. It checks a one-way registration, verifies the other daemon's server ID and reads its workspace list. It closes the initiating SDK client, stops and restarts the target, then restarts the origin. The directory retained the row while the target was unavailable. A fresh route reached the original server ID after each restart. Four sequential directory workspace creates with the same `idempotencyKey` returned one ID and one workspace on the target, with none at the origin. A new key in the same directory produced a second workspace. No agent, user home, existing host or Mesh node participated. This test does not inject an in-flight lost reply, create a Git worktree, exercise agent creation or prove deduplication across different targets.
+Run `node --test scripts/probe-paseo-directory.mjs` with Paseo CLI and project client 0.21.3. The [non-shipping probe](../../scripts/probe-paseo-directory.mjs) uses two temporary loopback homes with relay disabled. Only the target loads a disposable guard plugin. Across client and daemon restarts four same-key directory workspace creates return one target ID. A different key creates a second workspace. The target records the workspace hook. An inert ACP provider exits during initialization before the guard records an agent hook. A changed agent request under the same key is rejected after restart. No real model runs. This establishes neither successful launch deduplication nor a receiving authorization gate. The declared hook inputs also lack a verified source and lease.
 
 Reproduce the focused continuity checks from the repository root after `npm ci --ignore-scripts` (Bash or Zsh).
 

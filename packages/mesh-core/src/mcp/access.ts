@@ -1,5 +1,8 @@
 /** Consent recorded by this host for authenticated remote callers. */
 export interface PeerAccess {
+  decision?(peerId: string): { admitted: boolean; projects: readonly string[] };
+  refreshRemovals?(peerId: string, service: string): Promise<void>;
+  canExecute?(peerId: string, projectId: string): boolean;
   blocksDispatch?(peerId: string, projectId: string): boolean;
   /** True when this host accepted a relationship with the caller. */
   admits(peerId: string): boolean;
@@ -7,14 +10,42 @@ export interface PeerAccess {
   projectsFor(peerId: string): readonly string[];
 }
 
-type Scoped = { allowedProjectIds: readonly string[]; access?: PeerAccess | undefined };
+type Scoped = {
+  allowedProjectIds: readonly string[];
+  access?: PeerAccess | undefined;
+  machines?: PeerAccess | undefined;
+  links?: PeerAccess | undefined;
+};
 
-/** Projects a caller may use. Without a caller the request is local and keeps host-wide access. */
+export function receiverDecision(access: PeerAccess, peerId: string) {
+  if (access.decision) return access.decision(peerId);
+  const admitted = access.admits(peerId);
+  return { admitted, projects: admitted ? access.projectsFor(peerId) : [] };
+}
+
+// Only standalone bridges without a relationship store use the static allowlist.
+// Node probes have no caller and cannot inherit the local project inventory.
+function admission(config: Scoped, caller?: string) {
+  const access = config.machines ?? config.access ?? config.links;
+  if (!access) return { admitted: true, projects: config.allowedProjectIds };
+  if (!caller) return { admitted: false, projects: [] };
+  const decision = receiverDecision(access, caller);
+  if (!decision.admitted || !config.access || config.access === access) return decision;
+  const additional = receiverDecision(config.access, caller);
+  return { admitted: additional.admitted, projects: decision.projects.filter(id => additional.projects.includes(id)) };
+}
+
 export function callerProjects(config: Scoped, caller?: string): readonly string[] {
-  if (!caller || !config.access) return config.allowedProjectIds;
-  return config.access.admits(caller) ? config.access.projectsFor(caller) : [];
+  return admission(config, caller).projects;
+}
+
+export function executionProjects(config: Scoped, caller?: string) {
+  const allowed = callerProjects(config, caller);
+  if (!caller) return allowed; // Only static standalone configurations can return projects here.
+  return allowed.filter(id => config.machines?.canExecute?.(caller, id) !== false &&
+    config.access?.canExecute?.(caller, id) !== false);
 }
 
 export function admitsCaller(config: Scoped, caller?: string) {
-  return !caller || !config.access || config.access.admits(caller);
+  return admission(config, caller).admitted;
 }

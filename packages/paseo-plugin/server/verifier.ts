@@ -179,7 +179,8 @@ export function createAnchorVerifierHost(deps: {
       };
     },
 
-    async runVerification({ goal, task, attempt, leaseToken, cwd, workspaceId, headSha, signal }): Promise<VerificationRun> {
+    async runVerification(input): Promise<VerificationRun> {
+      const { goal, task, attempt, cwd, workspaceId, headSha, signal } = input;
       const entry = worktrees.get(attempt.attemptId);
       if (!entry || entry.cwd !== cwd || !(await verifyCleanWorktree(cwd, headSha))) {
         throw new MeshError("FORBIDDEN", "Verifier worktree precondition failed.", 403);
@@ -190,7 +191,7 @@ export function createAnchorVerifierHost(deps: {
         taskId: task.taskId,
         goalId: goal.goalId,
         epoch: attempt.epoch,
-        leaseExpiresAt: leaseToken.expiresAt,
+        get leaseExpiresAt() { return input.leaseToken.expiresAt; },
         candidateHeadSha: task.candidateHeadSha ?? headSha,
         independence: attempt.independence ?? "same_peer_fresh_worktree",
       };
@@ -343,12 +344,13 @@ export function createAnchorVerifierHost(deps: {
             writeScope: task.writeScope,
             headSha,
           });
+          if (signal.aborted) throw new MeshError("EPOCH_FENCED", "Verification stopped.", 409);
           const { agentId } = await deps.runtime.host.spawnAnchorVerifierAgent({
             workspaceId,
             cwd,
             title: "Verify task " + task.taskId.slice(0, 8),
             prompt,
-            leaseToken,
+            leaseToken: input.leaseToken,
             anchorPeerId: deps.anchorPeerId,
             anchorPublicKey: deps.anchorPublicKey,
             workerPeerId: deps.workerPeerId,

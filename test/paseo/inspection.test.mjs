@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
 import { freePort, serverHost } from "./host.mjs";
@@ -43,11 +45,22 @@ function api(name) {
   };
 }
 
-async function inspect(host, name, args = {}, port = host.bridgePort) {
+async function inspectionHost(t, dataDir, options) {
+  const home = await mkdtemp(join(tmpdir(), "mesh-inspection-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const dir = join(home, "plugins", "agentmesh");
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const machine = { local: "local", peerId: "inspector", name: "Inspector", service: "paseo",
+    introducedAt: 1, introducedBy: "registry", projects: ["repo"] };
+  await writeFile(join(dir, "mesh-machines.json"), JSON.stringify({ machines: [machine], removed: [] }), { mode: 0o600 });
+  return serverHost(t, dataDir, { ...options, home });
+}
+
+async function inspect(host, name, args = {}, port = host.bridgePort, peerId = "inspector") {
   const token = await readFile(host.tokenFile, "utf8");
   const response = await fetch("http://127.0.0.1:" + port + "/mcp", {
     method: "POST",
-    headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream" },
+    headers: { ...(peerId && { "x-peer-id": peerId }), authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
   });
   const body = await response.json();
@@ -63,7 +76,7 @@ async function ready(host, port = host.bridgePort) {
 test("hook-supplied API serves only allowed projects and live changes revoke access and move the listener", async t => {
   const node = await startNode(t, "tcp");
   const network = { nodeTransport: "tcp", nodePort: node.server.address().port };
-  const host = await serverHost(t, node.dataDir, { paseo: api("shared"), settings: network });
+  const host = await inspectionHost(t, node.dataDir, { paseo: api("shared"), settings: network });
   await host.open();
   await t.waitFor(async () => assert.deepEqual(await ready(host), []), { timeout: 2000 });
   assert.equal((await inspect(host, "mesh_list_workspaces", { projectId: "repo" })).status, 403);
@@ -72,6 +85,7 @@ test("hook-supplied API serves only allowed projects and live changes revoke acc
   await host.update({ ...network, bridgePort: port, allowedProjectIds: ["repo"], pairing: { mode: "manual-approval" } });
   await assert.rejects(ready(host), /fetch failed/);
   await t.waitFor(async () => assert.deepEqual(await ready(host, port), [{ name: "shared", projectId: "repo" }]));
+  assert.equal((await inspect(host, "mesh_list_projects", {}, port, null)).status, 403);
   const info = await inspect(host, "mesh_node_info", {}, port);
   assert.equal(info.data.supportsNativePairing, true);
   assert.deepEqual(info.data.profiles, [{ id: "review" }]);
@@ -90,7 +104,7 @@ test("hook-supplied API serves only allowed projects and live changes revoke acc
 test("cold calls share one lazy loopback connection and subsequent calls prefer the callback API", async t => {
   const node = await startNode(t, "tcp");
   const events = [];
-  const host = await serverHost(t, node.dataDir, {
+  const host = await inspectionHost(t, node.dataDir, {
     settings: { nodeTransport: "tcp", nodePort: node.server.address().port, allowedProjectIds: ["repo"] },
     paseo: api("shared"),
     async execCommand(command, args) {
@@ -129,7 +143,7 @@ test("explicit Paseo port skips CLI resolution and failed connections close with
     t.mock.method(console, method, (...values) => logs.push(values));
   }
   const secret = "Bearer synthetic-token api-token=never-print";
-  const host = await serverHost(t, node.dataDir, {
+  const host = await inspectionHost(t, node.dataDir, {
     settings: { nodeTransport: "tcp", nodePort: node.server.address().port, paseoPort: 7700 },
     createPaseoClient(options) {
       calls.push(options.url);
@@ -152,7 +166,7 @@ test("explicit Paseo port skips CLI resolution and failed connections close with
 
 test("automatic transport on a Windows plugin host honors the configured TCP port", async t => {
   const node = await startNode(t, "tcp");
-  const host = await serverHost(t, node.dataDir, {
+  const host = await inspectionHost(t, node.dataDir, {
     platform: "win32", paseo: api("shared"), settings: { nodePort: node.server.address().port },
   });
   await t.waitFor(async () => assert.equal((await host.rpc("mesh.status")).ready, true), { timeout: 3000 });

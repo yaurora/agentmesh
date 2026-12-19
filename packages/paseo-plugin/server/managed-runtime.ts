@@ -5,13 +5,10 @@ import { chmod, lstat, mkdir, mkdtemp, open, rename, rm, unlink } from "node:fs/
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
-// Pin both the release archive and the two executables used on subsequent offline starts.
-const url = "https://github.com/google/agentmesh/releases/download/v0.4.0/agentmesh_Darwin_arm64.tar.gz";
-const archiveHash = "e0f599ce0a39cba810b71718ae722f9818c27676b193576e28f33bf1962656cf";
-const binaries = {
-  "agentmesh-node": "42e5d1ad3405865e7d87fd4a72fd9a50a5d34a0daadb8427bc200adfc209567c",
-  "agentmesh-one": "20669a4f837e9555da3142d5252c8e5e48e6eba8033c6df9e4addb9e09d38e3d",
-};
+import { url, archiveHash, binaries } from "./runtime-release";
+
+// Only this historical build used the unversioned folder.
+const legacyArchiveHash = "e0f599ce0a39cba810b71718ae722f9818c27676b193576e28f33bf1962656cf";
 
 function check(ok: unknown): asserts ok {
   if (!ok) throw new Error("Private runtime verification failed.");
@@ -73,9 +70,17 @@ export async function acquireRuntime(dir: string, signal: AbortSignal) {
   const parent = dirname(dir);
   await mkdir(parent, { recursive: true, mode: 0o700 });
   await directory(parent);
-  const present = await lstat(dir).catch(error => {
+  // A rollback selects its original pin. Never repair or silently replace a bad slot.
+  const exists = (path: string) => lstat(path).catch(error => {
     if (error.code !== "ENOENT") throw error;
   });
+  const slot = dir + "-" + archiveHash;
+  const present = await exists(slot);
+  if (!present && archiveHash === legacyArchiveHash && await exists(dir)) {
+    await verifyRuntime(dir, signal);
+    return { nodePath: join(dir, "agentmesh-node"), onePath: join(dir, "agentmesh-one") };
+  }
+  dir = slot;
   if (!present) {
     const staging = await mkdtemp(join(parent, ".install-"));
     try {

@@ -41,6 +41,10 @@
 
 Hands validated `recoverable` cross-domain Git closures and signed checkpoint receipts (`MS07`) to [08 — Movable Authority, Failover & Rejoin](08-failover-rejoin.md) and [09 — Independent Verification & Delivery](09-verification-delivery.md).
 
+### Local implementation boundary · 2026-12-20
+
+Before a Class A worker reports completion, compare the current clean Git head with the latest acknowledged milestone for this attempt and epoch. A skipped oversize upload, dirty tree or missing evidence blocks completion. A saved milestone alone cannot establish independent restoration.
+
 ## Acceptance Cases
 
 - **`MS07-01` (`positive` — Multi-chunk `<512 KiB` transfer passes SHA-256 integrity):** Bundle or evidence bundle exceeding `1.5 MiB` splits into `<512 KiB` chunks with no 1-chunk total limit and reassembles identically with SHA-256 verification.

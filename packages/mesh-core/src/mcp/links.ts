@@ -1,3 +1,4 @@
+import type { PeerAccess } from "./access.js";
 import { randomUUID } from "node:crypto";
 import { lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -34,6 +35,7 @@ const record = z.preprocess(value => {
 type Row = z.infer<typeof record>;
 type Event = Row["history"][number]["event"];
 type Target = Pick<Row, "local" | "peerId" | "service">;
+type Receiver = PeerAccess & { allowsLegacyRequest(peerId: string, requestId: string): boolean };
 type Action = Target & {
   action: "check" | "connect" | "request" | "approve" | "decline" | "revoke" | "access";
   requestId?: string | undefined; projects?: string[] | undefined; level?: TrustLevel | undefined; fingerprints?: string[] | undefined;
@@ -54,6 +56,11 @@ export class PeerLinks {
   private readonly listeners = new Set<(change: LinkChange) => void>();
   private writes = Promise.resolve();
   private stopped = false;
+  private receiver?: Receiver;
+
+  bindReceiver(receiver: Receiver) {
+    this.receiver = receiver;
+  }
 
   private constructor(private client: AgentMeshClient, readonly service: string, private path: string) {}
 
@@ -65,7 +72,9 @@ export class PeerLinks {
       if (process.platform === "win32") await checkOwnerOnly([links.path], "verify");
       else if (stat.uid !== process.geteuid!() || (stat.mode & 0o777) !== 0o600) deny();
       for (const row of z.array(record).parse(JSON.parse(await readFile(links.path, "utf8")))) {
-        if (row.localService === service) links.rows.set(key(row), row);
+        if (row.localService !== service) continue;
+        if (links.rows.has(key(row))) deny();
+        links.rows.set(key(row), row);
       }
     }
     return links;
@@ -179,42 +188,55 @@ export class PeerLinks {
     return row?.phase === "incoming" ? row.fingerprints ?? [] : [];
   }
 
-  admits(peerId: string) {
+  /** Raw consent for the receiver. An authenticated peer ID cannot disambiguate two services. */
+  relationship(peerId: string) {
     const local = this.localPeer();
-    return !!local && peerId !== local && [...this.rows.values()].some(r => r.local === local && r.peerId === peerId && admitted(r));
+    if (!local || peerId === local) return null;
+    const matches = [...this.rows.values()].filter(r => r.local === local && r.peerId === peerId &&
+      (r.phase !== "none" || r.history.length > 0));
+    if (matches.length > 1) return null;
+    const row = matches[0];
+    return row && { service: row.service, requestId: row.requestId, admitted: admitted(row), projects: [...row.projects] };
   }
 
-  /** Projects this host shares with an authenticated remote caller. Empty unless this host accepted the relationship. */
+  admits(peerId: string) {
+    const link = this.relationship(peerId);
+    return !!link?.admitted && !!link.requestId && (this.receiver?.allowsLegacyRequest(peerId, link.requestId) ?? true);
+  }
+
   projectsFor(peerId: string): string[] {
-    const local = this.localPeer();
-    if (!local || peerId === local) return [];
-    return [...new Set([...this.rows.values()]
-      .filter(r => r.local === local && r.peerId === peerId && admitted(r)).flatMap(r => r.projects))];
+    const link = this.relationship(peerId);
+    if (!link || !this.admits(peerId)) return [];
+    const allowed = this.receiver?.projectsFor(peerId);
+    return allowed ? link.projects.filter(id => allowed.includes(id)) : link.projects;
   }
 
   /** Every project currently shared with at least one accepted machine. */
   sharedProjects(): string[] {
     const local = this.localPeer();
-    return local ? [...new Set([...this.rows.values()].filter(r => r.local === local && admitted(r)).flatMap(r => r.projects))] : [];
+    if (!local) return [];
+    const peers = [...this.rows.values()].filter(r => r.local === local && admitted(r)).map(r => r.peerId);
+    return [...new Set(peers.flatMap(peer => this.projectsFor(peer)))];
   }
 
   isCurrent(target: Target, requestId?: string) {
     const row = this.rows.get(key(target));
-    return !this.stopped && !!row && (!requestId || row.requestId === requestId) && this.view(row).state === "trusted";
+    return target.local === this.localPeer() && !!row && admitted(row) && this.admits(target.peerId) && (!requestId || row.requestId === requestId) && this.view(row).state === "trusted";
   }
 
   canLaunch(target: Target, project: string, requestId: string) {
     const row = this.rows.get(key(target));
-    return this.isCurrent(target, requestId) && row!.level === "unattended" && row!.projects.includes(project);
+    return this.isCurrent(target, requestId) && row!.level === "unattended" && this.projectsFor(target.peerId).includes(project);
   }
 
   async allowsUnattended(target: Target, project: string) {
     const row = this.rows.get(key(target));
     if (row?.level !== "unattended" || !row.projects.includes(project) || !["accepted", "mutual", "outgoing"].includes(row.phase)) return false;
+    if (row.phase !== "outgoing" && !this.projectsFor(target.peerId).includes(project)) deny();
     // Each launch checks the opposite operator's current consent, even without an open map.
     const proof = await this.act({ ...target, action: "check" });
     if (proof.state !== "trusted" || proof.requestId !== row.requestId || this.stopped ||
-        this.rows.get(key(target))?.requestId !== row.requestId) deny();
+        !row.requestId || !this.canLaunch(target, project, row.requestId)) deny();
     return row.requestId;
   }
 

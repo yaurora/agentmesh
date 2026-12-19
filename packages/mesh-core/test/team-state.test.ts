@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -281,4 +281,78 @@ test("field-level causal merge merges disjoint fields and surfaces conflicts on 
   await survB.replica.syncWith(survB.client, "survA", "paseo", "scope:teams");
   assert.equal(survB.replica.view("scope:teams").fieldConflicts.length, 0);
   assert.equal(survB.replica.view("scope:teams").fields.get("team:core:be")?.get("effort")?.value, "high");
+});
+
+test("project sync checks both peers' current grants before replay, forwarding and acknowledgement", async t => {
+  const scope = "project:repo";
+  const { origin, survA, survB } = await threeMeshNodes(t, {
+    origin: [scope, "scope:teams"], survA: [scope], survB: [scope],
+  });
+  const grant = (node: any, peerId: string, projects = ["repo"]) =>
+    node.machines.configure({ local: node.local, peerId, projects });
+  const denied = { code: "FORBIDDEN", status: 403 };
+  const edit = await survB.replica.append({ scope, kind: "evidence", payload: { taskId: "test" } });
+  await grant(survB, "origin");
+  await assert.rejects(survB.replica.syncWith(survB.client, "origin", "paseo", scope), denied);
+  await assert.rejects(origin.replica.syncWith(origin.client, "survB", "paseo", scope), denied);
+  await grant(origin, "survB");
+  await survB.replica.syncWith(survB.client, "origin", "paseo", scope);
+  await grant(origin, "survB", []);
+  await assert.rejects(origin.replica.applyRemote("survB", scope, [edit]), denied);
+  const other = await origin.replica.append({ scope: "scope:teams", kind: "evidence", payload: {} });
+  await grant(origin, "survA");
+  await origin.replica.receiveSync("survA", { scope, changes: [], knownIds: [other.id] });
+  assert.deepEqual(origin.replica.acknowledgements(other.id), []);
+  const later = await survB.replica.append({ scope, kind: "evidence", payload: { taskId: "later" } });
+  await origin.machines.remove({ local: "origin", peerId: "survB" });
+  await origin.replica.applyRemote("survA", scope, [later]);
+  assert.equal(origin.replica.view(scope).evidence.some((row: any) => row.id === later.id), false);
+  assert.deepEqual(origin.replica.view(scope).quarantined.map((row: any) => row.id), [later.id]);
+  assert.equal(origin.replica.exportScope(scope).some((row: any) => row.id === later.id), false);
+  const restored = await TeamStateReplica.open({
+    localPeerId: "origin", dataDir: origin.dir, access: origin.machines, scopes: [scope],
+  });
+  assert.deepEqual(restored.view(scope).quarantined.map(row => row.id), [later.id]);
+  await restored.decideQuarantine(later.id, "rejected");
+  assert.deepEqual(restored.view(scope).quarantined, []);
+  assert.ok(!restored.exportScope(scope).some(row => row.id === later.id));
+});
+
+test("on reconnect a survivor sends missed removals before replay over a one-way route", async t => {
+  const { origin, survA, survB } = await threeMeshNodes(t, {});
+  const scope = "scope:checkout";
+  const prior = await survB.replica.append({ scope, kind: "evidence", payload: { taskId: "partition" } });
+  await origin.replica.applyRemote("survB", scope, [prior]);
+  origin.node.targets.delete("/mesh/survA/mcp/paseo");
+  survA.node.targets.delete("/mesh/origin/mcp/paseo");
+  await origin.machines.remove({ local: "origin", peerId: "survB" });
+  assert.equal(survA.machines.admits("survB"), true);
+  origin.node.targets.set("/mesh/survA/mcp/paseo", survA.target);
+  await origin.replica.syncWith(origin.client, "survA", "paseo", scope);
+  assert.equal(survA.machines.admits("survB"), false);
+  assert.deepEqual(survA.replica.view(scope).evidence, []);
+  assert.deepEqual(survA.replica.view(scope).quarantined.map((ch: any) => ch.id), [prior.id]);
+  await assert.rejects(survA.replica.receiveSync("survB", { scope, changes: [prior] }), { code: "FORBIDDEN" });
+});
+
+test("MS06-01: failed local and remote writes never become visible or propagate on the next save", async t => {
+  const scope = "scope:teams";
+  const dir = await mkdtemp(join(tmpdir(), "mesh-teams-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const access = { admits: () => true, projectsFor: () => [] };
+  const options = { localPeerId: "a", access, dataDir: dir, scopes: [scope] };
+  const local = await TeamStateReplica.open(options);
+  const other = join(dir, "peer");
+  await mkdir(other);
+  const peer = await TeamStateReplica.open({ ...options, dataDir: other, localPeerId: "b" });
+  const edit = { scope, kind: "team-field" as const, payload: { entityId: "team:x", field: "name", value: "failed" } };
+  const change = await peer.append(edit);
+  const store = join(dir, "team-state.json");
+  await mkdir(store);
+  await assert.rejects(local.append(edit));
+  await assert.rejects(local.applyRemote("b", scope, [change]));
+  assert.deepEqual(local.exportScope(scope), []);
+  await rm(store, { recursive: true });
+  const saved = await local.append({ ...edit, payload: { ...edit.payload, value: "saved" } });
+  assert.deepEqual((await TeamStateReplica.open(options)).exportScope(scope), [saved]);
 });

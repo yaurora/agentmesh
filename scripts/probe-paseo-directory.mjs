@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +14,7 @@ const exec = promisify(execFile);
 const silent = () => {};
 const logger = { debug: silent, info: silent, warn: silent, error: silent };
 
-async function daemon(t) {
+async function daemon(t, guard = false) {
   const home = await mkdtemp(join(tmpdir(), "paseo-directory-"));
   const env = { PATH: process.env.PATH, HOME: home, PASEO_HOME: home, TMPDIR: home };
   const cli = async (...args) => (await exec("paseo", args, { cwd: home, env, timeout: 45_000 })).stdout.trim();
@@ -33,8 +33,33 @@ async function daemon(t) {
   await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
   const listen = "127.0.0.1:" + server.address().port;
   await new Promise(resolve => server.close(resolve));
+  const plugins = {};
+  if (guard) {
+    const path = await mkdtemp(join(home, "guard-"));
+    plugins.guard = { source: "directory", path, required: true };
+    await writeFile(join(path, "paseo-plugin.json"), JSON.stringify({
+      id: "guard", name: "Directory probe", description: "Reject every agent creation",
+      requirements: { paseo: ">=0.21.3" },
+    }));
+    await writeFile(join(path, "index.server.ts"), `
+      import { appendFileSync } from "node:fs";
+      export default function contribute(server) {
+        const record = event => appendFileSync(${JSON.stringify(join(home, "hooks"))}, event);
+        const workspace = server.addHook("workspace.create.before", async ({ request }) => {
+          record("W");
+          return request;
+        });
+        const agent = server.addHook("agent.create.before", async () => {
+          record("A");
+          throw new Error("DENIED");
+        });
+        return () => { agent(); workspace(); };
+      }
+    `);
+  }
   await writeFile(join(home, "config.json"), JSON.stringify({
-    pluginsEnabled: false, daemon: { listen, relay: { enabled: false } },
+    agents: { providers: { probe: { extends: "acp", label: "No model", command: ["/usr/bin/false"] } } },
+    pluginsEnabled: guard, plugins, daemon: { listen, relay: { enabled: false } },
   }), { mode: 0o600 });
   async function start() {
     started = true;
@@ -60,7 +85,7 @@ async function withClient(origin, check) {
 
 test("Paseo directory without Mesh, app or agent execution", { timeout: 180_000 }, async t => {
   const a = await daemon(t);
-  const b = await daemon(t);
+  const b = await daemon(t, true);
   const id = await withClient(b, async client => (await client.hosts.list()).self.serverId);
   assert.ok(id);
   async function waitForStatus(client, online) {
@@ -73,6 +98,7 @@ test("Paseo directory without Mesh, app or agent execution", { timeout: 180_000 
   }
   const path = await mkdtemp(join(b.home, "empty-project-"));
   const creation = { source: { kind: "directory", path }, idempotencyKey: randomUUID() };
+  const idempotencyKey = randomUUID();
   let workspaceId;
   async function checkRoute(client) {
     await waitForStatus(client, true);
@@ -85,6 +111,16 @@ test("Paseo directory without Mesh, app or agent execution", { timeout: 180_000 
       assert.ok(workspace.id);
       workspaceId ??= workspace.id;
       assert.equal(workspace.id, workspaceId);
+      // The synthetic provider can only exit with failure. Never send a prompt or a usable model.
+      const deny = title => workspace.agents.create({
+        config: { provider: "probe/no-model" }, title, idempotencyKey,
+      });
+      await assert.rejects(deny("first"), /ACP agent process exited before initialization completed/);
+      await assert.rejects(deny("different"), /agent_request_key_conflict/);
+      assert.deepEqual((await routed.agents.list()).entries, []);
+      // The target plugin ran for workspace creation, but the provider process
+      // already ran and failed before agent.create.before could reject anything.
+      assert.equal(await readFile(join(b.home, "hooks"), "utf8"), "W");
       const { entries } = await routed.workspaces.list();
       assert.deepEqual(entries.map(entry => entry.id), [workspaceId]);
       assert.equal((await client.workspaces.list()).entries.length, 0);
@@ -120,5 +156,7 @@ test("Paseo directory without Mesh, app or agent execution", { timeout: 180_000 
     } finally { await routed.dispose(); }
   });
   t.diagnostic("Four same-key requests created one workspace on B and none on A. A new key created another on B.");
+  t.diagnostic("Agent key conflicts survived restart. Successful agent replay remains unproved.");
+  t.diagnostic("The inert ACP command ran before agent.create.before. No authenticated sender or attempt in the 0.21.3 hook contract. Direct dispatch stays blocked.");
   t.diagnostic("The origin restored the registration from its own home after restart.");
 });

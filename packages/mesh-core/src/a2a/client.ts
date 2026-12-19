@@ -11,6 +11,8 @@ export interface A2ARequest {
   peerId: string;
   serviceName: string;
   prompt?: string;
+  messageId?: string;
+  beforeSubmit?: () => Promise<void>;
   projectId?: string;
   taskId?: string;
   cancel?: boolean;
@@ -31,11 +33,12 @@ function invalid(): never {
   throw new MeshError("INVALID_RESPONSE", "Check the remote A2A 1.0 card and task response.");
 }
 
-async function requestNode(access: TaskAccess, config: MeshConnection, path: string, signal: AbortSignal, body?: object, stream = false) {
+async function requestNode(access: TaskAccess, config: MeshConnection, path: string, signal: AbortSignal, body?: object, stream = false, beforeSubmit?: () => Promise<void>) {
   const connection = await connect(config);
   await probe(connection, "/readyz", AbortSignal.any([signal, AbortSignal.timeout(5000)]));
   const options = await access.authorize(connection, path);
   const request = options.socketPath ? http : https;
+  if (body) await beforeSubmit?.();
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
     request({
       ...options, path, signal: AbortSignal.any([signal, AbortSignal.timeout(stream ? 300_000 : 15_000)]), agent: false,
@@ -123,7 +126,7 @@ function update(task: unknown): A2AUpdate {
 function message(args: A2ARequest) {
   const metadata = { projectId: args.projectId, permissionId: args.permissionId, decision: args.decision, reason: args.reason };
   return {
-    message: { messageId: randomUUID(), role: "ROLE_USER", taskId: args.taskId,
+    message: { messageId: args.messageId ?? randomUUID(), role: "ROLE_USER", taskId: args.taskId,
       parts: [{ text: args.prompt ?? args.decision }], metadata },
     configuration: { returnImmediately: true },
   };
@@ -136,7 +139,7 @@ export async function* exchange(config: MeshConnection, args: A2ARequest, signal
   const root = `/mesh/${peerId}/a2a/${serviceName}`;
   const send = (path: string, body?: object, stream = false) => {
     if (!ready()) throw new MeshError("UNREADY", "Refresh mesh discovery before calling A2A.");
-    return requestNode(access, config, path, signal, body, stream);
+    return requestNode(access, config, path, signal, body, stream, args.beforeSubmit);
   };
   try {
     const card = await json(await send(root + "/.well-known/agent-card.json"));

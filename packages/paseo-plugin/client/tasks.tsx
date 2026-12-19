@@ -1,3 +1,4 @@
+import { useRetryClosed } from "./reconnect";
 import {
   useAgent, useRpc, useSubscription, useWorkspace,
   type PluginComposerPillItemProps, type PluginComposerPillPopoverProps,
@@ -19,11 +20,12 @@ export function useTasks(hostId: string) {
   const [snapshot, set] = useState<{
     hostId: string; disconnected?: boolean; retired: string[]; coordination: Work[]; tasks: ScopedTask[]; runs: Run[]; streamId?: string; revision?: number;
   }>();
-  const { status } = useSubscription(events, {}, ({ tasks, runs, coordination, streamId, revision }) => set(previous => {
+  const [generation, setGeneration] = useState(0);
+  const { status } = useSubscription(events, { generation }, ({ tasks, runs, coordination, streamId, revision }) => set(previous => {
     const prior = previous?.hostId === hostId ? previous : undefined;
     if (prior?.streamId && (!streamId || revision === undefined || prior.retired.includes(streamId))) return previous;
     if (prior && prior.streamId === streamId && prior.revision !== undefined &&
-        (revision === undefined || revision <= prior.revision)) return previous;
+        (revision === undefined || (revision < prior.revision || (revision === prior.revision && !prior.disconnected)))) return previous;
     const retired = prior?.streamId && prior.streamId !== streamId ? [...prior.retired, prior.streamId] : prior?.retired ?? [];
     const unsafe = new Set<string>();
     const owners = new Map<string, Run>();
@@ -43,9 +45,10 @@ export function useTasks(hostId: string) {
   useEffect(() => {
     if (status === "error" || status === "closed") set(value => value && { ...value, disconnected: true });
   }, [status]);
+  const retry = useRetryClosed(status, generation, setGeneration);
   const current = snapshot?.hostId === hostId ? snapshot : undefined;
   const live = status === "live" && current && !current.disconnected;
-  return { status: status === "live" && !live ? "connecting" : status,
+  return { retry, disconnected: Boolean(current?.disconnected), status: status === "live" && !live ? "connecting" : status,
     coordination: live ? current.coordination : [], runs: current?.runs ?? [], tasks: live ? current.tasks : [] };
 }
 
@@ -106,6 +109,7 @@ function CurrentTask({ task, theme, navigation, workspaceId, layout }: CardProps
       {git && <Text selectable style={small}>
         {[git.branch, git.headSha?.slice(0, 8), git.dirty === undefined ? null : git.dirty ? "Modified" : "Clean", git.diffStat].filter(Boolean).join(" · ")}
       </Text>}
+      {task.wakeupUnconfirmed && <Text style={normal}>Result saved · Lead notification unconfirmed. Review the task before retrying.</Text>}
       {task.lastSummary && <Text selectable style={normal} numberOfLines={5}>{task.lastSummary}</Text>}
       {permission && <View style={{ gap: 6 }}>
         <Text style={{ ...normal, color: colors.statusWarning }}>{permission.kind} · {permission.toolName}</Text>

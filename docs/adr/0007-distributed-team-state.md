@@ -20,6 +20,10 @@ Authorized nodes can independently record team changes without a home node, elec
 
 Recording a change is not permission to execute it. ADR-0005 still governs exclusive decisions within a protected run, and [#41](../specs/cross-session-coordination.md) still serializes reservations at their authority. A partition must not grant a second worker authority to act on the same task. The [specification](../specs/distributed-team-state.md) classifies the first-increment records and leaves the replication protocol and library open.
 
+### Local commit boundary · 2026-12-20
+
+Serialize edits inside each replica. Recheck the expected revision in that queue. Stage a team's fields together, sign the changes and write the complete draft before publishing it to readers or peers. The same commit boundary applies to incoming changes, quarantine decisions and acknowledgements. A failed rename leaves the previous projection visible. This preserves independent writers and does not grant work authority.
+
 ## Consequences
 
 - Writes continue through any partition, but users must see and resolve conflicts. Conflict handling becomes a product surface, not an internal detail.

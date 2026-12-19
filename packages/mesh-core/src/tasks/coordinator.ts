@@ -13,7 +13,7 @@ import type { HostRuntimeAdapter, HostWorkspace } from "../adapter/host-runtime.
 import type { AgentMeshClient } from "../client/discovery.js";
 import { invalidResponse, MeshError } from "../client/errors.js";
 import { object } from "../mcp/inspection.js";
-import { callerProjects, type PeerAccess } from "../mcp/access.js";
+import { callerProjects, executionProjects, type PeerAccess } from "../mcp/access.js";
 import { MeshTaskStore, states, type MeshTaskRecord, type GitStatus, type PendingPermission } from "./store.js";
 
 export interface Worktree {
@@ -52,7 +52,7 @@ export interface TaskHost extends HostRuntimeAdapter {
   }>;
   cancelAgent(agentId: string, options: { archive: boolean }): Promise<void>;
   deliverWakeup(agentId: string, summary: string): Promise<void>;
-  createWorkspace(request: Worktree & { projectId: string }): Promise<HostWorkspace>;
+  createWorkspace(request: Worktree & { projectId: string }, requireAccess?: () => void): Promise<HostWorkspace>;
   // The host must verify the old session failed and the new local session is
   // currently eligible in this workspace. An agent title is never evidence.
   authorizeLead?(role: { runId: string; previous: string; next: string; workspaceId: string | null }): Promise<boolean>;
@@ -63,7 +63,7 @@ export interface TaskHost extends HostRuntimeAdapter {
   }): Promise<unknown>;
   verifyBase?(workspace: HostWorkspace, base: string): Promise<boolean>;
   acceptsProvider?(provider: string): Promise<boolean>;
-  spawnAgent(request: { origin: { local: string; peerId: string; service: string; project: string }; workspaceId: string; title: string; prompt: string; idempotencyKey: string }): Promise<{
+  spawnAgent(request: { origin: { local: string; peerId: string; service: string; project: string }; workspaceId: string; title: string; prompt: string; idempotencyKey: string }, requireAccess?: () => void): Promise<{
     agentId: string; workspaceId: string; provider?: string; launchRequest?: MeshTaskRecord["launchRequest"];
   }>;
 }
@@ -95,6 +95,10 @@ function text(value: unknown, max = 256): string {
 
 function goal(title: string) {
   return createHash("sha256").update(title.trim().toLowerCase()).digest("hex");
+}
+
+function conflict(): never {
+  throw new MeshError("CONFLICT", "Dispatch key already bound to another request.", 409);
 }
 
 function instructions(title: string, prompt: string) {
@@ -184,9 +188,14 @@ export class TaskCoordinator {
   start(reconcileA2A: () => void) {
     if (this.#timer) return;
     const poll = async () => {
-      reconcileA2A();
-      await this.reconcile();
-      if (!this.#stopped) this.#timer = setTimeout(poll, 30_000).unref();
+      try {
+        reconcileA2A();
+        await this.reconcile();
+      } catch {
+        console.warn("Mesh task reconciliation incomplete. Retrying on the next poll.");
+      } finally {
+        if (!this.#stopped) this.#timer = setTimeout(poll, 30_000).unref();
+      }
     };
     this.#timer = setTimeout(poll, 1000).unref();
   }
@@ -318,7 +327,7 @@ export class TaskCoordinator {
   workerAccess(caller: string, projects: readonly string[]) {
     const freeSlots = this.store.admission.freeSlots(this.#local(), this.config.scheduledCapacity ?? 1);
     const handoffs = projects.flatMap(projectId => {
-      if (!callerProjects(this.config, caller).includes(projectId)) return [];
+      if (!executionProjects(this.config, caller).includes(projectId)) return [];
       const grants = this.config.recovery?.filter(rule => rule.peerId === caller && rule.projectId === projectId);
       if (grants?.length !== 1) return [];
       const { mode, repositoryId } = grants[0]!;
@@ -348,6 +357,8 @@ export class TaskCoordinator {
   }
 
   async #refused(task: MeshTaskRecord) {
+    // Only a definitive pre-launch refusal permits a later retry.
+    delete task.spawnClaimed;
     await this.store.put({ ...task, state: "failed", updatedAt: new Date().toISOString() });
     if (task.scheduledBase || task.work) await this.store.admission.settle(task.meshTaskId, () => ({ terminal: true }));
     if (task.work) await this.#report(task, "unused");
@@ -647,12 +658,18 @@ export class TaskCoordinator {
       provider, writes, contracts, workReceipts, policy?.authority, mapping?.repositoryId, request.title, request.prompt,
     ])).digest("hex");
     const key = assignment ? ["team", assignment.runId, assignment.taskId] : request.idempotencyKey;
+    const dispatchKey = !assignment && request.idempotencyKey
+      ? createHash("sha256").update(JSON.stringify(["mcp", callerPeerId, callerAgentId, request.idempotencyKey])).digest("hex")
+      : undefined;
     const meshTaskId = key ? createHash("sha256").update(JSON.stringify([
       callerPeerId, callerAgentId, calleePeerId, calleeServiceName, projectId, key,
     ])).digest("hex") : randomUUID();
     return this.#exclusive(meshTaskId, async () => {
       const previous = this.store.get(meshTaskId);
-      if (previous?.requestDigest && previous.requestDigest !== requestDigest) denied();
+      if (previous && (previous.requestDigest !== requestDigest ||
+          (previous.localWorkspaceId ?? null) !== (localWorkspaceId ?? null))) conflict();
+      if (previous?.state === "submitted" && !previous.remoteAgentId)
+        throw new MeshError("UNREADY", "Launch unconfirmed. Wait for the original worker to report its status.");
       if (previous?.workBlocked) throw new MeshError("WORK_CONFLICT", "Review the blocked assignment before replanning.");
       if (assignment && previous) {
         if (!previous.remoteAgentId || previous.assignment?.runId !== assignment.runId) denied();
@@ -660,7 +677,7 @@ export class TaskCoordinator {
       }
       const now = new Date().toISOString();
       const row: MeshTaskRecord = this.store.get(meshTaskId) ?? {
-        ...(policy && { workAuthority: policy.authority }), meshTaskId, requestDigest, protocol: "mcp", direction: "outbound", projectId, callerPeerId, callerAgentId,
+        ...(policy && { workAuthority: policy.authority }), meshTaskId, requestDigest, ...(dispatchKey && { dispatchKey }), protocol: "mcp", direction: "outbound", projectId, callerPeerId, callerAgentId,
         ...(assignment ? { assignment } : {}), callerServiceName: this.config.serviceName, calleePeerId, calleeServiceName, state: "submitted",
         lastSeq: 0, createdAt: now, updatedAt: now, ...(localWorkspaceId ? { localWorkspaceId } : {}),
       };
@@ -900,7 +917,7 @@ export class TaskCoordinator {
       const gitChanged = updateGit(row, update.git);
       const wasStale = row.stale;
       delete row.stale;
-      if (seq === row.lastSeq && !(row.assignment && row.state === "submitted" && update.localAgentId && update.state === "working")) {
+      if (seq === row.lastSeq && !(row.protocol === "mcp" && row.state === "submitted" && update.localAgentId && update.state === "working")) {
         if (gitChanged || wasStale) await this.store.put(row);
         return;
       }
@@ -918,12 +935,12 @@ export class TaskCoordinator {
         }
         if (update.relayed !== undefined) row.relayed = relayedSchema.parse(update.relayed);
         else delete row.relayed;
-        if (update.localAgentId && !row.remoteAgentId) {
-          row.remoteAgentId = identifier(update.localAgentId);
-          row.remoteWorkspaceId = identifier(update.localWorkspaceId);
-          row.remoteTaskId = id;
-        }
         if (update.confirmedProvider !== undefined) row.confirmedProvider = teamId.parse(update.confirmedProvider);
+      }
+      if (row.protocol === "mcp" && update.localAgentId && !row.remoteAgentId) {
+        row.remoteAgentId = identifier(update.localAgentId);
+        row.remoteWorkspaceId = identifier(update.localWorkspaceId);
+        row.remoteTaskId = id;
       }
       const state = states.find(value => value === update.state);
       if (!state) denied();
@@ -938,14 +955,19 @@ export class TaskCoordinator {
       }
       if (pending) row.pendingPermission = pending;
       else delete row.pendingPermission;
+      const committed = { ...row, state, lastSeq: seq, lastSummary: summary, updatedAt: new Date().toISOString() };
       if (row.callerAgentId && ["completed", "failed", "canceled", "input_required"].includes(state)) {
         const lead = row.assignment ? this.store.runs.list(row.callerPeerId)
           .find(r => r.id === row.assignment!.runId && assignedByLead(r, row.callerAgentId))?.lead : row.callerAgentId;
         if (!lead) denied();
+        // The host may enqueue a wake-up and lose its acknowledgement. The durable
+        // task result is authoritative and an ambiguous notification must not replay.
+        await this.store.put({ ...committed, wakeupUnconfirmed: true });
         await this.config.host.deliverWakeup(lead, summary);
+        delete committed.wakeupUnconfirmed;
         if (update.lastSummary) this.#delivered(row, lead, "to-lead");
       }
-      await this.store.put({ ...row, state, lastSeq: seq, lastSummary: summary, updatedAt: new Date().toISOString() });
+      await this.store.put(committed);
     });
   }
 
@@ -1039,6 +1061,8 @@ export class TaskCoordinator {
           row.protocol !== protocol || row.calleePeerId !== calleePeerId)) denied();
       const projectId = identifier(args.projectId ?? row?.projectId);
       if (!callerProjects(this.config, callerPeerId).includes(projectId) || (row && row.projectId !== projectId)) denied();
+      if (["mesh_check_team", "mesh_create_workspace", "mesh_spawn_agent", "mesh_restore", "mesh_send_prompt", "mesh_respond_permission"].includes(name)
+          && !executionProjects(this.config, callerPeerId).includes(projectId)) denied();
       if (name === "mesh_checkpoint" || name === "mesh_retire" || name === "mesh_restore") {
         if (protocol !== "mcp") denied();
         return this.#recovery.serve(peerId, meshTaskId, projectId, name, args, row);
@@ -1104,17 +1128,33 @@ export class TaskCoordinator {
         }
         denied();
       }
-      if (row?.requestDigest && row.requestDigest !== args.requestDigest) denied();
-      if (name === "mesh_spawn_agent" && row?.work && (row.localWorkspaceId !== args.workspaceId ||
-          row.requestDigest !== instructions(text(args.title), text(args.prompt, 48_000)))) denied();
+      const payload = name === "mesh_spawn_agent" ? instructions(text(args.title), text(args.prompt, 48_000)) : undefined;
+      const digest = payload ?? args.requestDigest;
+      if (digest !== undefined && (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest))) denied();
+      if (payload && args.requestDigest !== undefined && payload !== args.requestDigest) denied();
+      const scopeDigest = createHash("sha256").update(JSON.stringify([
+        protocol, callerPeerId, calleePeerId, args.callerServiceName ?? "paseo", projectId, assignment,
+        args.provider, args.base, args.authority, args.repository, args.session, args.goalDigest,
+        args.writes, args.contracts, args.workReceipts,
+      ])).digest("hex");
+      const treeDigest = args.createWorktree === undefined ? undefined :
+        createHash("sha256").update(JSON.stringify(worktree(args.createWorktree))).digest("hex");
+      if (row && (row.scopeDigest !== scopeDigest || (row.requestDigest && row.requestDigest !== digest) ||
+          (treeDigest && row.worktreeDigest !== treeDigest))) conflict();
+      if (payload && row?.localWorkspaceId && protocol === "mcp" && row.localWorkspaceId !== args.workspaceId) conflict();
       if (row?.localAgentId) return row;
       const { host } = this.config;
       const now = new Date().toISOString();
       const task: MeshTaskRecord = row ?? {
         ...(args.provider !== undefined ? { requestedProvider: teamId.parse(args.provider) } : {}),
-        meshTaskId, ...(assignment ? { assignment } : {}), direction: "inbound", protocol, callerPeerId, callerServiceName: identifier(args.callerServiceName ?? "paseo"),
+        meshTaskId, scopeDigest, ...(treeDigest && { worktreeDigest: treeDigest }),
+        ...(assignment ? { assignment } : {}), direction: "inbound", protocol, callerPeerId, callerServiceName: identifier(args.callerServiceName ?? "paseo"),
         calleePeerId, calleeServiceName: this.config.serviceName, projectId, lastSeq: 0, state: "submitted", createdAt: now, updatedAt: now,
       };
+      const requireAccess = () => {
+        if (this.#local() !== calleePeerId || !executionProjects(this.config, callerPeerId).includes(projectId)) denied();
+      };
+      if (typeof digest === "string") task.requestDigest = digest;
       if (!task.localWorkspaceId && !(await host.listProjects()).some(project => project.projectId === projectId)) denied();
       if (policy) {
         if (!this.config.host.verifyBase || typeof args.requestDigest !== "string" || !/^[a-f0-9]{64}$/.test(args.requestDigest)) denied();
@@ -1148,13 +1188,20 @@ export class TaskCoordinator {
           });
           if (!admitted) denied();
         }
-        this.#local();
-        const workspace = args.createWorktree !== undefined
-          ? await host.createWorkspace({ projectId, ...worktree(args.createWorktree) })
-          : (await host.listWorkspaces({ projectId })).find(w => w.workspaceId === args.workspaceId);
-        if (!workspace || workspace.projectId !== projectId) denied();
-        task.localWorkspaceId = identifier(workspace.workspaceId);
-        await this.store.put(task);
+        try {
+          if (task.requestedProvider && !await host.acceptsProvider?.(task.requestedProvider)) denied();
+          requireAccess();
+          const workspace = args.createWorktree !== undefined
+            ? await host.createWorkspace({ projectId, ...worktree(args.createWorktree) }, requireAccess)
+            : (await host.listWorkspaces({ projectId })).find(w => w.workspaceId === args.workspaceId);
+          if (!workspace || workspace.projectId !== projectId) denied();
+          task.localWorkspaceId = identifier(workspace.workspaceId);
+          await this.store.put(task);
+        } catch (error) {
+          // No agent launch has been attempted. Release only preparation capacity.
+          if (task.work || task.scheduledBase) await this.#refused(task);
+          throw error;
+        }
       }
       const expectedBase = task.work?.base ?? args.base;
       if (expectedBase !== undefined) {
@@ -1169,17 +1216,18 @@ export class TaskCoordinator {
       }
       if (name === "mesh_create_workspace") return task;
       const prompt = text(args.prompt, 48_000), title = text(args.title);
-      if (assignment || task.work) {
-        // A host may create an agent and lose its reply. A retry must reconcile the claim.
-        task.spawnClaimed = true;
-        await this.store.put(task);
-        this.#local();
+      // Fence direct, scheduled and A2A launches alike before calling the host.
+      task.spawnClaimed = true;
+      await this.store.put(task);
+      try { requireAccess(); } catch (error) {
+        await this.#refused(task);
+        throw error;
       }
       const agent = await host.spawnAgent({
         origin: { local: calleePeerId, peerId: callerPeerId, service: task.callerServiceName!, project: projectId },
         workspaceId: task.localWorkspaceId, prompt, title,
         idempotencyKey: meshTaskId,
-      }).catch(async error => {
+      }, requireAccess).catch(async error => {
         audit(task, "spawn.failed");
         if (error instanceof MeshError && error.code === "SPAWN_REJECTED") await this.#refused(task);
         throw error;

@@ -95,7 +95,7 @@ function Dashboard(props: PluginScreenProps) {
   const card = { backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border, borderRadius: 12, padding: 16, gap: 8 };
   const row = { flexDirection: "row" as const, flexWrap: "wrap" as const, gap: 8, alignItems: "center" as const };
 
-  const disconnected = live.status === "error" || live.status === "closed";
+  const disconnected = live.disconnected || live.status === "error" || live.status === "closed";
   const staleStream = live.status !== "live";
   const error = data && !data.ready ? data.error : undefined;
   const failed = isError || (error && error.code !== "STARTING");
@@ -140,7 +140,7 @@ function Dashboard(props: PluginScreenProps) {
     </ScrollView>}
     {tab === "Settings" ? <MeshSettingsScreen {...props} showDiagnostics={!!failed} /> : tab === "Teams" && editor ? null :
     <ScrollView key={tab} style={{ flex: 1 }} contentContainerStyle={{ padding, gap: 14 }}>
-      {disconnected && <StaleLockBanner theme={theme} lastConfirmed={lastConfirmed} onRetry={() => void refetch()} />}
+      {disconnected && <StaleLockBanner theme={theme} lastConfirmed={lastConfirmed} onRetry={() => { live.retry(); void refetch(); }} />}
       {!disconnected && staleStream && <Text style={detail}>Reconnecting · showing last confirmed team status</Text>}
 
       {tab === "Overview" && <View style={{ ...row, justifyContent: "space-between" }}>

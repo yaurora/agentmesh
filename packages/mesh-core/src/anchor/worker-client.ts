@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LeaseWindow } from "./lease-window.js";
 import { MeshError } from "../client/errors.js";
 import type { AnchorRpcClient, AnchorClaim } from "./client.js";
 import {
@@ -47,6 +48,7 @@ export interface AnchorWorkerOptions {
   maxConcurrentAttempts?: number;
   maxTransferBytes?: number;
   now?: () => number;
+  monotonicNow?: () => number;
 }
 
 export interface WorkerAttempt {
@@ -63,7 +65,7 @@ export interface WorkerAttempt {
   inFlightPush: boolean;
   fenced: boolean;
 }
-type Running = WorkerAttempt & { queue: Promise<void>; deadline?: NodeJS.Timeout; abandoning?: AbandonReason };
+type Running = WorkerAttempt & { window: LeaseWindow; stopReason?: StopReason; stopping?: Promise<void>; queue: Promise<void>; deadline?: NodeJS.Timeout; abandoning?: AbandonReason };
 type Progress = { checksSummary?: string; nextStep?: string };
 type Completion = Omit<Parameters<AnchorRpcClient["completeAttempt"]>[0], "leaseId" | "epoch" | "attemptId">;
 const interval = z.int().min(1).max(2_147_483_647);
@@ -92,7 +94,7 @@ export class AnchorWorkerClient {
       maxConcurrentAttempts: z.int().min(1).max(64).default(2).parse(options.maxConcurrentAttempts),
       maxTransferBytes: z.int().min(1).max(DEFAULT_MAX_ANCHOR_TRANSFER_BYTES)
         .default(DEFAULT_MAX_ANCHOR_TRANSFER_BYTES).parse(options.maxTransferBytes),
-      now: options.now ?? Date.now,
+      now: options.now ?? Date.now, monotonicNow: options.monotonicNow ?? (() => performance.now()),
     };
   }
 
@@ -102,7 +104,7 @@ export class AnchorWorkerClient {
   }
 
   activeAttempts(): WorkerAttempt[] {
-    return Array.from(this.active.values(), ({ queue, deadline, abandoning, ...state }) => structuredClone(state));
+    return Array.from(this.active.values(), ({ queue, deadline, abandoning, window, stopReason, stopping, ...state }) => structuredClone(state));
   }
 
   private emit(type: WorkerClientEvent["type"], state?: Running, error?: unknown) {
@@ -158,11 +160,12 @@ export class AnchorWorkerClient {
 
   private async launch(claim: Extract<AnchorClaim, { task: TaskRecord }>) {
     const { task, attempt, latestMilestone, anchorHasBaseCommit } = claim;
-    const { rpc, host, now, maxTransferBytes } = this.options;
+    const { rpc, host, maxTransferBytes } = this.options;
     const { goalId, taskId, repoId, baseCommit } = task;
     const { attemptId } = attempt;
     const leaseToken = this.verify(claim.leaseToken, task, attempt);
     if (leaseToken.expiresAt !== attempt.leaseExpiresAt) invalid();
+    const window = new LeaseWindow(leaseToken, this.options);
     const { goal } = await rpc.getGoalState({ goalId });
     if (goal.status !== "active" || goal.goalId !== goalId || goal.repoId !== repoId || goal.baseCommit !== baseCommit) invalid();
     const resumeBundle = latestMilestone ? {
@@ -175,6 +178,7 @@ export class AnchorWorkerClient {
     if (headSha !== (latestMilestone?.headSha ?? baseCommit) || await worktreeHead(cwd) !== headSha) invalid();
     if (task.effectClass === "A") await checkWriteScope(cwd, baseCommit, leaseToken.writeScope);
     if (this.closing) return;
+    if (window.remaining() <= 0) invalid();
     this.verify(leaseToken, task, attempt);
     const workspace = workspaceId === undefined ? {} : { workspaceId };
     const operatorGuidance = task.operatorGuidance ?? goal.operatorGuidance;
@@ -184,10 +188,10 @@ export class AnchorWorkerClient {
       ...(operatorGuidance ? { operatorGuidance } : {}),
     }));
     if (!agentId || this.active.has(agentId)) invalid();
-    const state: Running = { agentId, goal, task, attempt, leaseToken, leaseExpiresAt: leaseToken.expiresAt, cwd, ...workspace,
+    const state: Running = { window, agentId, goal, task, attempt, leaseToken, leaseExpiresAt: leaseToken.expiresAt, cwd, ...workspace,
       lastPushedHeadSha: headSha, anchorHasBaseCommit, inFlightPush: false, fenced: false, queue: Promise.resolve() };
     this.active.set(agentId, state);
-    if (this.closing || now() >= state.leaseExpiresAt) return this.halt(state, this.closing ? "shutdown" : "lease_expired_offline");
+    if (this.closing || window.remaining() <= 0) return this.halt(state, this.closing ? "shutdown" : "lease_expired_offline");
     this.armDeadline(state);
     this.emit("started", state);
   }
@@ -197,9 +201,9 @@ export class AnchorWorkerClient {
     // A network call can hang beyond expiry. The deadline is independent of the heartbeat loop.
     state.deadline = setTimeout(() => {
       if (state.fenced) return;
-      if (this.options.now() < state.leaseExpiresAt) return this.armDeadline(state);
+      if (state.window.remaining() > 0) return this.armDeadline(state);
       void this.halt(state, "lease_expired_offline").catch(error => this.emit("error", state, error));
-    }, Math.max(1, state.leaseExpiresAt - this.options.now())).unref();
+    }, Math.max(1, state.window.remaining())).unref();
   }
 
   private release(state: Running) {
@@ -209,14 +213,23 @@ export class AnchorWorkerClient {
   }
 
   private async halt(state: Running, reason: StopReason) {
-    if (state.fenced) return;
-    this.release(state);
-    this.emit(reason === "epoch_fenced" ? "fenced" : reason, state);
-    await this.options.host.stopAttempt(state.agentId, reason);
+    if (state.stopping) return state.stopping;
+    if (this.active.get(state.agentId) !== state) return;
+    if (!state.fenced) {
+      state.fenced = true;
+      clearTimeout(state.deadline);
+      state.stopReason = reason;
+      this.emit(reason === "epoch_fenced" ? "fenced" : reason, state);
+    }
+    // Revocation is immediate. Capacity stays occupied until the host confirms stop.
+    state.stopping = this.options.host.stopAttempt(state.agentId, state.stopReason ?? reason)
+      .then(() => this.release(state)).finally(() => { delete state.stopping; });
+    return state.stopping;
   }
 
   private renew(state: Running, token: LeaseToken) {
     if (state.fenced || token.expiresAt < state.leaseExpiresAt) return;
+    state.window.renew(token);
     state.leaseToken = token;
     state.leaseExpiresAt = state.attempt.leaseExpiresAt = token.expiresAt;
     this.armDeadline(state);
@@ -228,23 +241,32 @@ export class AnchorWorkerClient {
   }
 
   private async heartbeat(states: Running[]): Promise<void> {
-    const { now, rpc } = this.options;
+    const { rpc } = this.options;
     if (!states.length) {
       await rpc.workerHeartbeat({ attempts: [] });
       return;
     }
-    const expired = states.filter(s => now() >= s.leaseExpiresAt);
-    await Promise.all(expired.map(s => this.halt(s, "lease_expired_offline")));
+    const expired = states.filter(s => s.fenced || s.window.remaining() <= 0);
+    const stops = expired.map(s => this.halt(s, "lease_expired_offline"));
     const live = states.filter(s => !s.fenced && !s.abandoning);
+    // Stop failures remain observable without starving other attempts of renewal.
+    const results = await Promise.allSettled([this.renewLive(live), ...stops]);
+    const failed = results.find(result => result.status === "rejected");
+    if (failed?.status === "rejected") throw failed.reason;
+  }
+
+  private async renewLive(live: Running[]) {
+    const { rpc } = this.options;
     if (!live.length) return;
     try {
       const response = await rpc.workerHeartbeat({ attempts: live.map(s => key(s.attempt)) });
       if (response.leaseTokens.length !== live.length) invalid();
       const leases = live.map((s, i) => this.verify(response.leaseTokens[i], s.task, s.attempt));
-      live.forEach((s, i) => {
+      await Promise.all(live.map(async (s, i) => {
+        if (s.window.remaining() <= 0) return this.halt(s, "lease_expired_offline");
         this.renew(s, leases[i]!);
         s.attempt.lastHeartbeatAt = response.lastHeartbeatAt;
-      });
+      }));
     } catch (error) {
       if (live.length > 1 && (isFenced(error) || (error instanceof MeshError && error.code === "FORBIDDEN"))) {
         const results = await Promise.allSettled(live.map(s => this.heartbeat([s])));
@@ -257,7 +279,7 @@ export class AnchorWorkerClient {
         await this.halt(live[0]!, "epoch_fenced");
         return;
       }
-      await Promise.all(live.filter(s => now() >= s.leaseExpiresAt).map(s => this.halt(s, "lease_expired_offline")));
+      await Promise.all(live.filter(s => s.window.remaining() <= 0).map(s => this.halt(s, "lease_expired_offline")));
       if (error instanceof MeshError && ["FORBIDDEN", "UNAUTHORIZED", "KEY_MISMATCH", "IDENTITY_MISMATCH", "INVALID_RESPONSE"].includes(error.code)) {
         await Promise.all(live.map(s => this.halt(s, "canceled")));
       }
@@ -272,7 +294,7 @@ export class AnchorWorkerClient {
   }
 
   private async live(state: Running) {
-    if (this.options.now() >= state.leaseExpiresAt) await this.halt(state, "lease_expired_offline");
+    if (state.window.remaining() <= 0) await this.halt(state, "lease_expired_offline");
     if (state.fenced) throw new MeshError("EPOCH_FENCED", "Worker attempt stopped.", 409);
   }
 
@@ -299,7 +321,7 @@ export class AnchorWorkerClient {
 
   async tickPeriodicMilestones() {
     if (this.closing) return;
-    await Promise.all([...this.active.values()].filter(s => !s.abandoning && !s.inFlightPush && s.task.effectClass === "A")
+    await Promise.all([...this.active.values()].filter(s => !s.fenced && !s.abandoning && !s.inFlightPush && s.task.effectClass === "A")
       .map(s => this.milestone(s, false, false, {})));
   }
 
@@ -331,6 +353,7 @@ export class AnchorWorkerClient {
         const milestone = result.latestMilestone;
         if (milestone.headSha !== headSha || milestone.baseSha !== task.baseCommit || milestone.bundleDigest !== digest ||
             milestone.attemptId !== attempt.attemptId || milestone.epoch !== attempt.epoch) invalid();
+        await this.live(state);
         this.renew(state, this.verify(result.leaseToken, task, attempt));
         state.lastPushedHeadSha = headSha;
         state.anchorHasBaseCommit = true;
@@ -340,7 +363,7 @@ export class AnchorWorkerClient {
         attempt.latestBundleDigest = digest;
         if (this.options.replication) {
           try {
-            const { queue, deadline, abandoning, ...snapshot } = state;
+            const { queue, deadline, abandoning, window, stopReason, stopping, ...snapshot } = state;
             await this.options.replication(structuredClone(snapshot), this.options.rpc);
             await this.live(state);
           } catch (error) {
@@ -366,7 +389,7 @@ export class AnchorWorkerClient {
     const state = this.active.get(agentId);
     if (!state || state.fenced || state.abandoning || this.closing) return;
     state.abandoning = reason;
-    if (options.flushMilestone !== false && state.task.effectClass === "A" && this.options.now() < state.leaseExpiresAt) {
+    if (options.flushMilestone !== false && state.task.effectClass === "A" && state.window.remaining() > 0) {
       // milestone serializes behind any push already in progress.
       await this.milestone(state, true, false, {}).catch(error => this.emit("error", state, error));
     } else {
@@ -380,6 +403,13 @@ export class AnchorWorkerClient {
   completeAttempt(agentId: string, input: Completion) {
     const state = this.state(agentId);
     return this.serialize(state, async () => {
+      if (input.outcome === "completed" && state.task.effectClass === "A") {
+        const checkpoint = state.task.latestMilestone;
+        if (!checkpoint || checkpoint.attemptId !== state.attempt.attemptId ||
+            checkpoint.epoch !== state.attempt.epoch || checkpoint.headSha !== await cleanHead(state.cwd))
+          throw new MeshError("CONFLICT", "Save the exact final worktree revision before completion.", 409);
+        await this.live(state);
+      }
       const result = await this.options.rpc.completeAttempt({ ...input, ...key(state.attempt) });
       this.release(state);
       this.emit("completed", state);
@@ -399,7 +429,7 @@ export class AnchorWorkerClient {
     const states = [...this.active.values()];
     let deadline: NodeJS.Timeout | undefined;
     const timeout = new Promise<void>(resolve => { deadline = setTimeout(resolve, timeoutMs); });
-    const pushes = states.filter(s => !s.abandoning && s.task.effectClass === "A").map(s =>
+    const pushes = states.filter(s => !s.fenced && !s.abandoning && s.task.effectClass === "A").map(s =>
       this.milestone(s, true, false, {}).catch(error => this.emit("error", s, error)));
     try {
       await Promise.race([Promise.all([...pushes, this.polling?.catch(error => this.emit("error", undefined, error))]), timeout]);

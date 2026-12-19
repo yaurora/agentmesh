@@ -224,7 +224,7 @@ export async function startNode(t: TestContext, transport: "unix" | "tcp", peerI
 
   t.after(async () => {
     if (server.listening) await promisify(server.close.bind(server))();
-    await rm(dataDir, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   });
   if (transport === "tcp") {
     for (const [name, contents] of Object.entries({

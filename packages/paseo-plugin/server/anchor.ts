@@ -379,8 +379,9 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
       async stopAttempt(agentId) {
         try {
           await runtime.host.cancelAgent(agentId, { archive: false });
-        } catch {
-          // Already stopped or archived agents must never block lease fencing cleanup.
+        } catch (error) {
+          const status = await runtime.host.getAgentStatus(agentId).catch(() => undefined);
+          if (status?.state !== "closed") throw error;
         }
       },
     };

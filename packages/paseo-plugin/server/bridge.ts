@@ -73,6 +73,7 @@ export function registerBridge(server: PluginServerContext) {
     const stoppedMachines = machines?.stop();
     links = host.links = undefined;
     machines = undefined;
+    teamState = undefined;
     for (const listener of listeners) listener();
     client?.stop();
     const closing = bridge?.close();
@@ -201,7 +202,7 @@ export function registerBridge(server: PluginServerContext) {
       const scope = () => [...new Set([...settingsProjects, ...nextLinks.sharedProjects()])];
       const nextMachines = await MeshMachines.open(client, state.values.mcpServiceName, dataDir, {
         legacyLinks: nextLinks,
-        getLocalProjects: scope,
+        getLocalProjects: () => settingsProjects,
       });
       if (current !== generation) return;
       nextMachines.onNotificationIntro(note => { for (const listener of introListeners) listener(note); });
@@ -209,15 +210,15 @@ export function registerBridge(server: PluginServerContext) {
       if (!artifacts) artifacts = await ArtifactStore.open(dataDir);
       if (current !== generation) return;
       const localPeer = managed?.peerId ?? (client.status().ready ? client.status().localPeerId : "local");
-      if (!teamState || (localPeer !== "local" && teamState.localPeerId !== localPeer)) {
-        teamState = await TeamStateReplica.open({
-          localPeerId: localPeer || "local",
-          dataDir,
-          access: nextMachines,
-          scopes: ["scope:teams", ...scope().map(id => `project:${id}`)],
-        });
-      }
+      // A settings reload replaces the admission store even when the node identity is unchanged.
+      const nextTeamState = await TeamStateReplica.open({
+        localPeerId: localPeer || "local",
+        dataDir,
+        access: nextMachines,
+        scopes: ["scope:teams", ...scope().map(id => `project:${id}`)],
+      });
       if (current !== generation) return;
+      teamState = nextTeamState;
       const coordinator = new TaskCoordinator({ client, host, store, get allowedProjectIds() { return scope(); }, access: nextMachines,
         coordination: state.values.coordination, recovery: state.values.recovery, serviceName: state.values.mcpServiceName });
       links = host.links = nextLinks;

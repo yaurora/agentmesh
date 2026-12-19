@@ -5,7 +5,7 @@ import { object } from "../mcp/inspection.js";
 import type { MeshTaskRecord } from "../tasks/store.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { InspectionConfig } from "../mcp/bridge.js";
-import { admitsCaller, callerProjects } from "../mcp/access.js";
+import { admitsCaller, callerProjects, executionProjects } from "../mcp/access.js";
 
 export async function handleA2A(req: IncomingMessage, res: ServerResponse, config: InspectionConfig, peerId?: string) {
   res.setHeader("content-type", "application/json");
@@ -18,7 +18,7 @@ export async function handleA2A(req: IncomingMessage, res: ServerResponse, confi
       }],
       capabilities: { streaming: true, pushNotifications: false },
       defaultInputModes: ["text/plain"], defaultOutputModes: ["text/plain", "application/json"],
-      skills: callerProjects(config, peerId).map(id => ({
+      skills: executionProjects(config, peerId).map(id => ({
         id: "code-task:" + id, name: "Code task for " + id, tags: ["code"],
         description: "Send a prompt with metadata.projectId set to " + id + ".",
       })),
@@ -106,6 +106,7 @@ export async function handleA2A(req: IncomingMessage, res: ServerResponse, confi
     return reply({ task: await task(row, config) });
   } catch (cause) {
     if (cause instanceof MeshError && cause.code === "FORBIDDEN") return refused();
+    if (cause instanceof MeshError && cause.code === "CONFLICT") return error(-32009, "Dispatch key conflict.", 409);
     return error(-32603, "Check local task and host availability.", 503);
   }
 }

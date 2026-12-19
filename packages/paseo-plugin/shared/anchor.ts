@@ -471,7 +471,7 @@ export const anchorGoalEvidenceRpc = defineRpc({
 
 export const anchorEvents = defineSubscription({
   name: "mesh.anchor.events",
-  input: z.strictObject({}),
+  input: z.strictObject({ generation: z.int().nonnegative().optional() }),
   event: anchorEventSchema,
 });
 

@@ -45,6 +45,10 @@ When the selected daemon is reachable, distinguish registered host presence, the
 
 Terminal human cockpit boundary covering visual control, escalation decisions, and candidate review over `MS01`–`MS09`.
 
+### Local implementation boundary · 2026-12-20
+
+Replace closed task and Anchor subscriptions with bounded retry delays. Retry Connection also replaces the stream. On reconnect an equal revision can restore the last confirmed snapshot. A lower revision or retired stream cannot unlock actions. Show an unconfirmed lead notification, the Anchor observation time and missing whole-host recovery evidence. Reopening a simulated client covers rendering only.
+
 ## Acceptance Cases
 
 - **`MS10-01` (`positive` — Four tabs adapt across wide and compact viewports):** `Overview`, `Teams`, `Machines`, and `Settings` render legible navigation, KPIs, trajectories, and evidence drawers on both desktop wide viewports and mobile compact viewports using portable primitives.

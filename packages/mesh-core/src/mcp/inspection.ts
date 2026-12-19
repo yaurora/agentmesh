@@ -1,6 +1,6 @@
 import { placementFacts } from "../delivery/placement.js";
 import type { InspectionConfig } from "./bridge.js";
-import { callerProjects } from "./access.js";
+import { admitsCaller, callerProjects } from "./access.js";
 
 export const tools = [
   ["mesh_node_info", "Inspect host capabilities and allowed projects."],
@@ -39,6 +39,8 @@ export async function inspect(config: InspectionConfig, params: Record<string, u
       !(caller && params.name === "mesh_node_info" && key === "includeBases" && typeof args.includeBases === "boolean"))) return denied();
   const projectId = args.projectId;
   function result(data: object) {
+    const current = callerProjects(config, caller);
+    if (!admitsCaller(config, caller) || allowedProjectIds.some(id => !current.includes(id))) return denied();
     return { status: 200, result: { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data } };
   }
   if (workspace) {

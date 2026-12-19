@@ -36,6 +36,10 @@
 
 Hands isolated task milestone commits and execution telemetry (`MS06`) to [07 — Checkpoints, Git Bundles & Cross-Domain Replication](07-checkpoints-replication.md).
 
+### Local implementation boundary · 2026-12-20
+
+Persist a stable submission identity before sending work. Bind it to caller, destination, project, scope, workspace and instructions. Return the recorded handle on identical confirmed replay. Reject a changed request with conflict. Recovery uses status reads for a lost MCP reply. An A2A card read failure has no launch effect. A lost first submission response holds the operation. Persist each result before waking the lead and show a missing acknowledgement without repeating the notification. Commit local team edits as a single revision-checked batch.
+
 ## Acceptance Cases
 
 - **`MS06-01` (`positive` — Durable team and repo binding survives restart):** Configured team definition, approved repository remote, and project instructions survive application/host restarts and reject unbound repository remotes.

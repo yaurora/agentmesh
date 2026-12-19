@@ -10,6 +10,23 @@ Target modular specification suite for the `agentmesh` autonomous delivery netwo
 
 The [owner workflow](../../architecture/owner-workflow.md#proposed-module-map) groups these ten contracts into five responsibilities for evaluation. Keep the existing module IDs, production boundaries and acceptance cases. The [cross-module checks](../acceptance.md#owner-workflow-review) cover lost routes, missing recovery prerequisites, phone closure and projects without a remote. No test of the host directory alone establishes execution rights.
 
+## Implementation in progress
+
+**2026-12-20 · Local integration only.** The table below records code and reproducible test surfaces. A module can have local coverage and still lack end-to-end acceptance. The historical baseline follows it. Keep the [cross-module checks](../acceptance.md#owner-workflow-review) open until the specified environments are exercised.
+
+| Module | Local implementation and tests | Remaining acceptance |
+| --- | --- | --- |
+| MS01 | Digest-specific runtime slots, verified legacy reuse and rollback with one identity. `managed-first-use.test.mjs` uses fixture binaries. | Real upgrade and rollback across supported hosts |
+| MS02 | Independent selected-daemon directory, bounded output and error isolation in `presence.test.mjs`. | Physical discovery, enrollment and changed identity |
+| MS03 | Receiver decisions, separate project execution grants, removal exchange, fresh introductions and quarantine in `machines.test.ts` and `team-state.test.ts`. | End-to-end re-entry and complete offline artifact quarantine |
+| MS04 | Interface change keeps a healthy follower. A short simulated route loss preserves agent, attempt and epoch in `legacy-profile.test.mjs` and `anchor-worker.test.ts`. | Physical roaming with rotation and backup router evidence |
+| MS05 | Placement refresh and last-moment access checks in `placement.test.ts`, `tasks.test.ts` and `tasks.test.mjs`. | Live provider and project changes on separate hosts |
+| MS06 | Durable submission, immutable payload, launch uncertainty, preparation release and wake-up ordering in `tasks.test.ts` and `a2a.test.ts`. | Reconcile external launches without handles and test process death across hosts |
+| MS07 | Worker completion requires the current clean head and acknowledged milestone. Bundle restore tests use separate local directories. | Independent physical restore and diverged candidate retention |
+| MS08 | Elapsed-time lease limits, fenced stop retries and sibling renewal in `anchor-worker.test.ts`. | Production movable authority, offline candidates, whole-host loss |
+| MS09 | Verifier reads renewed lease through evidence submission in `anchor-verifier.test.ts`. | Live independent verifier and cross-host external-effect enforcement |
+| MS10 | Stream recovery, stale action locks, latest checkpoint and takeover blockers in `live.test.mjs` and `cockpit.test.mjs`. | Physical iPhone return, complete recovery receipts and candidate comparison |
+
 ## End-to-End Module Map
 
 | Module | Owns | PRD Clauses | Cases | Implementation Status (`f7c3711` / `2026-12-18`) |

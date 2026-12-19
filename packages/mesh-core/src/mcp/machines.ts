@@ -23,6 +23,7 @@ const machineRecordSchema = z.strictObject({
   introducedBy: methodSchema,
   disconnected: z.boolean().optional(),
   projects: z.array(z.string().regex(/^[\w.-]{1,128}$/)).max(256).optional(),
+  executionProjects: z.array(z.string().regex(/^[\w.-]{1,128}$/)).max(256).optional(),
   skills: z.array(z.string().regex(/^[\w.:-]{1,64}$/)).max(64).optional(),
   verifiedAt: z.number().int().nonnegative().optional(),
 });
@@ -34,9 +35,15 @@ const removedRecordSchema = z.strictObject({
   by: peerIdSchema,
 });
 
+const tombstoneSchema = removedRecordSchema.extend({
+  cleared: z.boolean().optional(),
+  readmitted: z.boolean().optional(),
+  retiredRequestId: z.uuid().optional(),
+});
+
 const persistedSchema = z.strictObject({
   machines: z.array(machineRecordSchema).max(256),
-  removed: z.array(removedRecordSchema.extend({ cleared: z.boolean().optional() })).max(512),
+  removed: z.array(tombstoneSchema).max(512),
 });
 
 const introRequestSchema = z.strictObject({
@@ -69,7 +76,7 @@ export type RemovedMachineRecord = z.infer<typeof removedRecordSchema>;
 export type IntroMethod = z.infer<typeof methodSchema>;
 type Membership = {
   machines: Map<string, MeshMachineRecord>;
-  tombstones: Map<string, RemovedMachineRecord & { cleared?: boolean | undefined }>;
+  tombstones: Map<string, z.infer<typeof tombstoneSchema>>;
 };
 
 export interface IntroNotification {
@@ -125,9 +132,13 @@ export class MeshMachines implements PeerAccess {
       if (process.platform === "win32") await checkOwnerOnly([store.path], "verify");
       else if (stat.uid !== process.geteuid!() || (stat.mode & 0o777) !== 0o600) deny("Restrict mesh-machines.json to the owner.");
       const data = persistedSchema.parse(JSON.parse(await readFile(store.path, "utf8")));
-      for (const m of data.machines) store.machines.set(key(m.local, m.peerId), m);
+      for (const m of data.machines) {
+        if (store.machines.has(key(m.local, m.peerId))) deny();
+        store.machines.set(key(m.local, m.peerId), m);
+      }
       for (const r of data.removed) store.tombstones.set(key(r.local, r.peerId), r);
     }
+    options.legacyLinks?.bindReceiver(store);
     return store;
   }
 
@@ -175,7 +186,7 @@ export class MeshMachines implements PeerAccess {
     await this.persist(({ tombstones }) => {
       // Allow a fresh introduction, but suppress legacy grants until it commits.
       const removal = tombstones.get(id);
-      if (removal) tombstones.set(id, { ...removal, cleared: true });
+      if (removal && !removal.cleared) tombstones.set(id, { ...removal, cleared: true });
     });
   }
 
@@ -212,7 +223,8 @@ export class MeshMachines implements PeerAccess {
 
   list(local: string): MeshMachineRecord[] {
     return [...this.machines.values()]
-      .filter(m => m.local === local && !this.tombstones.has(key(local, m.peerId)))
+      .filter(m => m.local === local && !this.blocked(local, m.peerId))
+      .map(m => structuredClone(m))
       .sort((a, b) => a.peerId.localeCompare(b.peerId));
   }
 
@@ -228,52 +240,144 @@ export class MeshMachines implements PeerAccess {
   }
 
   /** Local preferences can only narrow a verified membership. */
-  async configure(input: Pick<MeshMachineRecord, "local" | "peerId" | "disconnected" | "projects" | "skills">) {
+  async configure(input: Pick<MeshMachineRecord, "local" | "peerId" | "disconnected" | "projects" | "executionProjects" | "skills">) {
     const { local, peerId, ...changes } = machineRecordSchema.pick({
-      local: true, peerId: true, disconnected: true, projects: true, skills: true,
+      local: true, peerId: true, disconnected: true, projects: true, executionProjects: true, skills: true,
     }).parse(input);
     await this.persist(({ machines }) => {
       const peers = this.requireLocal(local);
       const machine = machines.get(key(local, peerId));
       if (!machine) deny();
       const online = peers.find(p => p.peerId === peerId && p.services.some(s => s.name === machine.service));
-      if (!online && changes.disconnected !== true) deny("Machine is offline.");
+      const narrowing = changes.projects?.every(id => this.projectsFor(peerId).includes(id)) ?? true;
+      if (!online && (changes.disconnected === false || !narrowing)) deny("Machine is offline.");
       if (changes.projects?.some(id => !this.options.getLocalProjects?.().includes(id))) deny("Choose an approved project.");
+      const shared = changes.projects ?? machine.projects ?? [];
+      const executionProjects = changes.executionProjects ?? machine.executionProjects?.filter(id => shared.includes(id));
+      if (executionProjects?.some(id => !shared.includes(id) || !this.options.getLocalProjects?.().includes(id) ||
+          (!online && !machine.executionProjects?.includes(id)))) deny("Choose a shared project on a reachable machine.");
       const available = online?.labels.skills?.split(",").map(s => s.trim()) ?? [];
       if (changes.skills?.some(id => !available.includes(id))) deny("Choose an advertised skill.");
-      machines.set(key(local, peerId), { ...machine, ...changes });
+      machines.set(key(local, peerId), {
+        ...machine,
+        ...(changes.projects !== undefined && { projects: changes.projects }),
+        ...(executionProjects !== undefined && { executionProjects }),
+        ...(changes.skills !== undefined && { skills: changes.skills }),
+        ...(changes.disconnected !== undefined && { disconnected: changes.disconnected }),
+      });
     });
+  }
+
+  private blocked(local: string, peerId: string) {
+    const removal = this.tombstones.get(key(local, peerId));
+    return !!removal && !(removal.cleared && removal.readmitted);
+  }
+
+  /** Pairing can precede introduction, but cannot bypass removal or disconnection. */
+  blocksPairing(peerId: string) {
+    const local = this.localPeer();
+    return !local || peerId === local || this.blocked(local, peerId) ||
+      !!this.machines.get(key(local, peerId))?.disconnected;
+  }
+
+  /** Receiver-side admission never treats a host inventory as a peer grant. */
+  decision(peerId: string) {
+    const denied = { admitted: false, projects: [] };
+    const local = this.localPeer();
+    if (!local || peerId === local || this.blocked(local, peerId)) return denied;
+    const id = key(local, peerId);
+    const machine = this.machines.get(id);
+    const link = this.options.legacyLinks?.relationship(peerId);
+    if (machine?.disconnected || link === null || (link && (!link.admitted ||
+        (machine && link.service !== machine.service)))) return denied;
+    if (!machine) return link ? { admitted: true, projects: link.projects } : denied;
+    const retired = this.tombstones.get(id)?.retiredRequestId;
+    const legacy = link && link.requestId !== retired ? link.projects : undefined;
+    // A live legacy share is its own explicit allowlist. Never consult the union of other shares for it.
+    if (!machine.projects) return { admitted: true, projects: legacy ?? [] };
+    const allowed = legacy ?? this.options.getLocalProjects?.() ?? [];
+    return { admitted: true, projects: machine.projects.filter(id => allowed.includes(id)) };
+  }
+
+  admits(peerId: string) { return this.decision(peerId).admitted; }
+
+  allowsLegacyRequest(peerId: string, requestId: string) {
+    const local = this.localPeer();
+    return !!local && this.tombstones.get(key(local, peerId))?.retiredRequestId !== requestId && this.admits(peerId);
+  }
+
+  projectsFor(peerId: string): readonly string[] { return this.decision(peerId).projects; }
+
+  canExecute(peerId: string, projectId: string) {
+    const local = this.localPeer();
+    if (!local || !this.projectsFor(peerId).includes(projectId)) return false;
+    const machine = this.machines.get(key(local, peerId));
+    // Legacy-only pairs retain their explicit ADR-0006 trust level. An introduced
+    // installation always needs a separate local grant, including after re-entry.
+    return machine ? !!machine.executionProjects?.includes(projectId) : !!this.options.legacyLinks?.admits(peerId);
   }
 
   blocksDispatch(peerId: string, projectId: string) {
     const local = this.localPeer();
     if (!local) return true;
-    const id = key(local, peerId);
-    const member = this.machines.get(id);
-    return !this.admits(peerId) ||
-      (!!member?.projects && !this.projectsFor(peerId).includes(projectId));
+    const decision = this.decision(peerId);
+    // A legacy outbound target can have a different project ID from the local share.
+    return !decision.admitted || (!!this.machines.get(key(local, peerId))?.projects && !decision.projects.includes(projectId));
   }
 
-  /** True if caller is an introduced mesh machine (or unmigrated accepted legacy link) and not removed. */
-  admits(peerId: string): boolean {
+  /** Refresh deletion evidence over the existing authenticated introduction channel before replay. */
+  async refreshRemovals(peerId: string, service: string) {
     const local = this.localPeer();
-    if (!local || peerId === local) return false;
-    if (this.tombstones.has(key(local, peerId))) return false;
-    if (this.machines.has(key(local, peerId))) return !this.machines.get(key(local, peerId))?.disconnected;
-    return this.options.legacyLinks?.admits(peerId) ?? false;
-  }
-
-  /** App-introduced mesh machines access all local bound projects; legacy links keep their shares until introduced. */
-  projectsFor(peerId: string): readonly string[] {
-    const local = this.localPeer();
-    if (!local || peerId === local) return [];
-    if (this.tombstones.has(key(local, peerId))) return [];
+    if (!local || !this.admits(peerId)) deny();
     const machine = this.machines.get(key(local, peerId));
-    if (machine) {
-      if (machine.disconnected) return [];
-      return [...new Set(this.options.getLocalProjects?.() ?? [])].filter(id => !machine.projects || machine.projects.includes(id));
+    if (!machine) return; // ADR-0006 peers have no machine-introduction channel.
+    if (machine.service !== service) deny();
+    const nonce = randomUUID();
+    const reply = introReplySchema.parse(await this.client.callMcp(peerId, machine.service, "mesh_machine_intro", {
+      operation: "sync-removals", from: local, to: peerId, service: machine.service, sourceService: this.service, nonce,
+    }));
+    if (!reply.ok || reply.from !== peerId || reply.to !== local || reply.service !== machine.service ||
+        reply.sourceService !== this.service || reply.nonce !== nonce || !reply.removed || !this.admits(peerId)) deny();
+    const removals = reply.removed.filter(r => r.peerId !== peerId && r.peerId !== local &&
+      (this.tombstones.get(key(local, r.peerId))?.removedAt ?? -1) < r.removedAt);
+    if (removals.length) await this.persist(draft => {
+      this.requireLocal(local);
+      if (!this.admits(peerId)) deny();
+      for (const r of removals) this.applyTombstone(draft, local, r.peerId, r.removedAt, r.by);
+    });
+
+    // One authenticated route is enough. The other host may not have a return route.
+    const known = new Map(reply.removed.map(r => [r.peerId, r.removedAt]));
+    for (const r of this.removed(local)) {
+      if ((known.get(r.peerId) ?? -1) >= r.removedAt) continue;
+      this.requireLocal(local);
+      if (!this.admits(peerId)) deny();
+      const nonce = randomUUID();
+      const ack = introReplySchema.parse(await this.client.callMcp(peerId, service, "mesh_machine_intro", {
+        operation: "remove", from: local, to: peerId, service, sourceService: this.service, nonce,
+        removedPeerId: r.peerId, removedAt: r.removedAt,
+      }));
+      if (!ack.ok || ack.from !== peerId || ack.to !== local || ack.nonce !== nonce ||
+          ack.service !== service || ack.sourceService !== this.service) deny();
     }
-    return this.options.legacyLinks?.projectsFor(peerId) ?? [];
+  }
+
+  private recordIntroduction(draft: Membership, record: MeshMachineRecord) {
+    const { local, peerId } = record;
+    this.requireLocal(local);
+    this.requireNotRemoved(local, peerId);
+    const id = key(local, peerId);
+    const old = draft.machines.get(id);
+    if ((old?.serverId && record.serverId && old.serverId !== record.serverId) ||
+        (old && old.service !== record.service)) deny("Machine identity changed.");
+    const removal = draft.tombstones.get(id);
+    if (removal && !removal.readmitted) {
+      draft.tombstones.set(id, { ...removal, readmitted: true,
+        retiredRequestId: this.options.legacyLinks?.relationship(peerId)?.requestId });
+      draft.machines.set(id, { ...record, projects: [] });
+    } else {
+      draft.machines.set(id, { ...old, ...record });
+    }
   }
 
   /** Filter discovery peers strictly to mesh machines and the local host (ADR-0009). */
@@ -289,7 +393,7 @@ export class MeshMachines implements PeerAccess {
 
   /**
    * Record a mesh machine introduced by the Paseo app registry after confirming its live mTLS peer identity.
-   * Discards any legacy ADR-0006 trust-level / per-pair share precedence once recorded.
+   * Existing local restrictions and legacy shares continue to constrain this peer.
    */
   async introduce(input: {
     local: string; peerId: string; serverId?: string | undefined; name?: string | undefined;
@@ -315,7 +419,8 @@ export class MeshMachines implements PeerAccess {
       ...(this.options.getLocalServerId?.() ? { serverId: this.options.getLocalServerId() } : {}),
     };
     const reply = introReplySchema.parse(await this.client.callMcp(peerId, service, "mesh_machine_intro", challenge));
-    if (!reply.ok || reply.from !== peerId || reply.to !== local || reply.nonce !== nonce || reply.service !== service) {
+    if (!reply.ok || reply.from !== peerId || reply.to !== local || reply.nonce !== nonce || reply.service !== service ||
+        reply.sourceService !== this.service || (input.serverId && reply.serverId && input.serverId !== reply.serverId)) {
       deny("Mesh peer challenge failed verification.");
     }
 
@@ -331,9 +436,7 @@ export class MeshMachines implements PeerAccess {
       verifiedAt: now,
     });
     await this.persist(draft => {
-      this.requireNotRemoved(local, peerId);
-      draft.tombstones.delete(key(local, peerId));
-      draft.machines.set(key(local, peerId), { ...draft.machines.get(key(local, peerId)), ...record });
+      this.recordIntroduction(draft, record);
       if (reply.removed) {
         for (const r of reply.removed) {
           if (r.peerId !== peerId && r.peerId !== local) {
@@ -411,9 +514,7 @@ export class MeshMachines implements PeerAccess {
       introducedAt: now, introducedBy: "notification", verifiedAt: now,
     });
     await this.persist(draft => {
-      this.requireNotRemoved(local, peerId);
-      draft.tombstones.delete(key(local, peerId));
-      draft.machines.set(key(local, peerId), { ...draft.machines.get(key(local, peerId)), ...record });
+      this.recordIntroduction(draft, record);
     });
     if (this.pendingNotifications.get(key(local, peerId)) === pending) this.pendingNotifications.delete(key(local, peerId));
     return record;
@@ -512,9 +613,7 @@ export class MeshMachines implements PeerAccess {
         introducedAt: now, introducedBy: "notification", verifiedAt: now,
       });
       await this.persist(draft => {
-        this.requireNotRemoved(local, caller);
-        draft.tombstones.delete(key(local, caller));
-        draft.machines.set(key(local, caller), { ...draft.machines.get(key(local, caller)), ...record });
+        this.recordIntroduction(draft, record);
       });
       if (this.outgoingNotifications.get(key(local, caller)) === msg.requestId) this.outgoingNotifications.delete(key(local, caller));
       return introReplySchema.parse({
@@ -529,6 +628,7 @@ export class MeshMachines implements PeerAccess {
       if (!this.admits(caller)) deny();
       const targetToRemove = msg.removedPeerId === local ? caller : msg.removedPeerId;
       await this.persist(draft => {
+        if (!this.admits(caller)) deny();
         this.applyTombstone(draft, local, targetToRemove, msg.removedAt!, caller);
       });
       return introReplySchema.parse({

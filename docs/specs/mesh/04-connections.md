@@ -37,6 +37,10 @@
 
 Provides verified reachable peers and router health (`MS04`) to [05 — Capabilities & Placement](05-capabilities-placement.md) and [08 — Movable Authority, Failover & Rejoin](08-failover-rejoin.md).
 
+### Local implementation boundary · 2026-12-20
+
+During a short route outage, keep the same agent, attempt and epoch while the lease is valid. Renew on the original authority when it returns. An interface change and a missed heartbeat are separate signals. Local tests exercise them separately. Roaming with physical sleep and key rotation still needs acceptance.
+
 ## Acceptance Cases
 
 - **`MS04-01` (`positive` — Separate-NAT P2P and relay continuity):** Peers across distinct consumer/hotspot NATs exchange authenticated `/mesh/` calls over relay or P2P upgrade -> session stays bound to verified peer identities without manual port forwarding.

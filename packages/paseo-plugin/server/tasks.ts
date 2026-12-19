@@ -63,8 +63,8 @@ export function registerTasks(server: PluginServerContext, runtime: ReturnType<t
       progressSchema.extend({ shareTask: id.optional() }),
       (tasks, { shareTask, ...input }, agent) => tasks.progress(agent, input, shareTask)),
     membershipTool(runtime),
-    tool("mesh_call_a2a", "Delegate to an advertised A2A 1.0 service. For coding peers supply an allowed project ID.",
-      z.strictObject({ peerId: id, serviceName: id, projectId: id.optional(), prompt: z.string().trim().min(1).max(48000) }),
+    tool("mesh_call_a2a", "Delegate to an advertised A2A 1.0 service. For coding peers supply an allowed project ID. Reuse one idempotencyKey for the same submission, including retries.",
+      z.strictObject({ peerId: id, serviceName: id, projectId: id.optional(), idempotencyKey: id.optional(), prompt: z.string().trim().min(1).max(48000) }),
       async (_, input, agentId, workspace) => {
         if (!runtime.a2a) throw new MeshError("UNREADY", "Check A2A bridge readiness.");
         return runtime.a2a.call(input, agentId, workspace);

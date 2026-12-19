@@ -14,7 +14,7 @@ const task = z.object({
   agentId: z.string().optional(), workspaceId: z.string().optional(),
   direction: z.enum(["inbound", "outbound"]), protocol: z.enum(["mcp", "a2a"]),
   state: z.enum(["submitted", "working", "input_required", "completed", "failed", "canceled"]),
-  ownership: z.enum(["waiting","unconfirmed","drift"]).optional(), lastSummary: z.string().optional(),
+  ownership: z.enum(["waiting","unconfirmed","drift"]).optional(), lastSummary: z.string().optional(), wakeupUnconfirmed: z.boolean().optional(),
   git: z.object({
     branch: z.string().optional(), headSha: z.string().optional(), dirty: z.boolean().optional(),
     diffStat: z.string().optional(),
@@ -96,7 +96,7 @@ export const coordinateRpc = defineRpc({
   output: z.object({ version: z.uuid() }),
 });
 export const events = defineSubscription({
-  name: "mesh.events", input: z.strictObject({}), event: z.object({
+  name: "mesh.events", input: z.strictObject({ generation: z.int().nonnegative().optional() }), event: z.object({
     streamId: z.uuid().optional(), revision: z.int().nonnegative().optional(),
     coordination: z.array(work).optional(), tasks: z.array(task), runs: z.array(run).optional(),
   }),

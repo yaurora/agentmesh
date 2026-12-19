@@ -25,7 +25,7 @@ async function pair(t, notify, coordination) {
   const workspace = { id: "ws", projectId: "repo", name: "New", directory: "/tmp",
     agents: { async create(request) { created.push(request); return agent; } } };
   const paseo = {
-    providers: { async listModels() { return { models: [] }; }, async listModes() { return { modes: [{ id: "full-access" }] }; } },
+    providers: { async listAvailable() { return { providers: [{ provider: "codex", available: true }] }; }, async listModels() { return { models: [] }; }, async listModes() { return { modes: [{ id: "full-access" }] }; } },
     agents: { ref: () => agent },
     projects: { async list() { return { projects: [{ projectId: "repo", projectDisplayName: "Repo", projectRootPath: "/tmp" }] }; } },
     workspaces: {
@@ -70,8 +70,26 @@ async function pair(t, notify, coordination) {
     title: "Task", prompt: "Review", idempotencyKey: "key",
   });
   assert.equal(result.isError, false, result.text);
-  return { a, b, commands, execute, agent, wakeups, created, events, meshTaskId: result.structuredContent.meshTaskId };
+  return { a, b, paseo, commands, execute, agent, wakeups, created, events, meshTaskId: result.structuredContent.meshTaskId };
 }
+
+test("MS05-06: worker refuses a launch when provider discovery fails or consent changes while waiting", async t => {
+  const { b, paseo, execute, created } = await pair(t);
+  const launch = key => execute("mesh_spawn_task", { peerId: "b", projectId: "repo",
+    workspaceId: "ws", title: "Task", prompt: "Review", idempotencyKey: key });
+  const available = paseo.providers.listAvailable;
+  paseo.providers.listAvailable = async () => { throw new Error("unavailable"); };
+  assert.equal((await launch("offline")).isError, true);
+  paseo.providers.listAvailable = available;
+  paseo.providers.listModes = async () => {
+    const link = (await b.server.rpc("mesh.links", { local: "b" })).links.find(item => item.peerId === "a");
+    await b.server.rpc("mesh.trust", { local: "b", peerId: "a", service: link.service,
+      action: "access", requestId: link.requestId, projects: [] });
+    return { modes: [] };
+  };
+  assert.equal((await launch("revoked")).isError, true);
+  assert.equal(created.length, 2);
+});
 
 test("a host refusal after worktree creation fails both records and retry reuses the workspace", async t => {
   const { a, b, execute, created } = await pair(t);

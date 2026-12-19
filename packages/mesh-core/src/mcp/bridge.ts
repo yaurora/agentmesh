@@ -105,7 +105,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, config: Inspect
     return reply({ error: { code: -32003, message: "Cannot verify mesh machine introduction." } }, 403);
   }
   if (method === "tools/call" && object(params) && params.name === "mesh_peer_trust") {
-    if (config.links && caller.peerId) {
+    if (config.links && caller.peerId && !config.machines?.blocksPairing(caller.peerId)) {
       try {
         const data = await config.links.receive(caller.peerId, params.arguments);
         return reply({ result: { structuredContent: data, content: [{ type: "text", text: JSON.stringify(data) }] } });
@@ -123,8 +123,9 @@ async function handle(req: IncomingMessage, res: ServerResponse, config: Inspect
       const direct = policy.mode === "tailscale-trusted-roles" && policy.tailscaleUrl &&
         roles.some(role => policy.trustedRoles.includes(role));
       const approved = policy.mode === "manual-approval" && policy.approvedPeerIds.includes(caller.peerId);
-      if (!direct && !approved) return deny();
+      if ((!direct && !approved) || config.machines?.blocksPairing(caller.peerId)) return deny();
       const offer = await config.host.createNativePairingOffer({ peerId: caller.peerId, roles });
+      if (config.machines?.blocksPairing(caller.peerId)) return deny();
       if (direct && (offer.transport !== "tailscale" || offer.connection !== policy.tailscaleUrl)) return deny();
       audit({ callerPeerId: caller.peerId }, "pairing.granted");
       return reply({ result: { content: [{ type: "text", text: "Native pairing authorized." }], structuredContent: offer } });
@@ -157,6 +158,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, config: Inspect
         offset: Number(args.offset ?? 0),
         ...(args.maxBytes !== undefined ? { maxBytes: Number(args.maxBytes) } : {}),
       });
+      if (!admitsCaller(config, caller.peerId)) return reply({ error: { code: -32003, message: "Access revoked." } }, 403);
       return reply({ result: { structuredContent: data, content: [{ type: "text", text: JSON.stringify(data) }] } });
     } catch (error) {
       if (error instanceof MeshError && error.code === "FORBIDDEN") {
@@ -180,6 +182,8 @@ async function handle(req: IncomingMessage, res: ServerResponse, config: Inspect
       if (error instanceof MeshError && error.code === "FORBIDDEN") {
         return reply({ error: { code: -32003, message: error.message } }, 403);
       }
+      if (error instanceof MeshError && error.code === "CONFLICT")
+        return reply({ error: { code: -32009, message: "Dispatch key conflict." } }, 409);
       if (error instanceof MeshError && (error.code === "SPAWN_REJECTED" || error.code === "WORK_CONFLICT")) {
         return reply({ result: { isError: true, structuredContent: { code: error.code },
           content: [{ type: "text", text: error.code === "WORK_CONFLICT" ? "Review work ownership with the coordinator." : "Agent creation rejected. Check the host provider and model." }] } });

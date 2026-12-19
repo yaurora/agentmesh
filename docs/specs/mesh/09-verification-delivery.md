@@ -40,6 +40,10 @@
 
 Presents `VerificationVerdictRecord`, `EscalationTicketRecord`, and `DurableClassBIntentRecord` states (`MS09`) to [10 — Cockpit & Lifecycle Views](10-cockpit.md).
 
+### Local implementation boundary · 2026-12-20
+
+The verifier reads the current token immediately before launching the next check. A locally expired job cannot submit a passing verdict. The local integration test crosses the original deadline, renews and submits evidence for the pinned candidate. This does not open Class B execution.
+
 ## Acceptance Cases
 
 - **`MS09-01` (`positive` — Independent verifier passes on distinct peer with multi-chunk evidence):** Candidate executes criteria on a different fresh peer with multi-chunk evidence transfer (`<512 KiB` per chunk, exceeding 1 MiB total) -> records `different_peer` verdict, uploads evidence digests, and skips producer disk access.

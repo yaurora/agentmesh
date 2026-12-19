@@ -173,8 +173,9 @@ export class PaseoRuntimeAdapter implements TaskHost {
     return offer.parse({ serverId, transport: "paseo-relay", connection: relay.url });
   }
 
-  async createWorkspace(request: Worktree & { projectId: string }) {
+  async createWorkspace(request: Worktree & { projectId: string }, requireAccess?: () => void) {
     const api = await this.#api();
+    requireAccess?.();
     const workspace = await api.workspaces.create({ source: { kind: "worktree", ...request } });
     if (workspace.projectId !== request.projectId) throw new Error("Check new workspace project.");
     return {
@@ -276,18 +277,15 @@ export class PaseoRuntimeAdapter implements TaskHost {
     return (await api.providers.listAvailable()).providers.some(p => p.provider === provider && p.available);
   }
 
-  async spawnAgent(request: Parameters<TaskHost["spawnAgent"]>[0]) {
+  async spawnAgent(request: Parameters<TaskHost["spawnAgent"]>[0], requireAccess?: () => void) {
     const { workspaceId, origin, ...options } = request;
     const links = this.links;
     const api = await this.#api();
     const { defaultProvider, defaultModel, toolPolicy } = this.policy;
     // ADR-0010: re-check provider readiness directly on the executing machine; never substitute or fall back locally.
-    if (typeof api.providers?.listAvailable === "function") {
-      const avail = await api.providers.listAvailable().catch(() => undefined);
-      if (avail && !avail.providers.some(p => p.provider === defaultProvider && p.available)) {
-        throw new MeshError("SPAWN_REJECTED", `Provider ${defaultProvider} is signed out or unavailable on this machine.`);
-      }
-    }
+    const avail = await api.providers?.listAvailable?.().catch(() => undefined);
+    if (!avail?.providers.some(p => p.provider === defaultProvider && p.available))
+      throw new MeshError("SPAWN_REJECTED", `Provider ${defaultProvider} is signed out or unavailable on this machine.`);
     const model = defaultModel ?? (await api.providers.listModels(defaultProvider)).models?.find(row => row.isDefault && row.isSelectable !== false)?.id;
     if (!model) throw new MeshError("SPAWN_REJECTED", "Configure an inbound model.");
     const full = this.unattendedEligible && await links?.allowsUnattended(origin, origin.project)
@@ -304,6 +302,9 @@ export class PaseoRuntimeAdapter implements TaskHost {
       : resolvedMode && resolvedMode.source === "reviewed-auto"
         ? { modeId: resolvedMode.modeId, toolPolicy }
         : { toolPolicy };
+    try { requireAccess?.(); } catch {
+      throw new MeshError("SPAWN_REJECTED", "Worker identity or project access changed.");
+    }
     const agent = await api.workspaces.ref(workspaceId).agents.create({
       ...options, config: { provider: defaultProvider + "/" + model, ...modeConfig },
     });

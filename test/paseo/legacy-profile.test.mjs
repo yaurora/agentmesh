@@ -134,6 +134,14 @@ async function fixture(t, { explicit = false, invalid, offline = false, follower
           return { nodePath: join(dir, "agentmesh-node"), onePath: join(dir, "agentmesh-one") };
         } : deny("acquisition") },
         "@agentmesh/core": { ...core, startPrivateMesh: deny("private start"),
+          ...(follower?.interfaces && {
+            AgentMeshClient: class extends core.AgentMeshClient {
+              constructor(config, options) {
+                super(config, { ...options, networkInterfaces: follower.interfaces,
+                  interfacePollIntervalMs: 20, interfaceChangeDebounceMs: 5 });
+              }
+            },
+          }),
           restoreLegacyBridgeToken: async (...args) => {
             if (follower?.writeDenied) throw new core.MeshError("PERMISSIONS", "CANARY");
             return core.restoreLegacyBridgeToken(...args);
@@ -405,6 +413,24 @@ test("repair errors never expose the hub URL, local paths or credentials", async
   const response = await repairRpc(host, confirmRepair);
   assert.ok(["repairing", "failed"].includes(response.state));
   await t.waitFor(async () => assert.deepEqual(await repairRpc(host), { state: "failed" }));
+});
+
+test("active legacy follower refreshes discovery on interface roam without restarting", async t => {
+  let address = "192.0.2.1";
+  const follower = { interfaces: () => ({ en0: [{ family: "IPv4", internal: false, address }] }) };
+  const f = await fixture(t, { offline: true, follower });
+  await t.waitFor(async () => assert.deepEqual(await f.host.rpc("mesh.status"), ready));
+  const [session] = f.calls;
+  const peers = async () => (await f.host.rpc("mesh.peers", { type: "mcp" })).peers.map(p => p.peerId);
+  assert.ok((await peers()).includes("builder"));
+  f.node.catalog.mcp = [{ peer_id: "after-roam", srv_name: "paseo" }];
+  address = "198.51.100.2";
+  await t.waitFor(async () => assert.deepEqual(await peers(), ["after-roam"]), { timeout: 3000 });
+  assert.deepEqual(await f.host.rpc("mesh.status"), ready);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.acquisitions.length, 1);
+  assert.equal(session.signal.aborted, false);
+  assert.deepEqual(f.stops, []);
 });
 
 test("lost job restores the enrolled follower on a refused socket and stops only its session", async t => {

@@ -67,6 +67,11 @@ test("server persists teams in TeamStateReplica, imports paseo-agent-team JSON, 
   await assert.rejects(host.rpc("mesh.teams.save", { ...copy, expectedRevision: revision }));
   await assert.rejects(host.rpc("mesh.teams.save", { ...copy, members: [copy.members[0], { ...copy.members[1], reportsTo: "be" }] }));
 
+  const competing = await Promise.allSettled(["Left", "Right"].map(name =>
+    host.rpc("mesh.teams.save", { ...copy, expectedRevision: edited.revision, name })));
+  assert.equal(competing.filter(r => r.status === "fulfilled").length, 1);
+  assert.match(competing.find(r => r.status === "rejected").reason.message, /changed/);
+
   // One-time import from paseo-agent-team JSON
   const imported = await host.rpc("mesh.teams.import", {
     raw: {

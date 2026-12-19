@@ -21,7 +21,7 @@ test("only the assigned caller receives a bounded worker conversation and access
   const workspace = { id: "ws", projectId: "repo", directory: "/tmp", agents: { async create() { return agent; } } };
   const paseo = {
     agents: { ref: () => agent },
-    providers: { async listModels() { return { models: [] }; } },
+    providers: { async listAvailable() { return { providers: [{ provider: "codex", available: true }] }; }, async listModels() { return { models: [] }; } },
     projects: { async list() { return { projects: [{ projectId: "repo", projectRootPath: "/tmp" }] }; } },
     workspaces: { async create() { return workspace; }, ref: () => workspace },
   };

@@ -217,12 +217,13 @@ test("connected node summarizes assignments until editing, filters grants and up
   await ui.press("Edit assignments");
   assert.doesNotMatch(ui.visible(), /Private/);
   await ui.press("Mobile");
+  await ui.press("Run tasks in Checkout");
   await ui.press("legacy · Unavailable");
   await ui.press("qa");
   assert.deepEqual(updates, []);
   await ui.press("Save changes");
   assert.deepEqual(updates, [
-    { local: "lead", peerId: "builder", projects: ["repo","app"], skills: ["api","qa"] },
+    { local: "lead", peerId: "builder", projects: ["repo","app"], executionProjects: ["repo"], skills: ["api","qa"] },
   ]);
   await ui.press("Edit assignments");
   assert.equal(ui.find("Save changes").props.disabled, true);
