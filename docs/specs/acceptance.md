@@ -8,6 +8,14 @@ A selector is a criterion, optionally followed by a colon and evidence tag. All 
 
 See the [implementation gap analysis at 0d319bc](../architecture/implementation-gaps.md) for code and test references, missing integrations and outstanding evidence by criterion. It does not change these requirements.
 
+## Reviewing a change
+
+Apply the [project workflow](../../AGENTS.md#requirements-and-branch-completion) to each proposed revision.
+
+- Trace each new or revised requirement and decision from the [PRD](../product/prd.md#maintaining-the-requirements) to its acceptance criteria, affected domain specs and [architecture](../architecture/design.md#architecture-review-before-merge). Resolve contradictions and identify superseded decisions.
+- Record the branch, revision, applicable checks and architecture verdict. Keep test results and approval separate. If approval is missing, ask the owner when the branch is ready. If architecture conflicts remain, identify the conflict and retain the branch.
+- For tested, approved and compatible work, confirm inclusion on `origin/main` and cleanup of merged task branches and worktrees. Explicitly remind the owner about anything outstanding and explain what is needed to finish.
+
 ## How to decide a result
 
 1. Select the exact build, deployment track and criterion below. Find its `@ID` in the linked feature. `@FR-*`, `@J*`, `@NFR-*`, `@NG-*` and `@M*` refer to the PRD. Story numbers in the final table are local to each linked specification. The detailed source requirements and linked acceptance checklists still apply; examples do not narrow them.

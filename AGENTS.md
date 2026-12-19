@@ -38,10 +38,16 @@ Zero-trust multi-machine SDLC delivery network plugin for Paseo (with a reusable
 
 From the root run `npm ci --ignore-scripts`, `npm run typecheck`, then `npm test` (includes build). No running daemon is required.
 
+## Requirements and branch completion
+
+- **Keep the record current.** Capture every confirmed requirement, revision and decision in the same change across the [PRD](docs/product/prd.md), [affected specifications and acceptance criteria](docs/specs/acceptance.md) and [architecture](docs/architecture/design.md). Record the rationale and what changed or was superseded. Update affected ADRs and runbooks. Keep proposals, accepted decisions and verified behavior distinct. Chat alone is insufficient.
+- **Check before merging.** Compare the branch with current `main`, the design and accepted ADRs. Report the checks for the proposed revision and any gaps. For documentation-only changes, check the diff and references. If the branch violates the architecture, keep it intact, cite the conflicting decision and propose a correction. Resume only after the conflict is resolved.
+- **Ask proactively.** When checks pass, name the branch and revision, summarize architecture fit and ask for any missing approval to merge, push and clean up. Remind the user that pushing `main` starts publication. Never infer approval from tests or ask again for permission already granted. Before ending work, explicitly flag any pending documentation, approval, merge or cleanup and the next action.
+- **Finish approved work.** Merge every tested, approved, architecture-compatible branch into `main`, push and verify inclusion on `origin/main`. Then remove the merged local and remote task branches and their clean, unused worktrees. Check for new commits, unsaved work and active users first. Preserve anything in use or unmerged and report it. Never force cleanup or delete `main`, the `paseo-plugin` distribution or intentional archives.
+
 ## Engineering rules
 
 - **Harnesses:** Configured for Antigravity and Codex (both read `AGENTS.md` natively).
-- **Spec & doc sync:** When requirements, protocol contracts, or architectural boundaries change, update `docs/product/prd.md`, `docs/architecture/design.md`, and relevant `docs/adr/` entries in the same change.
 - **No silent fallbacks:** Auth, policy, peer-identity, and `agentmesh-node` connectivity failures must fail closed and surface actionable diagnostics. Never broadcast unauthenticated Paseo pairing URLs or tokens in mesh discovery metadata.
 - **Keep `mesh-core` host-agnostic:** Never import `@getpaseo/plugin` or Orca APIs inside `packages/mesh-core/`.
 - **Paseo UI portability:** When implementing `packages/paseo-plugin/client/`, use React Native primitives and Paseo theme tokens only (no DOM/HTML outside `client/web.ts`) so Desktop, Web, iOS, and Android all run cleanly.
