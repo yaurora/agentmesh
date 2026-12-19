@@ -6,7 +6,7 @@ When I ask Codex to lead a change across machines, a list of peers tells me wher
 
 ## Solution
 
-Open **Teams** from Overview or follow a draft from [Delivery in Explorer](repository-delivery.md). The [org chart](agent-teams.md#teams-and-members) shows durable reporting lines. Live shows current tasks and directed messages within the displayed time window. For concurrent sessions resolve each message to authorized participants and the correct attempt. Hide inaccessible content and edges, show last-confirmed time when stale and never infer a message from delegation alone. The task inspector opens the corresponding Paseo conversation.
+Open **Teams** from Overview or inspect a run from **Mesh tasks** in Explorer. The [org chart](agent-teams.md#teams-and-members) shows durable reporting lines. Live shows current tasks and directed messages within the displayed time window. For concurrent sessions resolve each message to authorized participants and the correct attempt. Hide inaccessible content and edges, show last-confirmed time when stale and never infer a message from delegation alone. The task inspector opens the corresponding Paseo conversation.
 
 For a run proposed from chat or selected deliverables, choose a lead. Edit the roster side by side or in a stack on small screens. Each role has a task, machine, shared project and provider. Delegation and prerequisites are independent. **Add reviewer** starts with a dependency on the preceding task. Clear the dependency to allow parallel work. Remove links to a role before deleting it. Saving creates a plan. Select a ready task to review instructions and delegate it in a new worktree.
 

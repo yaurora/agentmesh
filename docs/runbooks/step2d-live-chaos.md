@@ -530,8 +530,8 @@ node scripts/step2d-chaos.mjs package-and-verify \
 
 Drive a disposable Paseo Desktop/Web/Mobile UI against `$RUN/node-cockpit` and `$RUN/node-worker-a` / `$RUN/node-worker-b` and verify every surface on both **wide (Desktop)** and **compact (Mobile)** layouts in **Light** and **Dark** themes:
 
-- [ ] **Approved navigation (amended D4).** Compare against the [final canvas](../design/README.md) and record [UI-01–09](../specs/acceptance.md#pulse-mesh) separately. Land on Overview with Teams, Machines and Settings in order. Confirm selection survives layout changes. A build showing a fifth Cockpit tab fails this target.
-- [ ] **Explorer.** In the disposable repository, match an existing section, select missing deliverables, inspect an assigned draft and open the native diff and agent chat. Confirm no main Delivery tab or plugin goal composer.
+- [ ] **Approved navigation (amended D4).** Compare against the [final canvas](../design/README.md) and record [UI-01, UI-02 and UI-05–09](../specs/acceptance.md#pulse-mesh) separately. Land on Overview with Teams, Machines and Settings in order. Confirm selection survives layout changes. A build showing a fifth Cockpit tab fails this target.
+- [ ] **Explorer.** Open tasks from Overview. Confirm one Mesh tasks panel in the correct workspace. Switch projects and verify the task list changes. Check the native diff and authorized chat. Confirm no Delivery panel, milestone scan or plugin goal composer.
 - [ ] **Worker Role Awareness:** Relevant Anchor readiness, escalations, failovers and active execution/verification details render cleanly without truncation or horizontal overflow.
 - [ ] **Plan review:** Verify a request from native Paseo chat retains the Goal contract (`repoId`, `baseCommit`, criteria, `maxAttempts`, `maxRepairRounds`, `verification` mode/independence/executor/`requireHumanResultReview`) with clear validation errors on bad input.
 - [ ] **Autonomous Trajectory & Independence Badges:** Goal Inspector displays task state, epoch, `Repair round X / Y` pill, `different_peer` vs. `same_peer_fresh_worktree` independence badge clearly, candidate head SHA, and verifier check rows.

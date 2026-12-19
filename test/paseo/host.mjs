@@ -119,6 +119,7 @@ export async function serverHost(t, dataDir, options = {}) {
   }
   return {
     alerts,
+    hasRpc: name => rpcs.has(name),
     async subscribe(name, receive) {
       const { contract, handler } = rpcs.get(name);
       const controller = new AbortController();

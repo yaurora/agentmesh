@@ -201,8 +201,8 @@ test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 
     tasks: [],
     runs: [{
       id: "r1", owner: "mbp", lead: "lead", workspaceId: "ws", title: "Checkout", revision: 1, total: 1, completed: 0,
-      schedule: { delivery: { teamId: "t1", revision: "rev-1", fingerprint: "a".repeat(64) },
-        source: "Delivery · Core Engineering", digest: "b".repeat(64), maxParallel: 1, requirements: [] },
+      team: { id: "t1", name: "Core Engineering" },
+      schedule: { source: "Core Engineering", digest: "b".repeat(64), maxParallel: 1, requirements: [] },
       members: [{ id: "be", rosterId: "be", role: "Backend Engineer", peerId: "studio", provider: "codex" }],
       tasks: [{
         id: "t1", memberId: "be", title: "Guard retries", projectId: "checkout", state: "working",

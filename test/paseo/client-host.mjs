@@ -99,14 +99,3 @@ async function press(view, label) {
 }
 
 export { clientHost, props, visible, expectText, press };
-
-// Older inspector scenarios start from a bound, successfully scanned Explorer panel.
-export function workspaceScan() {
-  return { project: "Workspace", revision: "b".repeat(40), fingerprint: "a".repeat(64),
-    dirty: false, ready: false, custom: false, scannedAt: Date.now(), items: [], documents: [], history: [] };
-}
-
-export async function openWorkspaceTasks(view) {
-  await act(async () => { await new Promise(resolve => setImmediate(resolve)); });
-  await press(view, "Show workspace tasks");
-}

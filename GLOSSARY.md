@@ -90,5 +90,5 @@ A monotonically increasing generation number maintained by the Delivery Anchor p
 _Avoid_: Lease timeout alone
 
 **Class A / Class B Effects**:
-Explicit partitioning of SDLC operations by reversibility: **Class A effects** cover safe, worktree/sandbox-isolated coding, builds, tests, and reviews that push continuously to attempt-scoped Git refs and fail over automatically on lease expiry; **Class B effects** cover irreversible or external mutations (PRs, merges, deployments, external writes) strictly gated by the current Anchor epoch, short-lived Biscuit credentials, and `egress://` policy.
+Explicit partitioning of execution effects by reversibility: **Class A effects** cover safe, worktree/sandbox-isolated coding, builds, tests, and reviews that push continuously to attempt-scoped Git refs and fail over automatically on lease expiry; **Class B effects** cover irreversible or external mutations (PRs, merges, deployments, external writes) strictly gated by the current Anchor epoch, short-lived Biscuit credentials, and `egress://` policy.
 _Avoid_: Unscoped side effects

@@ -6,7 +6,7 @@ import { gate, observe, run, scenarios } from "./acceptance/runner.mjs";
 test("PL-02 binds every simulated discovery example, not live platform evidence", async t => {
   const { results, build } = await run(t);
   assert.match(build.sha256, /^[0-9a-f]{64}$/);
-  assert.equal(new Set(results.map(row => row.criterion)).size, 65);
+  assert.equal(new Set(results.map(row => row.criterion)).size, 58);
   const scope = ["PL-02:core", "PL-02:paseo"];
   const simulated = results.filter(row => row.criterion === "PL-02" && row.mode === "simulated");
   assert.equal(simulated.length, 15);
@@ -30,9 +30,9 @@ test("a changed step, missing observation, unmet prerequisite and failing assert
   assert.deepEqual(failure, { status: "failed", reason: "assertion failed" });
 });
 
-test("Pulse Mesh covers all nine criteria and binds only exact SDK scenarios", () => {
+test("Pulse Mesh covers the active criteria and binds only exact SDK scenarios", () => {
   const ui = scenarios().filter(row => row.criterion.startsWith("UI-"));
-  const ids = Array.from({ length: 9 }, (_, i) => "UI-0" + (i + 1));
+  const ids = ["UI-01", "UI-02", "UI-05", "UI-06", "UI-07", "UI-08", "UI-09"];
   assert.deepEqual([...new Set(ui.map(row => row.criterion))].sort(), ids);
   assert.deepEqual([...new Set(ui.filter(row => row.environment === "visual").map(row => row.criterion))].sort(), ids);
   assert.equal(ui.filter(row => row.environment === "paseo").length, 7);

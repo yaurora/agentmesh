@@ -1,12 +1,12 @@
 # Product acceptance and behavior specifications
 
-**Mesh boundary.** [ADR-0013](../adr/0013-mesh-product-boundary.md) governs the [PRD](../product/prd.md) and linked scenarios. Directly delegate an authorized task to an eligible peer without SpecWeft, a project standard or a persistent team. Inspect the attempt, tested revision and results. Missing required execution evidence must block a successful verdict. A passing check alone makes no claim about coverage of a changed requirement. Existing SDLC scenarios retain regression and safety coverage while their surfaces remain.
+**Mesh boundary.** [ADR-0013](../adr/0013-mesh-product-boundary.md) governs the [PRD](../product/prd.md) and linked scenarios. Directly delegate an authorized task to an eligible peer without SpecWeft, a project standard or a persistent team. Inspect the attempt, tested revision and results. Missing required execution evidence must block a successful verdict. A passing check alone makes no claim about coverage of a changed requirement.
 
 **Scope: the entire [PRD](../product/prd.md) and its linked product specifications.** This is the acceptance contract, not a test report. The [Gherkin features](bdd/) define Given/When/Then examples. The [discovery bindings](../../test/acceptance/discovery.mjs) cover simulated PL-02. The [Pulse Mesh bindings](../../test/acceptance/pulse-mesh.mjs) cover the seven SDK examples tagged `@paseo` in [pulse-mesh.feature](bdd/pulse-mesh.feature). Parsing a feature, compiling its examples or passing an unrelated test does not verify behavior.
 
 Run `npm run acceptance -- PL-02:core PL-02:paseo` for the discovery harness. The runner expands all features and writes `dist/acceptance.json` with a separate result per example and evidence environment. It records the source revision (including a dirty marker), a SHA-256 of the harness inputs and compiled core, platform, Node and SDK versions, date and observations. The OS names in the core examples are synthetic provider labels, not live platform tests. The Paseo harness uses the SDK host, public peers RPC and discovery tool; it is not an app transport trial.
 
-Run `npm run acceptance -- UI-01:paseo UI-02:paseo UI-07:paseo UI-08:paseo` for the executable UI subset. It uses the bundled plugin entry, simulated host registrations and React renderer. It checks sidebar entry, both navigation layouts, Explorer registration, both machine inspection layouts and entry to rename. These seven examples exercise the local plugin. [Repository Delivery](repository-delivery.md#local-implementation) identifies the additional Git, routing and simulated dispatch checks. The separate `@visual` observations require a human, including checks of writes, event history and approval effects against the appropriate authoritative record.
+Run `npm run acceptance -- UI-01:paseo UI-02:paseo UI-07:paseo UI-08:paseo` for the executable UI subset. It uses the bundled plugin entry, simulated host registrations and React renderer. It checks sidebar entry, both navigation layouts, Explorer registration, both machine inspection layouts and entry to rename. These seven examples exercise the local plugin. The separate `@visual` observations require a human, including checks of writes, event history and approval effects against the appropriate authoritative record.
 
 A selector is a criterion, optionally followed by a colon and evidence tag. All requested rows must be present and pass. Unknown selectors, unbound steps, blocked, failed, stale and missing evidence fail the requested gate. Results are recomputed, never imported from prior runs. `npm run acceptance -- PL-02` also requires real platforms. Without selectors the inventory gate requests every row (even deferred examples); it is intentionally incomplete, not the v1 release decision.
 
@@ -84,7 +84,7 @@ See the [implementation gap analysis at 0d319bc](../architecture/implementation-
 
 [Final canvas](../design/README.md) · [User journeys J5–J7 and FR-11](../product/prd.md#fr-11--pulse-mesh) · [BDD cases](bdd/pulse-mesh.feature)
 
-UI-02–04 cover the existing Explorer workflow. New Mesh work in that surface is limited to execution and handoff. All applicable design and safety gates still apply.
+UI-02 covers Mesh tasks in Paseo Explorer. UI-03 and UI-04 (project standards and drafting) and SD-03 through SD-07 (publication, incidents, knowledge and outcomes) are retired under [ADR-0013](../adr/0013-mesh-product-boundary.md). Their IDs remain reserved. Isolated integration, current checks and holds on unresolved writes remain execution safeguards.
 
 **Mandatory design gate.** For each affected criterion, identify the approved frame, compare the rendered wide and compact layouts, and exercise the interaction through its result. Record the evidence and any differences. A mismatch fails that criterion. Missing evidence leaves it unverified. Either outcome blocks acceptance of the affected UI, even when automated checks pass. Resolve differences in the implementation unless the product owner explicitly approves a revised design. Keep the approved canvas and related requirements in sync.
 
@@ -93,9 +93,7 @@ For #55, record the target UI observations below in addition to the existing rel
 | ID | PRD | Required observable result |
 | --- | --- | --- |
 | UI-01 | J5, FR-11.1 | One Mesh entry, Overview first, four global destinations in order. Decisions and projects open the right authorized context. No fifth tab, duplicate setup, global goal form or fictitious progress. |
-| UI-02 | J5, FR-11.2 | Exactly one Delivery panel in the repository Explorer. Keep the native editor and chat. Inspect project evidence without entering a goal. |
-| UI-03 | J5, FR-11.2 | Recognize custom paths and shared sections. Confirm ambiguous matches. Track sources separately from approval and current test evidence. Fail closed on inaccessible or stale data. A conflicting implementation flags dependent milestones. Only current, explicit decisions count toward the project standard. |
-| UI-04 | J5, FR-11.2 | Assign drafts and review reports by role or skill. Block unmatched work. Draft only selected missing outputs under approved scope. Preserve existing files. Follow the task, member, host, native diff and conversation. No automatic approval or publication. |
+| UI-02 | J5, FR-11.2 | Exactly one Mesh tasks panel in Explorer. Show only the authorized workspace and project. Keep native files, diff and chat. Opening tasks never scans or drafts repository documents. |
 | UI-05 | J6, FR-10.3, FR-11.3 | Create reusable teams and members, customize role, avatar, optional stack, skills, tools, prompt and memory. Preserve hierarchy, pinned work and isolation. |
 | UI-06 | J6, FR-11.3 | Live shows real assignment and communication evidence with direction and age. Preserve the selected task across wide and compact layouts and protect private messages. |
 | UI-07 | J7, FR-10.1, FR-11.4 | Map shows verified connection states and accessible discovery pulse. Node selection owns connection, disconnection, removal and approved project/skill assignment. |
@@ -138,17 +136,12 @@ CT-01 through CT-10 match redesign AC1 through AC10, not the independently numbe
 | OP-03 | FR-9.2, FR-9.3 | Both original and approved replacement recovery restore the exact tree once. Uncertain retirement, unresolved effects and stale confirmation block recovery. |
 | OP-04 | FR-9.6 | All eight coordination checks apply: enforce scope and resources, review resolutions, preserve edits, recheck integration, protect restricted details and report actual enforcement. |
 
-### Distributed delivery — [delivery.feature](bdd/delivery.feature)
+### Distributed execution — [delivery.feature](bdd/delivery.feature)
 
 | ID | PRD §2 and FR-9 | Pass condition |
 | --- | --- | --- |
-| SD-01 | Planning and staffing | Map each requirement to work and checks. Preview has no effects; enforce capacity, limits, dependency order and renewed approval for changes. |
+| SD-01 | Task placement | Preview caller-supplied work without side effects. Enforce capacity, limits, dependency order and renewed approval for changes. |
 | SD-02 | Independent verification | Required cells remain distinct. Invalid provenance cannot pass; only authorized bounded repairs consume allowance. Fresh verdicts are reproducible. |
-| SD-03 | Integration and delivery | Verify the combined revision; each external write requires distinct current authority and a reconciled receipt or explicit unresolved outcome. |
-| SD-04 | Incidents | Missing health is unknown; regressions pause promotion. Link sanitized reproduction to corrective work without implicit rollback. |
-| SD-05 | Engineering memory | Only scoped, reviewed, current excerpts reach authorized recipients. Revoked knowledge cannot influence suggestions or expose hidden counts. |
-| SD-06 | Outcomes | All nine measures match the [defined populations](sdlc-engineering-memory.md#define-outcomes-before-comparing-agents) after replay, including failed spend, empty denominators and exclusions. |
-| SD-07 | End-to-end acceptance | Trace one requirement through two repositories, independent review, failed and repaired checks, actual artifact and lesson. Missing mobile proof blocks delivery. |
 
 ### Release and non-functional gates — [release.feature](bdd/release.feature)
 
@@ -173,12 +166,9 @@ Each number or inclusive range below refers to the source's numbered user storie
 | --- | --- |
 | [Persistent teams](agent-teams.md) | 1–3 → TM-07, HF-01, HF-02, HF-03, HF-08; 4–5 → TM-01, TM-03; 6–9 → TM-02, TM-06; 10–13 → TM-03; 14–15 → TM-04, TM-03; 16–17 → TM-05; 18 → TM-04; 19–20 → TM-06, CT-09; 21–22 → TM-02; 23 → UI-08; 24 → UI-07; 25 → UI-05; 26 → UI-06 |
 | [Redesign](mesh-team-redesign.md) | 1–5 → CT-01, SD-01; 6 → CT-02; 7–9 → CT-09, OP-01; 10–11 → CT-04, OP-02; 12–13 → CT-02, CT-05; 14 → CT-06; 15 → CT-07; 16 → CT-08; 17 → CT-09; 18 → UI-01; 19 → UI-09 |
-| [Repository Delivery](repository-delivery.md) | 1 → UI-01, UI-02; 2–3, 6–7 → UI-03; 4–5, 8 → UI-04 |
 | [Live graph](live-agent-team-graph.md) | 1–10 → OP-01, TM-03, TM-06; 11–17 → OP-01, PL-05; 18 → OP-01, OP-03; 19–21 → OP-01, RL-03 |
 | [Interrupted recovery](interrupted-task-recovery.md) | 1 → PL-05, HF-05; 2–8 → OP-02, CT-04; 9–14 → OP-03, CT-05; 15–20 → OP-03, CT-08; 21–22 → OP-02, OP-03; 23 → OP-01; 24 → OP-02 |
-| [Coordination](cross-session-coordination.md) | 1–10 → OP-04; 11–16 → OP-04, SD-01; 17–21 → CT-11, OP-04; 22–23 → CT-05, OP-03; 24–26 → SD-03, OP-04; 27–29 → OP-04 |
+| [Coordination](cross-session-coordination.md) | 1–10 → OP-04; 11–16 → OP-04, SD-01; 17–21 → CT-11, OP-04; 22–23 → CT-05, OP-03; 24–26 → CT-08, OP-04; 27–29 → OP-04 |
 | [Distributed state](distributed-team-state.md) | 1–10 → CT-10; 11–12 → CT-10, HF-08; 13–15 → CT-10 |
 | [Planning](sdlc-planning-and-staffing.md) | 1–8 → SD-01, CT-01; 9–10 → SD-01, OP-04; 11–13 → SD-01, TM-03; 14–16 → SD-01, CT-11 |
 | [Quality](sdlc-quality-gates.md) | 1–10 → SD-02, CT-09; 11–13 → SD-02; 14–16 → SD-02, CT-09 |
-| [Delivery and incidents](sdlc-delivery-and-incidents.md) | 1–10 → SD-03; 11 → SD-03, CT-08; 12–16 → SD-04, SD-07 |
-| [Memory and outcomes](sdlc-engineering-memory.md) | 1–7 → SD-05; 8–16 → SD-06, CT-09; 17 → SD-05, SD-07 |

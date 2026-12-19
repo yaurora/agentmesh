@@ -1,4 +1,3 @@
-import { openWorkspaceTasks, workspaceScan } from "./client-host.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
@@ -88,7 +87,6 @@ for (const compact of [true, false]) test("worker conversation stays scoped to t
         return { status: "live" };
       },
       useRpc: contract => async input => {
-        if (contract.name === "mesh.delivery") return workspaceScan();
         calls.push([contract.name, contract.input.parse(input)]);
         if (contract.name === "mesh.respond-permission") return { ok: true };
         if (denied) throw new Error("private denial");
@@ -106,7 +104,6 @@ for (const compact of [true, false]) test("worker conversation stays scoped to t
   t.after(async () => { await act(async () => root.unmount()); client.clear(); cleanup(); });
   await act(async () => { root = create(h(query.QueryClientProvider, { client },
     h(panel, { host: { id: "a" }, theme: { colors: {} }, workspaceId: "ws", layout: { compact } }))); });
-  await openWorkspaceTasks(root);
   const task = { meshTaskId: "first", agentId: "planner", peerId: "builder", projectId: "repo", workspaceId: "ws",
     assignmentRevision: 2, protocol: "mcp", direction: "outbound", state: "input_required",
     pendingPermission: { kind: "question", toolName: "ask", title: "Continue checkout?", permissionId: "confirm" } };

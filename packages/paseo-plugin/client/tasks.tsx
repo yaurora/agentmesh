@@ -1,9 +1,5 @@
-import { PulseButton } from "./pulse";
-import { WorkerChat } from "./live-sessions";
-import { Delivery } from "./delivery";
-import { isDeliveryReview } from "../shared/delivery";
 import {
-  useAgent, useRpc, useSubscription, useWorkspace, useWorkspaceLayout,
+  useAgent, useRpc, useSubscription, useWorkspace,
   type PluginComposerPillItemProps, type PluginComposerPillPopoverProps,
   type PluginSurfaceProps, type PluginWorkspacePanelProps,
 } from "@getpaseo/plugin/client";
@@ -173,50 +169,12 @@ export function TaskPanel(props: PluginWorkspacePanelProps) {
 }
 
 function WorkspaceWork(props: PluginWorkspacePanelProps & { projectId: string }) {
-  const { host, workspaceId, projectId, theme } = props;
-  const [open, toggle] = useState(false);
+  const { host, workspaceId, projectId } = props;
   const live = useTasks(host.id);
-  const layout = useWorkspaceLayout(workspaceId);
-  const { aliases } = useNames();
   const tasks = live.tasks.filter(t => t.workspaceId === workspaceId && t.projectId === projectId);
   const runs = live.runs.filter(r => r.workspaceId === workspaceId && r.tasks.every(t => t.projectId === projectId));
   const toTeams = (params: Record<string, string>) => props.openScreen({ screenId: "mesh", params });
-  const small = { color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 };
-  return <Delivery {...props} work={(item, fingerprint) => {
-    if (live.status !== "live") return { details: null };
-    let active: string | undefined;
-    const details = runs.filter(r => r.schedule?.delivery?.fingerprint === fingerprint).flatMap(run =>
-      run.tasks.filter(t => t.id === item.id || t.id === item.reviewTask.id).map(task => {
-        const member = run.members.find(m => m.id === task.memberId);
-        const peer = task.currentPeer ?? member?.peerId;
-        const reviewing = isDeliveryReview(task.id);
-        const sha = task.outputHead;
-        const locked = !!task.stale || !!task.pendingEffect;
-        let state = task.state;
-        if (locked) state = "Last confirmed";
-        else if (run.approval === "pending") state = "Review plan";
-        else if (task.state === "working") {
-          state = reviewing ? "Reviewing" : "Drafting";
-          active = state;
-        } else if (["ready", "blocked", "submitted"].includes(task.state)) state = "Queued";
-        return <View key={run.id + "/" + task.id} style={{ gap: 5 }}>
-          <Text style={small}>{state} · {task.title}</Text>
-          <Text style={small}>{member?.role} · {peer && (aliases.get(peer) ?? peer)}</Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            <PulseButton theme={theme} compact label={reviewing ? "Inspect review" : "Inspect draft"} disabled={locked} onPress={() => toTeams({
-              view: "teams", runId: run.id, ...(task.meshTaskId && { taskId: task.id, meshTaskId: task.meshTaskId }),
-            })} />
-            {!locked && sha && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha) && <PulseButton theme={theme} compact label="Open diff"
-              onPress={() => layout.open({ panelId: "paseo/commit-diff", params: { sha } })} />}
-            {!locked && peer && <WorkerChat {...props} peer={peer} task={task} run={run} />}
-          </View>
-        </View>;
-      }));
-    return { active, details };
-  }}>
-    <PulseButton theme={theme} compact label={open ? "Hide workspace tasks" : "Show workspace tasks"} onPress={() => toggle(!open)} />
-    {open && <TaskList {...props} live={{ ...live, tasks, runs }} openInTeams={toTeams} />}
-  </Delivery>;
+  return <TaskList {...props} live={{ ...live, tasks, runs }} openInTeams={toTeams} />;
 }
 
 function TaskPopover(props: PluginComposerPillPopoverProps) {

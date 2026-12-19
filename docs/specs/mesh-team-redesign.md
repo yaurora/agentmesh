@@ -43,7 +43,7 @@ On wide screens, place the team graph beside the selected member’s inspector. 
 | Surface | What the user sees and can do |
 | --- | --- |
 | Overview | Show decisions first, then authorized projects, active work, team and machine counts, recent results and recovery gaps. Open the corresponding project, task or decision. Hide inapplicable metrics. |
-| Explorer · Delivery | Preserve the [existing panel](repository-delivery.md). Mesh links authorized tasks and results to native files, diffs and chat. |
+| Explorer · Mesh tasks | Show only work scoped to the current workspace and project. Use native files, diffs and chat. |
 | Teams | Start with a template or existing profiles. Open the org chart by default. Switch to Live or Member library. See [member and activity rules](agent-teams.md#teams-and-members). |
 | Machines | Use an interactive map centered on the local host. Pulse each discovered machine awaiting connection, even when it is not selected. Stop the pulse when it connects or becomes unavailable. Keep a visible status label and use a static highlight when reduced motion is enabled. Select any node, including this machine, to edit its friendly name or restore its reported name. Use the friendly name consistently across the map, team views and task inspectors. Keep the reported name and verified peer ID available in the inspector. Select a machine to inspect its services and access. Use the [connection and trust states](#machine-connection-and-trust) for each pair. Guide enrollment, show verified identity and capabilities, distinguish unavailable discovery from an empty result, and explain why a host cannot take a role. Keep optional native pairing separate from sharing a project or executing work. |
 | Teams · Plan | Review a proposal originating in Paseo chat or an explicit repository drafting request. Show the proposed lead, roles, dependencies, input and output boundaries, machines, providers and placement reasons. Edit any assignment or use the existing manual roster. Review differences before approving. |
@@ -163,7 +163,7 @@ Persist a single replacement claim against the current revision before dispatch.
 
 Distinguish work in progress, waiting for input, recovery, blocked work, cancellation and verified completion. Show the next decision, its owner and which branches it affects. Pause prevents new dispatches. Cancellation must reconcile active attempts and preserve evidence. An unreachable worker cannot be called canceled until confirmed.
 
-Produce one result with the accepted revision, criterion-by-criterion evidence, artifacts, decisions, handoff history, missing checks, recovery gaps and remaining risks. Apply [quality gates](sdlc-quality-gates.md) to the combined candidate. [Release actions](sdlc-delivery-and-incidents.md) require separate authorization. Retain reusable [engineering lessons](sdlc-engineering-memory.md) only within their original access boundaries.
+Produce one result with the accepted revision, criterion-by-criterion evidence, artifacts, decisions, handoff history, missing checks, recovery gaps and remaining risks. Apply [quality gates](sdlc-quality-gates.md) to the combined candidate. Return evidence to the caller. Publication and reuse as project knowledge belong outside Mesh.
 
 ## Testing Decisions
 
@@ -175,7 +175,7 @@ Use the existing two test seams. Observe task history, accepted commands, worktr
 
 ### Acceptance criteria
 
-Apply [UI-01–09](acceptance.md#pulse-mesh) to the final design. Review the following ten areas on both wide and compact layouts alongside AC1–AC10. Use the [discovery-only setup](../architecture/design.md#persistent-two-mac-discovery) and a separate authorized team scenario. Keep visual review, simulated behavior and live host evidence distinct.
+Apply [UI-01, UI-02 and UI-05–09](acceptance.md#pulse-mesh) to the final design. Review the following ten areas on both wide and compact layouts alongside AC1–AC10. Use the [discovery-only setup](../architecture/design.md#persistent-two-mac-discovery) and a separate authorized team scenario. Keep visual review, simulated behavior and live host evidence distinct.
 
 | Area | What reviewers must be able to verify |
 | --- | --- |

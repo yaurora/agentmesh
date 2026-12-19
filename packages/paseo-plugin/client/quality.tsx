@@ -43,7 +43,7 @@ function Evidence({ host, run, layout, theme }: Props) {
   if ("reason" in data) return <Text style={detail}>{data.reason}</Text>;
   const selected = data.criteria.find(c => c.id === selection);
   return <>
-    <Text style={normal}>{data.ready ? "Manual inspections passed" : "Delivery blocked"}</Text>
+    <Text style={normal}>{data.ready ? "Manual inspections passed" : "Checks blocked"}</Text>
     <Text selectable style={detail}>Candidate · {data.candidateDigest}</Text>
     {data.repositories.map(project => <CandidateChanges key={data.candidateDigest + project.projectId}
       hostId={host.id} theme={theme} selection={preview} select={show} run={run} project={project} candidateDigest={data.candidateDigest} />)}

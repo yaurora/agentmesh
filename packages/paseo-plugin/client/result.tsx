@@ -3,7 +3,6 @@ import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import type { Run } from "../shared/events";
-import { deliveryRpc } from "../shared/delivery";
 import { resultRpc } from "../shared/quality";
 import { CandidateChanges } from "./changes";
 
@@ -19,30 +18,19 @@ function useResult({ host, run }: Props) {
   });
 }
 
-export function ProjectOutcomes(props: Props & { projectId: string; workspaceId: string }) {
-  const read = useRpc(deliveryRpc);
-  const { host, projectId, workspaceId } = props;
-  const query = useQuery({
-    queryKey: ["agentmesh", host.id, deliveryRpc.name, projectId, workspaceId],
-    queryFn: () => read({ projectId, workspaceId }), retry: false, gcTime: 0, refetchInterval: 30000,
-  });
-  if (!query.isSuccess || query.isFetching || !query.isFetchedAfterMount) return null;
-  return <VerifiedDeliverables {...props} revision={query.data.revision} />;
-}
-
-export function VerifiedDeliverables(props: Props & { revision?: string; projectId?: string }) {
+export function VerifiedDeliverables(props: Props & { summaryProjectId?: string }) {
   const { run, theme } = props;
   const { data, isError, isFetching } = useResult(props);
   const current = !isFetching && !isError && data?.lead === run.lead && data.runId === run.id && data.revision === run.revision;
   const verified = current && run.tasks.filter(task => {
-    if ((props.projectId && task.projectId !== props.projectId) || !data.candidateDigest || task.state !== "completed" || task.stale || task.pendingEffect || !task.meshTaskId ||
+    if ((props.summaryProjectId && task.projectId !== props.summaryProjectId) || !data.candidateDigest || task.state !== "completed" || task.stale || task.pendingEffect || !task.meshTaskId ||
         run.tasks.some(child => child.parentId === task.id)) return false;
     const checks = data.criteria.filter(c => c.taskId === task.id);
-    return checks.length > 0 && checks.every(c => c.attempt === task.meshTaskId && c.projectId === task.projectId && c.head && (!props.revision || c.head === props.revision) && !c.invalidated && c.verdict === "passed");
+    return checks.length > 0 && checks.every(c => c.attempt === task.meshTaskId && c.projectId === task.projectId && c.head && (!props.summaryProjectId || c.head === task.outputHead) && !c.invalidated && c.verdict === "passed");
   }).length;
-  if (props.revision && !verified) return null;
-  const total = props.projectId ? run.tasks.filter(task => task.projectId === props.projectId).length : run.total;
-  if (props.revision && verified) return <View style={{ gap: 6, minWidth: 102 }}>
+  if (props.summaryProjectId && !verified) return null;
+  const total = props.summaryProjectId ? run.tasks.filter(task => task.projectId === props.summaryProjectId).length : run.total;
+  if (props.summaryProjectId && verified) return <View style={{ gap: 6, minWidth: 102 }}>
     <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 13 }}>{verified} of {total} verified</Text>
     <View style={{ height: 5, backgroundColor: theme.colors.surface2, borderRadius: 3 }}>
       <View style={{ height: 5, width: `${100 * verified / total}%`, borderRadius: 3, backgroundColor: theme.colors.statusSuccess }} />

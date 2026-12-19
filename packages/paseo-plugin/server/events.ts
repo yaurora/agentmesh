@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { authorityRpc } from "../shared/events";
 import type { MeshTaskRecord } from "@agentmesh/core";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerWorkerInspection } from "./placement";
-import { coordinateRpc, createRunRpc, dispatchRpc, planRpc, replanRpc, actionRpc, activityLimit, messageLimit, events, type Task } from "../shared/events";
+import { authorityRpc, workspaceRpc, coordinateRpc, createRunRpc, dispatchRpc, planRpc, replanRpc, actionRpc, activityLimit, messageLimit, events, type Task } from "../shared/events";
 import type { registerBridge } from "./bridge";
 
 const activityMessage = z.object({
@@ -50,6 +49,15 @@ async function notify(server: PluginServerContext, record: MeshTaskRecord) {
 }
 
 export function registerEvents(server: PluginServerContext, runtime: ReturnType<typeof registerBridge>) {
+  server.handle(workspaceRpc, async ({ projectId, preferred }, { paseo }) => {
+    runtime.host.capture(paseo);
+    const tasks = runtime.tasks;
+    if (!tasks || !runtime.meshProjects.includes(projectId)) throw new Error("Project access unavailable.");
+    const workspaces = (await runtime.host.listWorkspaces({ projectId })).filter(w => w.projectId === projectId);
+    if (tasks !== runtime.tasks || !runtime.meshProjects.includes(projectId)) throw new Error("Project access changed.");
+    const match = workspaces.find(w => w.workspaceId === preferred) ?? (workspaces.length === 1 ? workspaces[0] : undefined);
+    return match ? { workspaceId: match.workspaceId } : {};
+  });
   const streamId = randomUUID();
   let revision = 0;
   function snapshot() {
@@ -58,7 +66,15 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
       row.direction === "outbound" ? row.callerPeerId === identity.localPeerId :
         row.calleePeerId === identity.localPeerId && runtime.meshProjects.includes(row.projectId)
     ).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(view) : [];
-    return { streamId, revision, tasks, coordination: runtime.tasks?.coordination() ?? [], runs: runtime.tasks?.teams() ?? [] };
+    const runs = (runtime.tasks?.teams() ?? []).map(run => {
+      if (!run.schedule?.delivery) return run;
+      // Expose roster identity for historical sessions without the retired project metadata.
+      const { delivery, ...schedule } = run.schedule;
+      const name = schedule.source.replace(/^Delivery · /, "");
+      return { ...run, schedule: { ...schedule, source: name },
+        team: { id: delivery.teamId, name, leadMemberId: delivery.leadMemberId } };
+    });
+    return { streamId, revision, tasks, coordination: runtime.tasks?.coordination() ?? [], runs };
   }
   const subscribers = new Set<(value: ReturnType<typeof snapshot>) => void>();
   const stop = runtime.subscribeTasks(record => {
