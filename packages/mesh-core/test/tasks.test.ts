@@ -670,6 +670,19 @@ test("portable recovery to another provider holds without stop evidence, then fo
   assert.equal(c.host.spawns.length,1);
 });
 
+test("a refused draft settles worker admission without launching an agent", async t => {
+  const { b } = await taskPair(t);
+  const input = { meshTaskId: "draft", projectId: "alpha", base: "a".repeat(40), provider: "model",
+    assignment: { runId: "ed98c200-3d0a-410f-ac99-07a260f2abb8", taskId: "brd", revision: 2 },
+    draftId: "brd", writes: [] };
+  await assert.rejects(b.tasks.receive("a", "mesh_create_workspace", {
+    ...input, createWorktree: { action: "branch-off", baseBranch: input.base },
+  }));
+  assert.equal(b.store.get(input.meshTaskId)?.state, "failed");
+  assert.equal(b.store.admission.freeSlots("b", 1), 1);
+  assert.equal(b.host.spawns.length, 0);
+});
+
 test("a scheduled worker binds the provider and cannot repeat an uncertain launch after restart", async t => {
   const { b } = await taskPair(t);
   const input = { meshTaskId: "uncertain", projectId: "alpha", base: "a".repeat(40), provider: "model",

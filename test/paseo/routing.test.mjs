@@ -1,3 +1,4 @@
+import { openWorkspaceTasks, workspaceScan } from "./client-host.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
@@ -79,12 +80,13 @@ for (const compact of [true, false]) test("attempt routing separates worker usag
     "react-native": { Text: "Text", Pressable: "Pressable", View: "View" },
     "@getpaseo/plugin/client/ui": { ScrollView: "ScrollView" },
     "@getpaseo/plugin/client": {
-      useWorkspace: (id, select) => select({ id, name: "Workspace" }),
+      useWorkspace: (id, select) => select({ projectId: "repo", id, name: "Workspace" }),
       useSubscription: (contract, _, onEvent) => {
         send = patch => act(async () => onEvent(contract.event.parse({ tasks: [], runs: [{ ...run, tasks: [{ ...task, ...patch }] }] })));
         return { status: "live" };
       },
       useRpc: contract => async input => {
+        if (contract.name === "mesh.delivery") return workspaceScan();
         assert.equal(contract.name, "mesh.attempt-routing");
         calls.push(contract.input.parse(input));
         if (denied) throw new Error("hidden");
@@ -105,6 +107,7 @@ for (const compact of [true, false]) test("attempt routing separates worker usag
   const button = label => root.root.findAllByType("Pressable").find(node => node.props.accessibilityLabel === label);
   const press = label => act(async () => { assert.ok(button(label), label); await button(label).props.onPress(); });
   const text = () => root.root.findAllByType("Text").map(n => n.children.join("")).join(" ");
+  await openWorkspaceTasks(root);
   await send({});
   await press(compact ? "Login" : "Inspect Login · api");
   assert.deepEqual(calls, []);

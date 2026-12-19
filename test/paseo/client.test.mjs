@@ -84,6 +84,7 @@ test("the screen distinguishes startup, failure and zero matches across host swi
   data = { ready: true, localPeerId: "three", peers: [] };
   await host.render(screen, { ...props(true), host: { id: "three", label: "Third" } });
   await press(view, "Overview");
+  await press(view, "Machines");
   await expectText(t, view, /No other machines/);
   assert.doesNotMatch(visible(view), /Check mesh policy/);
 });
@@ -148,11 +149,10 @@ test("editing the roster and deleting an earlier role preserves the review depen
     view.root.findAllByType("TextInput").filter(item => item.props.accessibilityLabel === label)[index].props.onChangeText(text);
   });
   await press(view, "Overview");
-  await expectText(t, view, /ONLINE/);
-  await expectText(t, view, /Online/);
+  await expectText(t, view, /Open Delivery/);
   await press(view, "Teams");
   await press(view, "Create team run");
-  await edit("Team goal", "Ship the API");
+  await edit("Run title", "Ship the API");
   await press(view, "Lead agent · Choose an agent in a local workspace");
   await press(view, "Captain · codex");
   await press(view, "Machine · Choose machine");
@@ -203,10 +203,11 @@ for (const compact of [true,false]) test("goal preview, edits and cancel never d
     view.root.findAllByType("TextInput").find(item => item.props.accessibilityLabel === label).props.onChangeText(text);
   });
   await press(view, "Overview");
-  await expectText(t, view, /ONLINE/);
-  await expectText(t, view, /Online/);
-  await press(view, "Plan from a goal");
-  await edit("Team goal", "Guard retries");
+  await expectText(t, view, /Open Delivery/);
+  await press(view, "Teams");
+  await press(view, "Create team run");
+  await press(view, "Suggest roles");
+  await edit("Run title", "Guard retries");
   await press(view, "Lead agent · Choose an agent in a local workspace");
   await press(view, "Captain · codex");
   await press(view, "Project and base · Choose a shared revision");
@@ -223,4 +224,26 @@ for (const compact of [true,false]) test("goal preview, edits and cancel never d
   assert.equal(calls[1].runId, runId);
   assert.equal(calls[1].roles[0].role, "Engineer");
   assert.ok(calls.every(call => !call.save));
+});
+
+test("personal aliases survive navigation and cancel without changing the verified identity", async t => {
+  const host = clientHost(t, async name => name === "mesh.peers"
+    ? { ready: true, localPeerId: "me", peers: [{ peerId: "builder", labels: {}, services: [{ type: "a2a", name: "coding" }] }] }
+    : { links: [], projects: [], unattended: false, projectsUnavailable: false });
+  const view = await host.render(host.screens.get("mesh").Component, props(false));
+  await press(view, "Machines");
+  await expectText(t, view, /builder/);
+  await press(view, "Rename machine");
+  await act(() => view.root.findByProps({ accessibilityLabel: "Friendly name" }).props.onChangeText("Build Mac"));
+  await press(view, "Save name");
+  await press(view, "Overview");
+  await press(view, "Machines");
+  await press(view, "Inspect machine · Build Mac");
+  await press(view, "Rename machine");
+  await press(view, "Cancel");
+  assert.match(visible(view), /Build Mac/);
+  assert.match(visible(view), /builder/);
+  await press(view, "Rename machine");
+  await press(view, "Use reported name");
+  assert.doesNotMatch(visible(view), /Build Mac/);
 });

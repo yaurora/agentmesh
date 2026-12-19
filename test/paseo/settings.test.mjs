@@ -99,12 +99,14 @@ test("compact and wide settings keep drafts on conflicts, reset invalid values, 
   await render(true);
   const input = () => tree.root.findAllByType("SettingsInput").find(item => item.props.label === "Bridge port");
   assert.equal(input(), undefined);
+  assert.equal(action("Set up coordination"), undefined);
+  assert.ok(tree.root.findAllByType("SettingsSwitch").some(item => item.props.label === "Notifications"));
+  await act(() => action("Advanced").props.onPress());
   await act(() => action("Set up coordination").props.onPress());
   assert.ok(action("Save").props.disabled);
   await act(() => action("Discard setup").props.onPress());
   assert.equal(host.definition.schema.safeParse({ coordination: { authority: "x",
     projects: ["shop","other"].map(repositoryId => ({ peerId: "x", projectId: "repo", repositoryId })) } }).success, false);
-  await act(() => action("Advanced").props.onPress());
   await act(() => { input().props.onChangeText("70000"); });
   assert.ok(action("Save").props.disabled);
   await act(() => { input().props.onChangeText("7890"); });

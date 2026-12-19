@@ -1,3 +1,5 @@
+import { projectTeams } from "./teams";
+import { validateDraft } from "./delivery";
 import {
   PeerLinks, MeshMachines, TeamStateReplica, ArtifactStore,
   type IntroNotification, type LinkChange, A2AClient, AgentMeshClient,
@@ -117,7 +119,21 @@ export function registerBridge(server: PluginServerContext) {
           scopes: ["scope:teams", ...scope().map(id => `project:${id}`)],
         });
       }
-      const coordinator = new TaskCoordinator({ client, host, store, get allowedProjectIds() { return scope(); }, access: nextMachines,
+      const coordinator = new TaskCoordinator({ client, host, store,
+        async verifyDraft(scope, { fingerprint, teamId, revision }, id, destination, peer, index) {
+          const team = projectTeams(await runtime.ensureTeamState()).teams.find(t => t.id === teamId && t.revision === revision);
+          if (!team || !nextMachines.admits(peer) || nextMachines.blocksDispatch(peer, scope.projectId))
+            throw new Error("Draft team or machine access changed.");
+          const person = team.members[index % team.members.length]!;
+          const skills = [...team.defaultSkills, ...person.requiredSkills];
+          const local = client?.status().localPeerId;
+          const machine = local && nextMachines.list(local).find(m => m.peerId === peer);
+          if (skills.some(skill => !machine || !machine.skills?.includes(skill))) throw new Error("Draft skills changed.");
+          const [path] = await validateDraft(runtime, scope, fingerprint, [id]);
+          if (path !== destination || current !== generation) throw new Error("Draft scope changed.");
+          return ["Team role instructions", person.instructions, person.stack && "Technology focus · " + person.stack,
+            person.memoryInstructions && "Memory instructions · " + person.memoryInstructions].filter(Boolean).join("\n");
+        }, get allowedProjectIds() { return scope(); }, access: nextMachines,
         coordination: state.values.coordination, recovery: state.values.recovery, serviceName: state.values.mcpServiceName });
       links = host.links = nextLinks;
       machines = nextMachines;
@@ -160,7 +176,7 @@ export function registerBridge(server: PluginServerContext) {
       notifyState();
     }
   });
-  return {
+  const runtime = {
     host, dataDir, rawMcp, settingsLoaded,
     whenReady() {
       return settingsLoaded.then(() => pending).catch(() => {});
@@ -212,4 +228,5 @@ export function registerBridge(server: PluginServerContext) {
       await update();
     },
   };
+  return runtime;
 }

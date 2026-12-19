@@ -1,3 +1,4 @@
+import { openWorkspaceTasks, workspaceScan } from "./client-host.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
@@ -46,9 +47,10 @@ test("recovery requires reviewing the destination and reconciling effects again 
     "react-native": { Text: "Text", Pressable: "Pressable", View: "View" },
     "@getpaseo/plugin/client/ui": { ScrollView: "ScrollView", SettingsInput: "SettingsInput" },
     "@getpaseo/plugin/client": {
-      useWorkspace: (id, select) => select({ id, name: "Workspace" }),
+      useWorkspace: (id, select) => select({ projectId: "alpha", id, name: "Workspace" }),
       useSubscription: (_, input, onEvent) => { push = onEvent; return { status: "live" }; },
       useRpc: contract => async input => {
+        if (contract.name === "mesh.delivery") return workspaceScan();
         assert.equal(contract.name, "mesh.recovery");
         calls.push(contract.input.parse(input));
         if (input.action === "destinations") return contract.output.parse({ status: "eligible", issues: ["denied", "unavailable"], destinations:
@@ -73,6 +75,7 @@ test("recovery requires reviewing the destination and reconciling effects again 
       host: { id: "host" }, theme: { colors }, layout: { compact }, workspaceId: "ws",
     });
     await act(async () => { root = create(h(query.QueryClientProvider, { client }, child)); });
+    await openWorkspaceTasks(root);
     await act(async () => push({ tasks: [], runs: [run] }));
     const button = label => root.root.findAllByType("Pressable").find(node => node.props.accessibilityLabel === label);
     const choose = label => act(async () => {

@@ -10,7 +10,7 @@
 
 ## 1. Executive Summary & Problem Statement
 
-**UI authority.** [Pulse Mesh](../design/README.md) is final for the target UI. See [FR-11](#fr-11--pulse-mesh). The existing plugin still has a separate Cockpit tab and workspace task panel.
+**UI authority.** [Pulse Mesh](../design/README.md) is final for the target UI. See [FR-11](#fr-11--pulse-mesh). The local #86 implementation opens Overview and contributes Delivery to Explorer. See [implementation status](../specs/repository-delivery.md#local-implementation) for supported evidence and remaining live checks.
 
 **Product-wide acceptance.** The [acceptance criteria and traceability index](../specs/acceptance.md) and [Given/When/Then specifications](../specs/bdd/) cover all functional requirements, non-functional requirements, user journeys, linked stories, non-goals and milestone gates. Assess current Google integrations, planned team capabilities, proposed app transport and deferred v2 interoperability separately. Scenario definitions are not execution evidence.
 

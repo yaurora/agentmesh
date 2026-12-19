@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { act, createElement as h } from "react";
+import { useState, act, createElement as h } from "react";
 import { create } from "react-test-renderer";
 import * as query from "@tanstack/react-query";
 import { entry } from "./host.mjs";
@@ -7,7 +7,10 @@ import { entry } from "./host.mjs";
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 query.notifyManager.setScheduler(queueMicrotask);
 
-function clientHost(t, invoke) {
+function clientHost(t, invoke, sdk = {}) {
+  const docs = new Map();
+  const revisions = new Map();
+
   const contribute = entry("index.client.tsx", {
     "@tanstack/react-query": query,
     "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
@@ -16,12 +19,25 @@ function clientHost(t, invoke) {
       useToast: () => ({ error: assert.fail, show: () => {} }),
     },
     "@getpaseo/plugin/client": {
+      useSettings(def) {
+        const [values, set] = useState(() => docs.get(def.id) ?? def.schema.parse({}));
+        const revision = revisions.get(def.id) ?? 1;
+        return { status: "ready", saving: false, revision: String(revision), values, save: async (value, expected) => {
+          if (expected !== String(revisions.get(def.id) ?? 1)) return false;
+          const parsed = def.schema.parse(value);
+          docs.set(def.id, parsed);
+          revisions.set(def.id, revision + 1);
+          set(parsed);
+          return true;
+        } };
+      },
       useSubscription: () => ({ status: "live" }),
       usePaseo: () => ({ agents: { list: async () => ({
         entries: [{ agent: { id: "lead", title: "Captain", provider: "codex", workspaceId: "ws", status: "idle" } }],
         pageInfo: { hasMore: false },
       }) } }),
       useRpc: contract => async input => contract.output.parse(await invoke(contract.name, input)),
+      ...sdk,
     },
   });
   const screens = new Map();
@@ -83,3 +99,14 @@ async function press(view, label) {
 }
 
 export { clientHost, props, visible, expectText, press };
+
+// Older inspector scenarios start from a bound, successfully scanned Explorer panel.
+export function workspaceScan() {
+  return { project: "Workspace", revision: "b".repeat(40), fingerprint: "a".repeat(64),
+    scannedAt: Date.now(), items: [], documents: [], history: [] };
+}
+
+export async function openWorkspaceTasks(view) {
+  await act(async () => { await new Promise(resolve => setImmediate(resolve)); });
+  await press(view, "Show workspace tasks");
+}

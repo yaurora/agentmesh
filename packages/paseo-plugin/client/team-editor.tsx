@@ -1,3 +1,4 @@
+import { Roster } from "./roster";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
@@ -46,7 +47,9 @@ const blueprints: Array<{
   },
 ];
 
-export function PersistentTeamsBar({ host, theme, layout, stale }: PluginSurfaceProps & { stale?: boolean }) {
+export function PersistentTeamsBar(props: PluginSurfaceProps & { stale?: boolean; runs: import("../shared/events").Run[];
+  machineNames?: ReadonlyMap<string, string>; inspect?: (id: string, task: string) => void }) {
+  const { host, theme, layout, stale } = props;
   const { colors, fontSize } = theme;
   const listTeams = useRpc(teamsListRpc);
   const saveTeam = useRpc(teamsSaveRpc);
@@ -91,7 +94,7 @@ export function PersistentTeamsBar({ host, theme, layout, stale }: PluginSurface
   const teams = query.data?.teams ?? [];
   const conflicts = query.data?.conflicts ?? [];
 
-  if (query.isError) return null;
+  if (query.isError) return <Text style={detail}>Team library unavailable. Check your connection.</Text>;
 
   return <View style={{ gap: 10 }}>
     {conflicts.map(conflict => <AccentCard key={conflict.entityId + ":" + conflict.field} theme={theme} tone="accent">
@@ -121,11 +124,7 @@ export function PersistentTeamsBar({ host, theme, layout, stale }: PluginSurface
     }}>
       <View style={{ ...row, justifyContent: "space-between" }}>
         <View style={{ gap: 2 }}>
-          <MicroLabel theme={theme} tone="accent">Persistent Teams (ADR-0008)</MicroLabel>
-          <Text style={detail}>
-            {teams.length ? `${teams.length} persistent ${teams.length === 1 ? "team" : "teams"} · ${query.data?.memoryCount ?? 0} memory records`
-              : "Teams persist across goals, share scoped memory, and bind to Git repositories."}
-          </Text>
+          <Text style={strong}>{teams.length ? "Teams" : "Build your first team"}</Text>
         </View>
         <View style={row}>
           <PulseButton theme={theme} compact disabled={!!stale} label={creating ? "Close" : "New team"}
@@ -135,20 +134,9 @@ export function PersistentTeamsBar({ host, theme, layout, stale }: PluginSurface
         </View>
       </View>
 
-      {!!teams.length && <View style={row}>
-        {teams.map(team => <View key={team.id} style={{
-          flexGrow: 1, flexShrink: 1, flexBasis: layout.compact ? "100%" : 220,
-          backgroundColor: colors.surface0, borderWidth: 1, borderColor: colors.border,
-          borderRadius: 10, padding: 10, gap: 4,
-        }}>
-          <View style={{ ...row, justifyContent: "space-between" }}>
-            <Text style={strong}>{team.name}</Text>
-            <StatusPill theme={theme} mono label={`${team.members.length} members`} tone="accent" />
-          </View>
-          <Text style={{ ...detail, fontFamily: "monospace" }}>.agentmesh/teams/{team.slug}.json</Text>
-          <Text style={detail}>{team.repositories.length ? team.repositories.join(", ") : "No repositories assigned yet"}</Text>
-        </View>)}
-      </View>}
+      <Roster {...props} teams={teams} pending={createMut.isPending} save={async input => {
+        await createMut.mutateAsync(input);
+      }} />
 
       {!teams.length && !creating && !importing && <View style={row}>
         {blueprints.map(bp => <PulseButton key={bp.slug} theme={theme} compact disabled={!!stale || createMut.isPending}

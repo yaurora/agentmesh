@@ -1,3 +1,4 @@
+import { openWorkspaceTasks, workspaceScan } from "./client-host.mjs";
 import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
 import { writeFile } from "node:fs/promises";
@@ -66,12 +67,12 @@ test("compact knowledge view keeps missing spend unavailable and clears evidence
     "react-native": { Text: "Text", View: "View", Pressable: "Pressable" },
     "@getpaseo/plugin/client/ui": { ScrollView: "ScrollView", SettingsInput: "SettingsInput", SettingsSelect: "SettingsSelect" },
     "@getpaseo/plugin/client": {
-      useWorkspace: (id, select) => select({ id, name: "Workspace" }),
+      useWorkspace: (id, select) => select({ projectId: "alpha", id, name: "Workspace" }),
       useSubscription: (contract, input, onEvent) => {
         push = run => onEvent(contract.event.parse({ tasks: [], runs: [run] }));
         return { status: "live" };
       },
-      useRpc: contract => async () => contract.name === "mesh.knowledge" ? contract.output.parse({
+      useRpc: contract => async () => contract.name === "mesh.delivery" ? workspaceScan() : contract.name === "mesh.knowledge" ? contract.output.parse({
         observedAt: Date.now(), from: 0, windowMs: 604800000, source: { head: "a".repeat(40), digest: "a".repeat(64) },
         metrics: [{ id: "cost", name: "Cost per accepted change", unit: "USD", value: null,
           numerator: null, denominator: 0, missing: 1, event: "closed", changeIds: [runId] }],
@@ -97,6 +98,7 @@ test("compact knowledge view keeps missing spend unavailable and clears evidence
       host: { id }, workspaceId: "w", layout: { compact: true }, theme: { colors: {} },
     }));
     await act(async () => { if (root) root.update(ui); else root = create(ui); });
+    await openWorkspaceTasks(root);
   }
   await render("one");
   await act(async () => push({

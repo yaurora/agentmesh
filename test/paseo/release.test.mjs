@@ -1,3 +1,4 @@
+import { openWorkspaceTasks, workspaceScan } from "./client-host.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -94,9 +95,10 @@ test("wide and compact delivery views show revision evidence and never offer a p
     "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
     "@getpaseo/plugin/client/ui": { ScrollView: "ScrollView" },
     "@getpaseo/plugin/client": {
-      useWorkspace: (_, select) => select({ id: "ws" }),
+      useWorkspace: (_, select) => select({ projectId: "repo", id: "ws" }),
       useSubscription: (_, __, dispatch) => { send = dispatch; return { status: "live" }; },
       useRpc: contract => async input => {
+        if (contract.name === "mesh.delivery") return workspaceScan();
         assert.equal(contract.name, "mesh.release-preview");
         assert.deepEqual(input, { runId: run.id, revision: run.revision });
         const base = "a".repeat(40), head = "b".repeat(40);
@@ -113,6 +115,7 @@ test("wide and compact delivery views show revision evidence and never offer a p
   for (const compact of [true, false]) {
     await act(async () => { view = create(h(query.QueryClientProvider, { client },
       h(panel, { ...props, layout: { compact } }))); });
+    await openWorkspaceTasks(view);
     await act(async () => send({ tasks: [], runs: [run] }));
     const buttons = () => view.root.findAllByType("Pressable");
     await act(async () => buttons().find(n => n.props.accessibilityLabel === "Run tools").props.onPress());

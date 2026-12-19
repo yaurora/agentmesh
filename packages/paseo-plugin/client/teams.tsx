@@ -30,7 +30,8 @@ type Props = PluginSurfaceProps & {
 export function Teams(props: Props) {
   const { runs, theme: { colors, fontSize }, create } = props;
   const [id, select] = useState(props.initialRun ?? "");
-  const run = runs.find(r => r.id === id) ?? runs[0];
+  const [liveTask, focus] = useState<string>();
+  const run = id ? runs.find(r => r.id === id) : runs[0];
   const primary = create && <Pressable accessibilityRole="button" accessibilityLabel="Create team run" onPress={create}
     style={{ flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 14, paddingVertical: 11,
       borderRadius: 9, backgroundColor: colors.accent }}>
@@ -38,31 +39,12 @@ export function Teams(props: Props) {
     <Text style={{ color: colors.accentForeground ?? colors.surface0, fontSize: fontSize?.base ?? 14, fontWeight: "600" }}>Create team run</Text>
   </Pressable>;
   if (!run) return <View style={{ gap: 16 }}>
-    <PersistentTeamsBar {...props} />
-    <View style={{ alignItems: "center", paddingVertical: 24, gap: 16 }}>
-      <View style={{ alignItems: "center" }}>
-        <View style={{ backgroundColor: colors.accent, padding: 12, borderRadius: 15 }}>
-          <Icon name="Workflow" size={25} color={colors.accentForeground} />
-        </View>
-        <View style={{ height: 14, width: 2, backgroundColor: colors.border }} />
-        <View style={{ width: 128, height: 16, borderColor: colors.border, borderWidth: 2, borderBottomWidth: 0, borderTopLeftRadius: 10, borderTopRightRadius: 10 }}>
-          <View style={{ alignSelf: "center", height: 14, width: 2, backgroundColor: colors.border }} />
-        </View>
-        <View style={{ flexDirection: "row", gap: 24 }}>
-          {["Code", "Search", "ListChecks"].map(name => <View key={name} style={{ padding: 10, borderRadius: 12, backgroundColor: colors.surface2 }}>
-            <Icon name={name} color={colors.foreground} size={20} />
-          </View>)}
-        </View>
-      </View>
-      <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: fontSize?.xl ?? 23, fontWeight: "600" }}>Build your first team</Text>
-      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.base ?? 14, lineHeight: 21, maxWidth: 380, textAlign: "center" }}>
-        Choose a lead, assign roles across machines and decide which tasks can run together.
-      </Text>
-      {primary}
-    </View>
+    {props.create && <PersistentTeamsBar {...props} inspect={(id, task) => { select(id); focus(task); props.remember?.(id, task); }} />}
+    {!!id && <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 13 }}>Run unavailable. Check access or refresh.</Text>}
+    {primary}
   </View>;
   return <View style={{ gap: 16 }}>
-    <PersistentTeamsBar {...props} />
+    {props.create && <PersistentTeamsBar {...props} inspect={(id, task) => { select(id); focus(task); props.remember?.(id, task); }} />}
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
       <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 220, gap: 6 }}>
         <Text accessibilityRole="header" style={{ color: colors.foreground, fontWeight: "600", fontSize: fontSize?.xl ?? 22 }}>{run.title}</Text>
@@ -74,7 +56,7 @@ export function Teams(props: Props) {
     </View>
     {runs.length > 1 && <SettingsSelect label="Switch run" value={run.id} onValueChange={next => { select(next); props.remember?.(next); }}
       options={runs.map(item => ({ label: item.title, value: item.id }))} />}
-    <RunView {...props} run={run} key={run.id} />
+    <RunView {...props} initialTask={liveTask ?? props.initialTask} run={run} key={run.id + (liveTask ?? "")} />
     {props.layout.compact && primary}
   </View>;
 }
