@@ -54,6 +54,7 @@ export function PulseButton({ theme, label, onPress, primary = false, danger = f
   disabled?: boolean; icon?: string; compact?: boolean; fill?: boolean; selected?: boolean;
 }) {
   const { colors, fontSize } = theme;
+  const border = selected ? colors.accent : colors.border;
   const textColor = primary
     ? (colors.accentForeground ?? colors.surface0)
     : danger ? colors.statusDanger : colors.foreground;
@@ -69,40 +70,18 @@ export function PulseButton({ theme, label, onPress, primary = false, danger = f
       borderRadius: 9,
       backgroundColor: primary ? colors.accent : colors.surface2,
       borderWidth: primary ? 0 : 1,
-      borderColor: danger ? colors.statusDanger : colors.border,
+      borderColor: danger ? colors.statusDanger : border,
       opacity: disabled ? 0.45 : 1,
       ...(fill ? { flexGrow: 1, flexShrink: 1 } : {}),
     }}
   >
     {icon && <Icon name={icon} size={14} color={textColor} />}
     <Text style={{
-      color: textColor,
+      color: textColor, flexShrink: 1,
       fontSize: compact ? (fontSize?.sm ?? 12) : (fontSize?.base ?? 14),
       fontWeight: "600",
     }}>{label}</Text>
   </Pressable>;
-}
-
-export function KpiTile({ theme, label, value, note, tone = "neutral", compact = false }: {
-  theme: Theme; label: string; value: string; note: string; tone?: Tone; compact?: boolean;
-}) {
-  const { colors, fontSize } = theme;
-  return <View style={{
-    flexGrow: 1, flexShrink: 1, flexBasis: compact ? 140 : 190,
-    backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border,
-    borderRadius: 12, padding: compact ? 12 : 14, gap: 5,
-  }}>
-    <MicroLabel theme={theme}>{label}</MicroLabel>
-    <Text style={{
-      color: tone === "neutral" ? colors.foreground : toneColor(theme, tone),
-      fontSize: compact ? (fontSize?.xl ?? 20) : (fontSize?.["2xl"] ?? 24),
-      fontWeight: "700",
-      fontFamily: "monospace",
-    }}>{value}</Text>
-    <Text numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 }}>
-      {note}
-    </Text>
-  </View>;
 }
 
 export function AccentCard({ theme, tone = "neutral", selected = false, children, style }: {
@@ -183,7 +162,6 @@ export function BottomSheet({ open, title, onClose, theme, children }: {
 }
 
 const tabIcons: Record<string, string> = {
-  Cockpit: "Activity",
   Overview: "LayoutDashboard",
   Teams: "GitBranch",
   Machines: "Server",
@@ -191,85 +169,28 @@ const tabIcons: Record<string, string> = {
 };
 
 export function PulseShell<T extends string>({
-  theme, compact, tabs, activeTab, onSelectTab, hostLabel, statusLabel, statusTone, primaryAction, children,
+  theme, compact, tabs, activeTab, onSelectTab, children,
 }: {
   theme: Theme; compact: boolean; tabs: readonly T[]; activeTab: T; onSelectTab: (tab: T) => void;
-  hostLabel: string; statusLabel: string; statusTone: Tone;
-  primaryAction?: { label: string; onPress: () => void; disabled?: boolean } | undefined;
   children: ReactNode;
 }) {
   const { colors, fontSize } = theme;
-  const padding = compact ? 12 : 20;
-  return <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
-    <View style={{
-      flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8,
-      paddingHorizontal: padding, paddingVertical: 10,
-      backgroundColor: colors.surface1, borderBottomWidth: 1, borderColor: colors.border,
-    }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 1 }}>
-        <View style={{
-          width: 26, height: 26, borderRadius: 7, backgroundColor: colors.surface2,
-          borderWidth: 1, borderColor: colors.accent, alignItems: "center", justifyContent: "center",
-        }}>
-          <Icon name={statusTone === "danger" ? "WifiOff" : "Network"} size={14}
-            color={statusTone === "danger" ? colors.statusDanger : colors.accent} />
-        </View>
-        <Text style={{ color: colors.foreground, fontSize: fontSize?.base ?? 14, fontWeight: "700", letterSpacing: 0.4 }}>
-          AGENT MESH
-        </Text>
-        {!compact && <StatusPill theme={theme} label={hostLabel} tone="accent" mono />}
-      </View>
-
-      {!compact && <View style={{
-        flexDirection: "row", alignItems: "center", gap: 4, padding: 3, borderRadius: 10,
-        backgroundColor: colors.surface0, borderWidth: 1, borderColor: colors.border,
-      }}>
-        {tabs.map(name => {
-          const active = activeTab === name;
-          return <Pressable key={name} accessibilityRole="button" accessibilityLabel={name}
-            accessibilityState={{ selected: active }} onPress={() => onSelectTab(name)}
-            style={{
-              minHeight: 38, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 7,
-              justifyContent: "center", alignItems: "center",
-              backgroundColor: active ? colors.surface2 : colors.surface0,
-              borderWidth: active ? 1 : 0, borderColor: colors.border,
-            }}>
-            <Text style={{
-              color: active ? colors.foreground : colors.foregroundMuted,
-              fontSize: fontSize?.sm ?? 13, fontWeight: "600",
-            }}>{name}</Text>
-          </Pressable>;
-        })}
-      </View>}
-
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <StatusPill theme={theme} label={statusLabel} tone={statusTone} dot mono />
-        {primaryAction && <PulseButton theme={theme} label={primaryAction.label}
-          onPress={primaryAction.onPress} primary compact disabled={primaryAction.disabled} icon="Plus" />}
-      </View>
-    </View>
-
-    <View style={{ flex: 1 }}>{children}</View>
-
-    {compact && <View style={{
-      flexDirection: "row", alignItems: "center", justifyContent: "space-around",
-      backgroundColor: colors.surface1, borderTopWidth: 1, borderColor: colors.border,
-      paddingHorizontal: 6, paddingVertical: 6,
-    }}>
+  return <View style={{ flex: 1, backgroundColor: colors.surface0, flexDirection: compact ? "column-reverse" : "column" }}>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, paddingHorizontal: compact ? 6 : 20, paddingVertical: 8,
+      backgroundColor: colors.surface1, borderColor: colors.border, borderTopWidth: compact ? 1 : 0, borderBottomWidth: compact ? 0 : 1 }}>
       {tabs.map(name => {
         const active = activeTab === name;
         const color = active ? colors.accent : colors.foregroundMuted;
-        return <Pressable key={name} accessibilityRole="button" accessibilityLabel={name}
+        return <Pressable key={name} accessibilityRole="tab" accessibilityLabel={name}
           accessibilityState={{ selected: active }} onPress={() => onSelectTab(name)}
-          style={{
-            flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", gap: 3, borderRadius: 8,
-          }}>
+          style={{ flex: compact ? 1 : undefined, minHeight: 44, flexDirection: compact ? "column" : "row",
+            paddingHorizontal: compact ? 2 : 14, alignItems: "center", justifyContent: "center", gap: compact ? 3 : 8,
+            borderRadius: 8, backgroundColor: active ? colors.surface2 : colors.surface1 }}>
           <Icon name={tabIcons[name] ?? "Circle"} size={16} color={color} />
-          <Text style={{ color, fontSize: Math.max(10, (fontSize?.sm ?? 12) - 1), fontWeight: active ? "700" : "500" }}>
-            {name}
-          </Text>
+          <Text style={{ color, fontSize: Math.max(10, (fontSize?.sm ?? 13) - (compact ? 2 : 0)), fontWeight: "600" }}>{name}</Text>
         </Pressable>;
       })}
-    </View>}
+    </View>
+    <View style={{ flex: 1 }}>{children}</View>
   </View>;
 }

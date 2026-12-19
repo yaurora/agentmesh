@@ -15,7 +15,9 @@ import { events } from "../shared/events";
 import { peersRpc } from "../shared/discovery";
 import { CoordinationRules, MultiChoice, RecoveryRules, options, withSaved, type Option } from "./choices";
 
-export function MeshSettingsScreen(props: PluginSurfaceProps) {
+type SettingsProps = PluginSurfaceProps & { showDiagnostics?: boolean };
+
+export function MeshSettingsScreen(props: SettingsProps) {
   return <Editor key={props.host.id} {...props} />;
 }
 
@@ -278,7 +280,7 @@ function AnchorRepoMapEditor({
 }
 
 type Draft = { revision: string; values: MeshSettings };
-function Editor({ host, layout, theme }: PluginSurfaceProps) {
+function Editor({ host, layout, theme, showDiagnostics }: SettingsProps) {
   const settings = useSettings(meshSettings);
   const generate = useRpc(configRpc);
   const readIdentity = useRpc(anchorIdentityRpc);
@@ -286,7 +288,8 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
   const [draft, edit] = useState<Draft>();
   const [error, setError] = useState("");
   const [repoMapInvalid, setRepoMapInvalid] = useState(false);
-  const [advanced, expand] = useState(false);
+  const [advanced, expand] = useState(!!showDiagnostics);
+  const [agentOpen, showAgent] = useState(false);
   const [integrations, showIntegrations] = useState(false);
   const [recovery, showRecovery] = useState(false);
   const [source, chooseSource] = useState("");
@@ -374,12 +377,39 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
     return error || null;
   };
   const toolNames = policy.preapproved.map(ref => ref.kind === "tool" ? ref.name : ref.server + ":" + ref.tool);
-  return <ScrollView contentContainerStyle={{ padding: layout.compact ? 12 : 24, gap: 16 }}>
+  return <ScrollView contentContainerStyle={{ padding: layout.compact ? 12 : 24, gap: 16, width: "100%", maxWidth: 880, alignSelf: "center" }}>
+    <View style={{ gap: 4 }}>
+      <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.xl ?? 20, fontWeight: "600" }}>Settings</Text>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 13 }}>Defaults for work on this machine.</Text>
+    </View>
+    <SettingsCard>
+        <SettingsAction label="Agent" hint={[provider, values.defaultModel].filter(Boolean).join(" · ") || "Use machine default"}
+          actionLabel={agentOpen ? "Done" : "Edit agent"} onPress={() => showAgent(!agentOpen)} />
+        {agentOpen && <>
+        <SettingsSelect label="Agent provider" value={provider} options={withSaved(providers.data ?? [], [provider])}
+          error={providers.isError ? "Could not load available providers." : null}
+          onValueChange={defaultProvider => { if (provider !== defaultProvider) change({ defaultProvider, defaultModel: null }); }} />
+        <SettingsSelect label="Model" value={values.defaultModel ?? ""} disabled={models.isPending}
+          options={[{ label: "Provider default", value: "" }, ...withSaved(models.data ?? [], [values.defaultModel ?? ""])]}
+          error={models.isError ? "Could not load models for this provider." : null}
+          onValueChange={model => change({ defaultModel: model || null })} />
+        </>}
+        <SettingsSelect label="Tool requests" value={policy.unmatched} options={[
+          { value: "ask", label: "Ask for approval" }, { value: "deny", label: "Deny" }]}
+          onValueChange={unmatched => change({ toolPolicy: { ...policy, unmatched } })} />
+        <SettingsSwitch label="Notifications" hint="Send updates about tasks, approvals and machine requests."
+          value={values.notifications !== false} onValueChange={notifications => change({ notifications })} />
+    </SettingsCard>
+    <SettingsCard>
+      <SettingsAction label="Advanced settings" actionLabel={advanced ? "Hide advanced" : "Advanced"} onPress={() => expand(!advanced)} />
+    </SettingsCard>
+    {advanced && <>
     <Diagnostics key={settings.revision} hostId={host.id} />
+    <PluginUpdates />
     <SettingsSection title="Remote access" key={"access-" + revision + reset}>
       <SettingsCard>
         {projects.isError && <SettingsAction label="Projects unavailable" actionLabel="Retry" onPress={() => void projects.refetch()} />}
-        <MultiChoice label="Projects for team results" hint="Team runs on this machine can review, combine and release these projects. To let another machine run tasks here, select it in Machines and choose Share projects."
+        <MultiChoice label="Projects for team results" hint="Team runs on this machine can review and combine results for these projects. To let another machine run tasks here, select it in Machines and choose Share projects."
           items={projects.data ?? []} selected={values.allowedProjectIds} onChange={allowedProjectIds => change({ allowedProjectIds })} />
         <SettingsSelect label="Native Paseo access" hint="Optional access to the host beyond individual tasks."
           value={pairing.mode} options={[{ label: "Off", value: "off" }, { label: "Approved machines", value: "manual-approval" },
@@ -407,20 +437,10 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
         </>}
       </SettingsCard>
     </SettingsSection>
-    <SettingsSection title="Machine-native providers & launch policy">
+    <SettingsSection title="Launch and tool permissions">
       <SettingsCard>
-        <SettingsSelect label="Agent provider" value={provider} options={withSaved(providers.data ?? [], [provider])}
-          error={providers.isError ? "Could not load available providers." : null}
-          onValueChange={defaultProvider => { if (provider !== defaultProvider) change({ defaultProvider, defaultModel: null }); }} />
-        <SettingsSelect label="Model" value={values.defaultModel ?? ""} disabled={models.isPending}
-          options={[{ label: "Provider default", value: "" }, ...withSaved(models.data ?? [], [values.defaultModel ?? ""])]}
-          error={models.isError ? "Could not load models for this provider." : null}
-          onValueChange={model => change({ defaultModel: model || null })} />
         <SettingsRow label="Launch mode precedence"
           hint="Reviewed automatic modes (Codex Auto-review, Claude Auto) run first, then provider default. Full Access requires explicit team-member consent." />
-        <SettingsSelect label="Other tool requests" value={policy.unmatched} options={[
-          { value: "ask", label: "Ask for approval" }, { value: "deny", label: "Deny" }]}
-          onValueChange={unmatched => change({ toolPolicy: { ...policy, unmatched } })} />
         <MultiChoice label="Preapproved tools" hint="Add a tool name or server:tool to allow it without asking."
           items={options([...toolNames, ...requestedTools])} custom={/^[\w.-]+(:[\w.-]+)?$/} selected={toolNames}
           onChange={names => change({ toolPolicy: { ...policy, preapproved: names.map(name => {
@@ -631,9 +651,8 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
         actionLabel={recovery ? "Hide" : "Manage"} onPress={() => showRecovery(!recovery)} />
       {recovery && <RecoveryRules key={revision + reset} rules={values.recovery} projects={projects.data ?? []} peers={peers}
         change={rules => change({ recovery: rules })} />}
-      <SettingsAction label="Advanced connection settings" actionLabel={advanced ? "Hide" : "Advanced"} onPress={() => expand(!advanced)} />
     </SettingsCard>
-    {advanced && <SettingsCard key={"advanced-" + revision + reset}>
+    <SettingsCard key={"advanced-" + revision + reset}>
       <SettingsSelect label="Node connection" value={values.nodeTransport}
         options={[{ label: "Platform default", value: "auto" }, { label: "Unix socket", value: "unix" },
           { label: "Local TCP with mutual TLS", value: "tcp" }]} onValueChange={nodeTransport => change({ nodeTransport })} />
@@ -647,20 +666,20 @@ function Editor({ host, layout, theme }: PluginSurfaceProps) {
       {input("MCP service", "mcpServiceName")}
       {input("A2A service", "a2aServiceName")}
       {values.mcpServiceName === values.a2aServiceName && <SettingsRow label="Service names" error="Choose different MCP and A2A names." />}
-      <SettingsRow label="Credentials" hint="Keep bridge.token private. For TCP, install mesh-ca.pem, mesh-client.pem, mesh-client-key.pem and api-token in the node data directory. Restrict secrets to the owner." />
+      <SettingsRow label="Credentials" hint="Keep credentials private. For TCP, install mesh-ca.pem, mesh-client.pem, mesh-client-key.pem and the API credential in the node data directory. Restrict secrets to the owner." />
       <SettingsAction label="agentmesh-node.yaml" hint="Merge saved services with your config and restart the node."
         actionLabel="Copy YAML" onPress={async () => {
           try { await copyText((await generate({})).yaml); toast.show("Node config copied", { variant: "success" }); }
           catch { toast.error("Could not copy the configuration."); }
         }} />
-    </SettingsCard>}
-    <SettingsCard>
+    </SettingsCard>
+    </>}
+    {draft && <SettingsCard>
       <SettingsAction label="Host settings" actionLabel="Save" disabled={!draft || stale || settings.saving || !parsed.success || repoMapInvalid}
         error={saveError()} onPress={save} />
       {draft && <SettingsAction label="Discard draft" actionLabel="Reload" onPress={() => {
         edit(undefined); remount(reset + 1); setError(""); setRepoMapInvalid(false); void settings.reload();
       }} />}
-    </SettingsCard>
-    <PluginUpdates />
+    </SettingsCard>}
   </ScrollView>;
 }

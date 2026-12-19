@@ -1,25 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import type { Run } from "../shared/events";
 import { resultRpc } from "../shared/quality";
 import { CandidateChanges } from "./changes";
 
 type Props = PluginSurfaceProps & { run: Run };
-
-export function RunResult(props: Props) {
-  const [open, toggle] = useState(false);
-  const { run, theme: { colors } } = props;
-  return <View style={{ gap: 8 }}>
-    <Pressable accessibilityRole="button" accessibilityLabel={"Result · " + run.title}
-      accessibilityState={{ expanded: open }} onPress={() => toggle(!open)}
-      style={{ paddingHorizontal: 12, paddingVertical: 12, borderRadius: 10, backgroundColor: colors.surface2 }}>
-      <Text style={{ color: colors.foreground, fontWeight: "600" }}>{open ? "Hide result" : "Result · Review checks and handoffs"}</Text>
-    </Pressable>
-    {open && <ResultReport {...props} />}
-  </View>;
-}
 
 function useResult({ host, run }: Props) {
   const inspect = useRpc(resultRpc);
@@ -31,18 +18,26 @@ function useResult({ host, run }: Props) {
   });
 }
 
-export function VerifiedDeliverables(props: Props) {
+export function VerifiedDeliverables(props: Props & { summaryProjectId?: string }) {
   const { run, theme } = props;
   const { data, isError, isFetching } = useResult(props);
   const current = !isFetching && !isError && data?.lead === run.lead && data.runId === run.id && data.revision === run.revision;
   const verified = current && run.tasks.filter(task => {
-    if (!data.candidateDigest || task.state !== "completed" || task.stale || task.pendingEffect || !task.meshTaskId ||
+    if ((props.summaryProjectId && task.projectId !== props.summaryProjectId) || !data.candidateDigest || task.state !== "completed" || task.stale || task.pendingEffect || !task.meshTaskId ||
         run.tasks.some(child => child.parentId === task.id)) return false;
     const checks = data.criteria.filter(c => c.taskId === task.id);
-    return checks.length > 0 && checks.every(c => c.attempt === task.meshTaskId && c.head && c.verdict === "passed");
+    return checks.length > 0 && checks.every(c => c.attempt === task.meshTaskId && c.projectId === task.projectId && c.head && (!props.summaryProjectId || c.head === task.outputHead) && !c.invalidated && c.verdict === "passed");
   }).length;
+  if (props.summaryProjectId && !verified) return null;
+  const total = props.summaryProjectId ? run.tasks.filter(task => task.projectId === props.summaryProjectId).length : run.total;
+  if (props.summaryProjectId && verified) return <View style={{ gap: 6, minWidth: 102 }}>
+    <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 13 }}>{verified} of {total} verified</Text>
+    <View style={{ height: 5, backgroundColor: theme.colors.surface2, borderRadius: 3 }}>
+      <View style={{ height: 5, width: `${100 * verified / total}%`, borderRadius: 3, backgroundColor: theme.colors.statusSuccess }} />
+    </View>
+  </View>;
   return <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 13 }}>
-    {isError ? "Verification unavailable" : verified === false ? "Verification pending" : "Verified deliverables · " + verified + " of " + run.total}
+    {isError ? "Verification unavailable" : verified === false ? "Verification pending" : "Verified deliverables · " + verified + " of " + total}
   </Text>;
 }
 

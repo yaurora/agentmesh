@@ -1,3 +1,4 @@
+import { meshMachineSchema } from "./machines";
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
@@ -15,7 +16,8 @@ const link = z.object({
 const project = z.object({ id: local, name: z.string() });
 export const linksRpc = defineRpc({
   name: "mesh.links", input: z.strictObject({ local }),
-  output: z.object({ links: z.array(link), projects: z.array(project), projectsUnavailable: z.boolean(), unattended: z.boolean() }),
+  output: z.object({ members: z.array(meshMachineSchema).optional(), removed: z.array(local).optional(),
+    approved: z.array(z.string()).optional(), links: z.array(link), projects: z.array(project), projectsUnavailable: z.boolean(), unattended: z.boolean() }),
 });
 export const trustRpc = defineRpc({
   name: "mesh.trust",
