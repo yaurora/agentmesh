@@ -6,6 +6,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { registerBridge } from "./bridge";
 import { deliveryRpc, draftMilestonesRpc, linkSourceRpc, reviewRecord, reviewMilestoneRpc, specialist } from "../shared/delivery";
 import { projectTeams } from "./teams";
+import type { PersistentTeam } from "../shared/teams";
 
 type Runtime = ReturnType<typeof registerBridge>;
 type Scope = { projectId: string; workspaceId: string };
@@ -40,6 +41,19 @@ async function scan(runtime: Runtime, { projectId, workspaceId }: Scope) {
   const result = await inspectMilestones(workspace.cwd, mappings, project.rootPath, reviews);
   if (tasks !== runtime.tasks || !runtime.meshProjects.includes(projectId)) throw new Error("Project access changed.");
   return { result, history, reviews, file, root: workspace.cwd, project: project.name };
+}
+
+export function deliveryAssignment(team: PersistentTeam, scan: Awaited<ReturnType<typeof inspectMilestones>>, id: string) {
+  const item = scan.items.find(i => i.id === id || i.reviewTask.id === id);
+  if (!item) throw new Error("Deliverable no longer exists.");
+  const person = specialist(team.members, item.role);
+  if (!person) throw new Error("Assign a team member with role or skill " + item.role + ".");
+  const placement = person.placement;
+  const skills = [...new Set([...team.defaultSkills, ...person.requiredSkills])];
+  function eligible(peer: string, available: readonly string[] = []) {
+    return (placement.kind !== "pinned" || placement.machines.includes(peer)) && skills.every(skill => available.includes(skill));
+  }
+  return { item, person, placement, eligible };
 }
 
 export async function validateDraft(runtime: Runtime, scope: Scope, fingerprint: string, ids: string[]) {
@@ -114,21 +128,16 @@ export function registerDelivery(server: PluginServerContext, runtime: Runtime) 
     const members: TeamPlan["members"] = [];
     const assignments: TeamPlan["tasks"] = [];
     for (const [index, id] of ids.entries()) {
-      const item = result.items.find(i => i.id === id || i.reviewTask.id === id)!;
+      const { item, person, placement, eligible } = deliveryAssignment(team, result, id);
       const review = item.reviewTask.id === id;
-      const person = specialist(team.members, item.role);
-      if (!person) throw new Error("Assign a team member with role or skill " + item.role + ".");
-      const placement = person.placement;
       const required = [...new Set([...team.defaultTools, ...person.requiredTools])];
-      const skills = [...new Set([...team.defaultSkills, ...person.requiredSkills])];
       const ranked = await recommendWorkers(client, {
         projectId, baseCommit: result.revision, runtime: "paseo", tools: required,
         ...(placement.kind === "auto" && placement.os && { labels: { os: placement.os } }),
       }, (local, peer) => {
         const member = machines.list(local).find(m => m.peerId === peer);
         return machines.admits(peer) && !machines.blocksDispatch(peer, projectId) &&
-          (placement.kind !== "pinned" || placement.machines.includes(peer)) &&
-          skills.every(skill => member?.skills?.includes(skill));
+          eligible(peer, member?.skills);
       });
       const worker = ranked.workers.find(w => (!person.providerChoices.length || person.providerChoices.some(p => p.provider === w.provider)) &&
         (w.freeSlots === null || w.freeSlots > 0));

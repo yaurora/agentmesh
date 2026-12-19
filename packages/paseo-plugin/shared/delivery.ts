@@ -2,6 +2,7 @@ import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
 const id = z.string().regex(/^[\w-][\w.-]{0,127}$/);
+export const isDeliveryReview = (taskId: string) => taskId.startsWith("review.");
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const scope = z.strictObject({ projectId: id, workspaceId: id });
 const source = z.object({ path: z.string(), lines: z.array(z.int().positive()) });
@@ -19,11 +20,11 @@ export const reviewMilestoneRpc = defineRpc({
 export const deliveryRpc = defineRpc({
   name: "mesh.delivery", input: scope,
   output: z.object({
-    ready: z.boolean(), custom: z.boolean(), dirty: z.boolean(),
+    ready: z.boolean(), custom: z.boolean(), standardPath: z.string().optional(), dirty: z.boolean(),
     project: z.string(), revision: z.string(), fingerprint: digest, scannedAt: z.number(),
     documents: z.array(z.object({ path: z.string(), headings: z.array(z.object({ line: z.number(), title: z.string() })) })),
     items: z.array(z.object({ id, name: z.string(), destination: z.string(), verdict: z.string(),
-      reviewTask: z.object({ id, path: z.string() }),
+      reviewTask: z.object({ id: id.refine(isDeliveryReview), path: z.string() }),
       kind: z.enum(["document", "tests"]), role: z.string(), criteria: z.array(z.string()), issues: z.array(z.string()),
       implementation: z.array(z.string()), dependsOn: z.array(id),
       traces: z.array(z.object({ id: z.string(), implementation: z.array(z.string()), tests: z.array(z.string()) })),
