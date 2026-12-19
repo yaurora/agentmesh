@@ -1,5 +1,5 @@
 import {
-  PeerLinks, MeshMachines, TeamStateReplica, ArtifactStore,
+  PeerLinks, MeshMachines, TeamStateReplica, ArtifactStore, MeshError,
   type IntroNotification, type LinkChange, A2AClient, AgentMeshClient,
   externalNodeBindingStatus, restoreLegacyBridgeToken, startPrivateMesh, startInspectionBridge, MeshTaskStore, TaskCoordinator, type MeshTaskRecord,
 } from "@agentmesh/core";
@@ -139,10 +139,15 @@ export function registerBridge(server: PluginServerContext) {
             bindingCheck = new AbortController();
             const { signal } = bindingCheck;
             if (!(await inactiveFollower(legacyDir, signal))) throw new Error();
-            stage = "BRIDGE_TOKEN_MISSING";
-            if (action !== "restore-token") throw new Error();
-            await restoreLegacyBridgeToken(legacyDir, config, signal);
-            restored = true;
+            // The stopped follower reads the plugin-owned bearer at launch. Recover it
+            // before discovery, without changing enrollment or replacing an existing file.
+            try {
+              await restoreLegacyBridgeToken(legacyDir, config, signal);
+              restored = true;
+            } catch (error) {
+              if (error instanceof MeshError && error.code === "PERMISSIONS") stage = "BRIDGE_TOKEN_MISSING";
+              throw error;
+            }
           }
           if (current !== generation) return;
           stage = "BRIDGE_UNAVAILABLE";

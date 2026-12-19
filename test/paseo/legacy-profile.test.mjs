@@ -134,6 +134,10 @@ async function fixture(t, { explicit = false, invalid, offline = false, follower
           return { nodePath: join(dir, "agentmesh-node"), onePath: join(dir, "agentmesh-one") };
         } : deny("acquisition") },
         "@agentmesh/core": { ...core, startPrivateMesh: deny("private start"),
+          restoreLegacyBridgeToken: async (...args) => {
+            if (follower?.writeDenied) throw new core.MeshError("PERMISSIONS", "CANARY");
+            return core.restoreLegacyBridgeToken(...args);
+          },
           startLegacyNode: follower ? async options => {
             calls.push(options);
             await follower.pending;
@@ -260,11 +264,29 @@ const repaired = async () => ({ peerId: "original-peer" });
 
 const restoreToken = { action: "restore-token", confirm: true };
 
-test("a missing bridge token blocks discovery until the owner repairs the stopped follower", async t => {
-  const follower = { stale: true };
+test("upgrade restores the missing local bearer and discovers the original follower without a Settings RPC", async t => {
+  for (const stale of [false, true]) {
+    await t.test(stale ? "refused socket" : "absent socket", async t => {
+      const follower = { stale, restored: true };
+      const f = await fixture(t, { invalid: "missing token", offline: true, follower });
+      await t.waitFor(async () => assert.deepEqual(await f.host.rpc("mesh.status"), ready), { timeout: 5000 });
+      const result = await agreement(f.host, ready);
+      assert.equal(f.calls.length, 1);
+      assert.equal(f.calls[0].dataDir, f.legacy);
+      const token = await readFile(f.host.tokenFile, "utf8");
+      assert.ok(!JSON.stringify(result).includes(token));
+      assert.deepEqual(await repairRpc(f.host, restoreToken), { state: "unavailable" });
+      assert.ok(token === await readFile(f.host.tokenFile, "utf8"));
+    });
+  }
+});
+
+test("failed local token creation blocks discovery until a checked retry succeeds", async t => {
+  const follower = { stale: true, writeDenied: true };
   const f = await fixture(t, { invalid: "missing token", offline: true, follower });
   const blocked = await status(t, f.host);
   assert.equal(blocked.error.code, "BRIDGE_TOKEN_MISSING");
+  assert.ok(!JSON.stringify(blocked).includes("CANARY"));
   await agreement(f.host, blocked);
   assert.deepEqual(await repairRpc(f.host), { state: "missing-token" });
   assert.match((await f.host.rpc("mesh.doctor")).checks[0].detail, /Restore bridge token/);
@@ -276,17 +298,11 @@ test("a missing bridge token blocks discovery until the owner repairs the stoppe
   await assert.rejects(stat(f.host.tokenFile), { code: "ENOENT" });
   assert.equal(f.calls.length, 0);
   assert.equal(f.acquisitions.length, 0);
-  const result = await repairRpc(f.host, restoreToken);
-  assert.deepEqual(result, { state: "token-restored" });
+  follower.writeDenied = false;
+  assert.deepEqual(await repairRpc(f.host, restoreToken), { state: "token-restored" });
   follower.restored = true;
-  const token = await readFile(f.host.tokenFile, "utf8");
-  assert.ok(!JSON.stringify(result).includes(token));
   await t.waitFor(async () => assert.deepEqual(await f.host.rpc("mesh.status"), ready), { timeout: 5000 });
-  await agreement(f.host, ready);
   assert.equal(f.calls.length, 1);
-  assert.equal(f.calls[0].dataDir, f.legacy);
-  assert.deepEqual(await repairRpc(f.host, restoreToken), { state: "unavailable" });
-  assert.ok(token === await readFile(f.host.tokenFile, "utf8"));
 });
 
 test("token repair never takes over a live or externally managed node", async t => {
@@ -302,8 +318,10 @@ test("token repair never takes over a live or externally managed node", async t 
 });
 
 test("repair revalidates the node binding after the owner sees the missing-token message", async t => {
-  const f = await fixture(t, { invalid: "missing token", offline: true, follower: {} });
+  const follower = { writeDenied: true };
+  const f = await fixture(t, { invalid: "missing token", offline: true, follower });
   assert.equal((await status(t, f.host)).error.code, "BRIDGE_TOKEN_MISSING");
+  follower.writeDenied = false;
   await chmod(join(f.legacy, "agentmesh-node.yaml"), 0o644);
   assert.deepEqual(await repairRpc(f.host, restoreToken), { state: "unavailable" });
   assert.equal((await status(t, f.host)).error.code, "EXTERNAL_PROFILE_UNVERIFIED");
