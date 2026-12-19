@@ -175,6 +175,8 @@ export class PaseoRuntimeAdapter implements TaskHost {
 
   async createWorkspace(request: Worktree & { projectId: string }, requireAccess?: () => void) {
     const api = await this.#api();
+    if (requireAccess && !await this.acceptsProvider(this.policy.defaultProvider).catch(() => false))
+      throw new MeshError("SPAWN_REJECTED", "Check the worker provider before creating a worktree.");
     requireAccess?.();
     const workspace = await api.workspaces.create({ source: { kind: "worktree", ...request } });
     if (workspace.projectId !== request.projectId) throw new Error("Check new workspace project.");
@@ -467,16 +469,18 @@ export class PaseoRuntimeAdapter implements TaskHost {
     return report.data;
   }
 
-  async respondPermission(agentId: string, permissionId: string, decision: "allow" | "deny", reason?: string) {
+  async respondPermission(agentId: string, permissionId: string, decision: "allow" | "deny", reason?: string, requireAccess?: () => void) {
     const api = await this.#api();
+    requireAccess?.();
     await api.agents.ref(agentId).respondToPermission({
       requestId: permissionId,
       response: decision === "allow" ? { behavior: "allow" } : { behavior: "deny", message: reason },
     });
   }
 
-  async sendPrompt(agentId: string, prompt: string, behavior: "queue" | "steer" | "interrupt") {
+  async sendPrompt(agentId: string, prompt: string, behavior: "queue" | "steer" | "interrupt", requireAccess?: () => void) {
     const api = await this.#api();
+    requireAccess?.();
     await api.agents.ref(agentId).send(prompt, { activeTurnBehavior: behavior });
   }
 

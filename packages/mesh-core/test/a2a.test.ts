@@ -129,7 +129,7 @@ function send(projectId = "alpha") {
 
 test("only accepted machines reach the bridge, each limited to the projects shared with it", async t => {
   const shares = new Map([["sender", ["alpha"]], ["reviewer", [] as string[]]]);
-  const peer = await backend(t, new MemoryHost(), { admits: id => shares.has(id), projectsFor: id => shares.get(id) ?? [] });
+  const peer = await backend(t, new MemoryHost(), { admits: id => shares.has(id), projectsFor: id => shares.get(id) ?? [], canExecute: id => id === "sender" });
   const card = async (peerId: string) => (await (await fetch(peer.root + "/.well-known/agent-card.json",
     { headers: { ...peer.headers, "x-peer-id": peerId } })).json() as { skills: { id: string }[] }).skills.map(skill => skill.id);
   assert.deepEqual(await card("sender"), ["code-task:alpha"]);
@@ -453,5 +453,32 @@ test("MS06-06: an A2A discovery failure permits the original key to be sent once
     node.a2a.set(path, target);
     assert.deepEqual(await submit(), await submit());
     assert.equal(sends, 1);
+  } finally { outbound.dispose(); tasks.stop(); }
+});
+
+test("MS03-04: a project-only receiver exposes no execution skills and rejects launch", async t => {
+  const peer = await backend(t, new MemoryHost(), { admits: () => true, projectsFor: () => ["alpha"] });
+  const card = await fetch(peer.root + "/.well-known/agent-card.json", { headers: { ...peer.headers, "x-peer-id": "sender" } });
+  assert.deepEqual((await card.json() as { skills: unknown[] }).skills, []);
+  assert.equal((await rpc(peer, "SendMessage", send())).status, 403);
+  assert.deepEqual(peer.host.created, []);
+});
+
+test("MS06-06: a confirmed A2A refusal remains a refusal on keyed replay", async t => {
+  let sends = 0;
+  const node = await external(t, async (req, res) => {
+    for await (const _ of req) { /* received */ }
+    sends++;
+    res.writeHead(403).end();
+  });
+  const store = await MeshTaskStore.open(node.dataDir);
+  const tasks = new TaskCoordinator({ store, host: new MemoryHost(), client: node.client, allowedProjectIds: [], serviceName: "coding" });
+  const outbound = new A2AClient(node.client, tasks);
+  const submit = () => outbound.call({ ...input, idempotencyKey: "denied" }, "caller");
+  try {
+    await assert.rejects(submit(), { status: 403 });
+    await assert.rejects(submit(), { status: 403 });
+    assert.equal(sends, 1);
+    assert.equal(store.list()[0]?.state, "failed");
   } finally { outbound.dispose(); tasks.stop(); }
 });

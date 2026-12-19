@@ -198,7 +198,13 @@ export class TeamStateReplica {
   }
 
   trustPeerKey(peerId: string, publicKeyPem: string) {
-    this.peerKeys.set(peerIdSchema.parse(peerId), publicKeyPem);
+    return this.commit(undefined, draft => {
+      const peer = peerIdSchema.parse(peerId);
+      if (peer === draft.localPeerId && publicKeyPem !== draft.publicKeyPem)
+        throw new MeshError("FORBIDDEN", "A peer key cannot replace the local identity.", 403);
+      draft.peerKeys.set(peer, publicKeyPem);
+      draft.dirty = true;
+    });
   }
 
   acknowledgements(changeId: string): string[] {

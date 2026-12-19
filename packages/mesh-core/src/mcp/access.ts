@@ -42,8 +42,10 @@ export function callerProjects(config: Scoped, caller?: string): readonly string
 export function executionProjects(config: Scoped, caller?: string) {
   const allowed = callerProjects(config, caller);
   if (!caller) return allowed; // Only static standalone configurations can return projects here.
-  return allowed.filter(id => config.machines?.canExecute?.(caller, id) !== false &&
-    config.access?.canExecute?.(caller, id) !== false);
+  const guard = config.machines ?? config.access ?? config.links;
+  if (!guard) return allowed; // Standalone bridges use explicit static configuration.
+  return allowed.filter(id => guard.canExecute?.(caller, id) === true &&
+    (!config.access || config.access === guard || config.access.canExecute?.(caller, id) === true));
 }
 
 export function admitsCaller(config: Scoped, caller?: string) {

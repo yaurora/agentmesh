@@ -382,3 +382,24 @@ test("only an unattended connection launches Codex Full Access in projects the w
   await b.server.rpc("mesh.trust", { ...worker, action: "revoke", requestId });
   assert.equal((await spawn("disconnected")).isError, true);
 });
+
+test("MS05-06: reject provider loss and revoked worktree creation before any native effect", async t => {
+  const { b, paseo, execute, created } = await pair(t);
+  const launch = key => execute("mesh_spawn_task", { peerId: "b", projectId: "repo",
+    createWorktree: { action: "branch-off", baseBranch: "main" }, title: "Task", prompt: "Review", idempotencyKey: key });
+  const available = paseo.providers.listAvailable;
+  paseo.providers.listAvailable = async () => { throw new Error("unavailable"); };
+  assert.equal((await launch("offline-tree")).isError, true);
+  assert.equal(created.length, 2);
+  let changed = false;
+  paseo.providers.listAvailable = async () => {
+    const link = (await b.server.rpc("mesh.links", { local: "b" })).links.find(item => item.peerId === "a");
+    await b.server.rpc("mesh.trust", { local: "b", peerId: "a", service: link.service,
+      action: "access", requestId: link.requestId, projects: [] });
+    changed = true;
+    return available();
+  };
+  assert.equal((await launch("revoked-tree")).isError, true);
+  assert.ok(changed);
+  assert.equal(created.length, 2);
+});

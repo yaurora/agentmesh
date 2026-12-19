@@ -27,6 +27,8 @@ export class A2AClient {
        r.state === "submitted" && !r.remoteTaskId));
     if (prior) {
       if (prior.requestDigest !== requestDigest) throw new MeshError("CONFLICT", "A2A operation already bound to different work.");
+      if (!prior.remoteTaskId && prior.state === "failed")
+        throw new MeshError("FORBIDDEN", "A2A access was denied. Review the grant before starting a new operation.", 403);
       if (!prior.remoteTaskId) throw new MeshError("UNREADY", "Launch unconfirmed. Check the original A2A task " + prior.meshTaskId + " before resubmitting.");
       return { meshTaskId: prior.meshTaskId, peerId: prior.calleePeerId, protocol: "a2a", remoteTaskId: prior.remoteTaskId };
     }

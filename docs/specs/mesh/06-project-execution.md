@@ -38,7 +38,7 @@ Hands isolated task milestone commits and execution telemetry (`MS06`) to [07 â€
 
 ### Local implementation boundary Â· 2026-12-20
 
-Persist a stable submission identity before sending work. Bind it to caller, destination, project, scope, workspace and instructions. Return the recorded handle on identical confirmed replay. Reject a changed request with conflict. Recovery uses status reads for a lost MCP reply. An A2A card read failure has no launch effect. A lost first submission response holds the operation. Persist each result before waking the lead and show a missing acknowledgement without repeating the notification. Commit local team edits as a single revision-checked batch.
+Persist a stable submission identity before sending work. Bind it to caller, destination, project, scope, workspace and instructions. Return the recorded handle on identical confirmed replay. Reject a changed request with conflict. Recovery uses status reads for a lost MCP reply. An A2A card read failure has no launch effect. A lost first submission response holds the operation. A definitive A2A authorization denial remains denied on the same key. After approval, start a new operation. Persist each result before waking the lead and show a missing acknowledgement without repeating the notification. Commit local team edits as a single revision-checked batch.
 
 ## Acceptance Cases
 

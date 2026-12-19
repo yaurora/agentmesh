@@ -915,3 +915,31 @@ test("MS06-07: a worker rejects changed scope before returning a saved handle", 
     workspaceId: b.store.get("bound")!.localWorkspaceId }), { code: "CONFLICT" });
   assert.equal(b.host.spawns.length, 1);
 });
+
+test("MS03-04: changes during host lookup block both follow-up prompts and permission replies", async t => {
+  const { a, b } = await taskPair(t);
+  const { meshTaskId } = await a.tasks.spawn("caller", spawn);
+  let allowed = true;
+  const receiver = new TaskCoordinator({ ...b.config, access: {
+    admits: () => true, projectsFor: () => ["alpha"], canExecute: () => allowed,
+  } });
+  t.after(() => receiver.stop());
+  b.host.sendPrompt = async (id, prompt, behavior, check?: () => void) => {
+    allowed = false;
+    check?.();
+    b.host.prompts.push([id, prompt, behavior]);
+  };
+  await assert.rejects(receiver.receive("a", "mesh_send_prompt", { meshTaskId, prompt: "continue", behavior: "queue" }),
+    { code: "FORBIDDEN" });
+  assert.deepEqual(b.host.prompts, []);
+  allowed = true;
+  await receiver.permission("agent-1", { permissionId: "work", toolName: "build", kind: "tool" });
+  b.host.respondPermission = async (id, request, decision, reason, check?: () => void) => {
+    allowed = false;
+    check?.();
+    b.host.decisions.push([id, request, decision, reason]);
+  };
+  await assert.rejects(receiver.receive("a", "mesh_respond_permission", { meshTaskId, permissionId: "work", decision: "allow" }),
+    { code: "FORBIDDEN" });
+  assert.deepEqual(b.host.decisions, []);
+});

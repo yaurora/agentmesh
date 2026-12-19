@@ -50,7 +50,7 @@ async function threeMeshNodes(t: TestContext, scopesByNode: Record<string, strin
     for (const b of names) {
       if (a === b) continue;
       await nodes[a].machines.introduce({ local: a, peerId: b, name: b, service: "paseo", method: "registry" });
-      nodes[a].replica.trustPeerKey(b, nodes[b].replica.publicKeyPem);
+      await nodes[a].replica.trustPeerKey(b, nodes[b].replica.publicKeyPem);
     }
   }
   return nodes as Record<"origin" | "survA" | "survB", any>;
@@ -94,8 +94,8 @@ test("two isolated survivors persist writes across restart and converge despite 
   const reopenedA = await TeamStateReplica.open({
     localPeerId: "survA", dataDir: survA.dir, access: survA.machines, scopes: ["scope:checkout"],
   });
-  reopenedA.trustPeerKey("origin", origin.replica.publicKeyPem);
-  reopenedA.trustPeerKey("survB", survB.replica.publicKeyPem);
+  await reopenedA.trustPeerKey("origin", origin.replica.publicKeyPem);
+  await reopenedA.trustPeerKey("survB", survB.replica.publicKeyPem);
   assert.equal(reopenedA.view("scope:checkout").evidence.length, 1);
 
   // Sync survivors directly — test interrupted (partial), duplicate, and reversed delivery!
@@ -355,4 +355,24 @@ test("MS06-01: failed local and remote writes never become visible or propagate 
   await rm(store, { recursive: true });
   const saved = await local.append({ ...edit, payload: { ...edit.payload, value: "saved" } });
   assert.deepEqual((await TeamStateReplica.open(options)).exportScope(scope), [saved]);
+});
+
+test("MS03: a peer key update is durable and ordered with pending team edits", async t => {
+  const scope = "scope:teams";
+  const dir = await mkdtemp(join(tmpdir(), "mesh-pin-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const access = { admits: () => true, projectsFor: () => [] };
+  const options = { localPeerId: "a", access, dataDir: dir, scopes: [scope] };
+  const local = await TeamStateReplica.open(options);
+  const other = join(dir, "peer");
+  await mkdir(other);
+  const sender = await TeamStateReplica.open({ ...options, dataDir: other, localPeerId: "b" });
+  const edit = { scope, kind: "team-field" as const, payload: { entityId: "team:x", field: "name", value: "test" } };
+  const writing = local.append(edit);
+  await Promise.resolve();
+  await local.trustPeerKey("b", local.publicKeyPem);
+  await writing;
+  const reopened = await TeamStateReplica.open(options);
+  const otherKey = await sender.append(edit);
+  assert.equal((await reopened.applyRemote("b", scope, [otherKey])).rejected, 1);
 });

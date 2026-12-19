@@ -42,8 +42,8 @@ export interface SpawnRequest {
 export interface TaskHost extends HostRuntimeAdapter {
   // Read-only management channel. A view cannot authorize a transfer.
   protection?(runId: string): Pick<ProtectedRun, "status">;
-  respondPermission(agentId: string, permissionId: string, decision: "allow" | "deny", reason?: string): Promise<void>;
-  sendPrompt(agentId: string, prompt: string, behavior: "queue" | "steer" | "interrupt"): Promise<void>;
+  respondPermission(agentId: string, permissionId: string, decision: "allow" | "deny", reason?: string, requireAccess?: () => void): Promise<void>;
+  sendPrompt(agentId: string, prompt: string, behavior: "queue" | "steer" | "interrupt", requireAccess?: () => void): Promise<void>;
   getAgentStatus(agentId: string): Promise<{ state: "running" | "idle" | "closed" | "failed"; git?: GitStatus; summary?: string }>;
   getAgentActivity(agentId: string, limit: number): Promise<{ entries: unknown[] }>;
   getAgentRouting?(agentId: string, workspaceId: string): Promise<{
@@ -1061,8 +1061,10 @@ export class TaskCoordinator {
           row.protocol !== protocol || row.calleePeerId !== calleePeerId)) denied();
       const projectId = identifier(args.projectId ?? row?.projectId);
       if (!callerProjects(this.config, callerPeerId).includes(projectId) || (row && row.projectId !== projectId)) denied();
-      if (["mesh_check_team", "mesh_create_workspace", "mesh_spawn_agent", "mesh_restore", "mesh_send_prompt", "mesh_respond_permission"].includes(name)
-          && !executionProjects(this.config, callerPeerId).includes(projectId)) denied();
+      const requireAccess = () => {
+        if (this.#local() !== calleePeerId || !executionProjects(this.config, callerPeerId).includes(projectId)) denied();
+      };
+      if (["mesh_check_team", "mesh_create_workspace", "mesh_spawn_agent", "mesh_restore", "mesh_send_prompt", "mesh_respond_permission"].includes(name)) requireAccess();
       if (name === "mesh_checkpoint" || name === "mesh_retire" || name === "mesh_restore") {
         if (protocol !== "mcp") denied();
         return this.#recovery.serve(peerId, meshTaskId, projectId, name, args, row);
@@ -1105,8 +1107,9 @@ export class TaskCoordinator {
           if (row.state !== "input_required" || !row.pendingPermission || row.pendingPermission.permissionId !== args.permissionId ||
               (args.decision !== "allow" && args.decision !== "deny")) denied();
           try {
+            requireAccess();
             await host.respondPermission(row.localAgentId, row.pendingPermission.permissionId, args.decision,
-              args.reason === undefined ? undefined : text(args.reason, 4000));
+              args.reason === undefined ? undefined : text(args.reason, 4000), requireAccess);
           } catch (error) {
             audit(row, "permission.failed");
             throw error;
@@ -1118,7 +1121,8 @@ export class TaskCoordinator {
           if (row.pendingPermission) denied();
           const behavior = args.behavior;
           if (behavior !== "queue" && behavior !== "steer" && behavior !== "interrupt") denied();
-          await host.sendPrompt(row.localAgentId, text(args.prompt, 48000), behavior);
+          requireAccess();
+          await host.sendPrompt(row.localAgentId, text(args.prompt, 48000), behavior, requireAccess);
           return this.#transition(row, "working", "Follow-up sent.");
         }
         if (name === "mesh_cancel_agent") {
@@ -1150,9 +1154,6 @@ export class TaskCoordinator {
         meshTaskId, scopeDigest, ...(treeDigest && { worktreeDigest: treeDigest }),
         ...(assignment ? { assignment } : {}), direction: "inbound", protocol, callerPeerId, callerServiceName: identifier(args.callerServiceName ?? "paseo"),
         calleePeerId, calleeServiceName: this.config.serviceName, projectId, lastSeq: 0, state: "submitted", createdAt: now, updatedAt: now,
-      };
-      const requireAccess = () => {
-        if (this.#local() !== calleePeerId || !executionProjects(this.config, callerPeerId).includes(projectId)) denied();
       };
       if (typeof digest === "string") task.requestDigest = digest;
       if (!task.localWorkspaceId && !(await host.listProjects()).some(project => project.projectId === projectId)) denied();

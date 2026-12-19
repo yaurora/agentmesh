@@ -22,7 +22,7 @@ Recording a change is not permission to execute it. ADR-0005 still governs exclu
 
 ### Local commit boundary · 2026-12-20
 
-Serialize edits inside each replica. Recheck the expected revision in that queue. Stage a team's fields together, sign the changes and write the complete draft before publishing it to readers or peers. The same commit boundary applies to incoming changes, quarantine decisions and acknowledgements. A failed rename leaves the previous projection visible. This preserves independent writers and does not grant work authority.
+Serialize edits inside each replica. Recheck the expected revision in that queue. Stage a team's fields together, sign the changes and write the complete draft before publishing it to readers or peers. The same commit boundary applies to incoming changes, explicit identity pins, quarantine decisions and acknowledgements. A failed rename leaves the previous projection visible. This preserves independent writers and does not grant work authority.
 
 ## Consequences
 

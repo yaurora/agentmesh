@@ -45,7 +45,7 @@ Hands authorized, policy-bound peers (`MS03`) to [04 — Connections, Routers, R
 
 ### Local implementation boundary · 2026-12-20
 
-An introduced machine starts with no execution grants. The receiver stores `executionProjects` separately from `projects`. The owner can enable execution only for a shared project. Removing that share also removes its execution grant. Restoring read access or reintroducing a removed installation cannot restore the grant. Legacy-only pairs keep their existing explicit trust levels during migration. A bridge token without an authenticated caller cannot enumerate a configured receiver’s projects.
+An introduced machine starts with no execution grants. The receiver stores `executionProjects` separately from `projects`. The owner can enable execution only for a shared project. A project-only policy with no execution check cannot launch. Repeat the check after asynchronous lookups before sending a follow-up prompt or permission response. Removing that share also removes its execution grant. Restoring read access or reintroducing a removed installation cannot restore the grant. Legacy-only pairs keep their existing explicit trust levels during migration. A bridge token without an authenticated caller cannot enumerate a configured receiver’s projects.
 
 ## Acceptance Cases
 
