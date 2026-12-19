@@ -1,15 +1,35 @@
+import { createHash } from "node:crypto";
 import { arch, platform } from "node:os";
 import { isAbsolute } from "node:path";
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import { capabilityManifestSchema, normalizeRepositoryId } from "@agentmesh/core";
 import {
-  configureMachineRpc, acceptIntroRpc, introduceMachineRpc, machinesRpc, manifestRpc, removeMachineRpc, requestIntroRpc,
+  configureMachineRpc, acceptIntroRpc, introduceMachineRpc, machinesRpc, paseoHostsRpc, manifestRpc, removeMachineRpc, requestIntroRpc,
 } from "../shared/machines";
 import type { registerBridge } from "./bridge";
 
 type Runtime = ReturnType<typeof registerBridge>;
 
 export function registerMachines(server: PluginServerContext, runtime: Runtime) {
+  server.handle(paseoHostsRpc, async (_, { paseo }) => {
+    // Use only this caller's daemon context, even when a previous RPC captured another API.
+    try {
+      const { hosts } = await paseo.hosts.list();
+      return paseoHostsRpc.output.parse({
+        observedAt: Date.now(),
+        hosts: hosts.map(host => {
+          const key = createHash("sha256").update(host.registrationId).digest("hex");
+          const label = host.label?.trim();
+          // Labels can be pasted endpoints. Never fall back to the target description.
+          const name = label && /^[\p{L}\p{M}\p{N} _()-]{1,80}$/u.test(label)
+            ? label : "Paseo host " + key.slice(0, 6);
+          return { key, name, status: host.status };
+        }),
+      });
+    } catch {
+      throw new Error("Paseo host directory unavailable.");
+    }
+  });
   server.handle(manifestRpc, async (_, { paseo }) => {
     runtime.host.capture(paseo);
     const localPeerId = runtime.client?.status().ready ? runtime.client.status().localPeerId : "local";

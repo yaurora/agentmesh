@@ -20,6 +20,8 @@ Compare the proposed change against current `main` and accepted ADRs. A conflict
 
 The [simplification priority](../product/prd.md#simplification-priority) precedes additional feature work. The [dependency review and proposed module map](owner-workflow.md) examine the cost of tying diagnostics to the execution channel. Keep host presence, verified service discovery, grants and lease ownership distinct. The [Connected Hosts review](owner-workflow.md#what-connected-hosts-already-provides) covers one-hop routing and repeated workspace creation on the same target. Neither proves safe transfer of execution authority. The transport in §1 and the authority rules in §4.6 remain in force. A green install workflow cannot establish real task continuity.
 
+**Independent Paseo presence.** [The first read-only slice](owner-workflow.md#first-implementation-boundary) uses the existing server handler’s Paseo context. The host list stays available during a bridge outage. Reading a registration performs no routing, remote query, admission, pairing or dispatch. A failed read yields an unavailable directory, separate from a successful empty list and from failures of Mesh discovery.
+
 ## 1. High-Level Topology
 
 The [product redesign](../specs/mesh-team-redesign.md) introduces a [continuity target](#44-continuity-across-machines) above this transport. A working route between hosts does not establish that a task, its context or its coordinator can move.

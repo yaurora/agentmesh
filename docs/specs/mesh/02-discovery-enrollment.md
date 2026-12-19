@@ -12,7 +12,7 @@
 
 ### Owner-visible availability
 
-A registration belongs to the selected daemon. Its visibility does not imply a reverse registration, current service evidence or an authorized project. When the execution route fails, retain independently available authorized presence information with its source and age. A failed directory read is unknown, never proof of an empty network. Do not publish raw connection data or promote unverified hosts into discovery results. See [MS02-02 and the outage review](../acceptance.md#owner-workflow-review).
+A registration belongs to the selected daemon. Its visibility does not imply a reverse registration, current service evidence or an authorized project. When the execution route fails, retain independently available authorized presence information with its source and age. A failed directory read is unknown, never proof of an empty network. Do not publish raw connection data or promote unverified hosts into discovery results. The read-only directory returns no routable IDs. Keep duplicate labels distinct and keep the list independent of app or Mesh registration. See [MS02-02 and the outage review](../acceptance.md#owner-workflow-review).
 
 ## Actors, Inputs & Resulting Information
 

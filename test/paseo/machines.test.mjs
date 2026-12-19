@@ -146,7 +146,7 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   peers = [];
   await press("Discover nodes");
   assert.doesNotMatch(visible(), /GPU-6|inference:\/\/model/);
-  assert.match(visible(), /No other machines are online. Showing machines you connected before/);
+  assert.match(visible(), /No other machines are online in Mesh. Showing machines you connected before/);
   assert.match(visible(), /Offline/);
 });
 

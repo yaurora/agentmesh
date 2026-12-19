@@ -40,6 +40,20 @@ export type MeshMachine = z.output<typeof meshMachineSchema>;
 export type RemovedMachine = z.output<typeof removedMachineSchema>;
 export type PendingIntro = z.output<typeof introNotificationSchema>;
 
+// Read-only observations. No peer, server, route, grant or registration IDs cross the wire.
+export const paseoHostsRpc = defineRpc({
+  name: "mesh.paseo-hosts",
+  input: z.strictObject({}),
+  output: z.strictObject({
+    observedAt: z.number().int().nonnegative(),
+    hosts: z.array(z.strictObject({
+      key: z.string().length(64),
+      name: z.string().min(1).max(80),
+      status: z.enum(["online", "offline", "connecting", "disabled", "error"]),
+    })).max(128),
+  }),
+});
+
 export const machinesRpc = defineRpc({
   name: "mesh.machines",
   input: z.strictObject({ local: peerId }),

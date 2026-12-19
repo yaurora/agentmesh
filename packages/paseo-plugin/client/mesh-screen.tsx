@@ -9,6 +9,7 @@ import { VerifiedDeliverables } from "./result";
 import { Teams } from "./teams";
 import { machineName } from "./machines";
 import { useNames } from "./names";
+import { PaseoHosts } from "./paseo-hosts";
 import { MachineMap } from "./machine-map";
 import { MeshSettingsScreen } from "./settings";
 import { RunEditor, type Target } from "./run-editor";
@@ -146,10 +147,9 @@ function Dashboard(props: PluginScreenProps) {
         <Text accessibilityRole="header" style={section}>Project overview</Text>
         {ready && (privateNetwork || !staleStream) && <StatusPill theme={theme} dot tone="success" label={privateNetwork ? "LOCAL ONLY" : lastConfirmed ? "Live · " + lastConfirmed : "Live"} />}
       </View>}
-      {tab === "Overview" && <CockpitScreen {...props} initialGoalId={routedGoal} initialEscalationId={routedEscalation} openSettings={() => switchTo("Settings")} />}
 
       {privateNetwork && (tab === "Overview" || tab === "Machines") &&
-        <Text style={detail}>Private network ready on this computer. No other machines are connected.</Text>}
+        <Text style={detail}>Private network ready on this computer. Mesh execution is local only.</Text>}
       {tab === "Machines" && ready && <>
         <MachineMap {...props} discover={async () => {
           const next = await refetch();
@@ -164,9 +164,13 @@ function Dashboard(props: PluginScreenProps) {
         <Text style={title}>{failed ? "Mesh unavailable" : "Looking for machines…"}</Text>
         <Text style={detail}>{isError ? "Check the Paseo host connection." : error?.message ?? "Reading the latest mesh status…"}</Text>
         {error && failed && <Text selectable style={detail}>{error.code} {error.status}</Text>}
+        {tab === "Overview" && failed && <PulseButton theme={theme} compact label="View Paseo hosts" onPress={() => switchTo("Machines")} />}
         {failed && <PulseButton theme={theme} compact primary label="Open settings" onPress={() => switchTo("Settings")} />}
         <PulseButton theme={theme} compact label={isFetching ? "Refreshing…" : "Refresh"} onPress={() => void refetch()} />
       </AccentCard>}
+
+      {tab === "Machines" && <PaseoHosts host={host} theme={theme} />}
+      {tab === "Overview" && <CockpitScreen {...props} initialGoalId={routedGoal} initialEscalationId={routedEscalation} openSettings={() => switchTo("Settings")} />}
 
       {tab === "Machines" && work.length > 0 && <View style={card}>
         <MicroLabel theme={theme}>Reserved work by machine</MicroLabel>
