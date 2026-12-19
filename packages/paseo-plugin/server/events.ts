@@ -186,16 +186,22 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
       return run.lead;
     }
     const lead = currentLead();
+    if (action === "exchanges" && (!lead || !record.remoteAgentId ||
+      !tasks.recentExchanges(meshTaskId, lead, record.remoteAgentId).length)) return { entries: [] };
     const { entries } = await tasks.status(meshTaskId);
     if (runtime.tasks !== tasks || currentLead() !== lead) throw new Error("Refresh the active mesh host.");
-    const recent = entries.slice(-activityLimit);
+    const recent = action === "exchanges" ? [] : entries.slice(-activityLimit);
     if (assignment && lead) {
       if (!record.remoteAgentId) throw new Error("Check the remote worker identity.");
       const messages = recent.flatMap(entry => {
         const parsed = activityMessage.safeParse(entry);
         return parsed.success ? [{ text: parsed.data.text.slice(0, messageLimit), ...(parsed.data.timestamp && { at: parsed.data.timestamp }) }] : [];
       });
+      const exchanges = tasks.recentExchanges(meshTaskId, lead, record.remoteAgentId);
+      const machine = runtime.machines?.list(record.callerPeerId).find(m =>
+        m.peerId === calleePeerId && m.service === record.calleeServiceName && m.verifiedAt && !m.disconnected);
       return { entries: messages.map(m => m.text), conversation: { meshTaskId, worker: record.remoteAgentId,
+        ...(exchanges.length && { exchanges }), ...(machine?.serverId && { serverId: machine.serverId }),
         peerId: record.calleePeerId, lead, revision: assignment.revision, messages } };
     }
     const lines = recent.flatMap(entry => {

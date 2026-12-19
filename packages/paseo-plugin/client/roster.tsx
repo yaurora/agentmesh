@@ -21,7 +21,7 @@ type Props = PluginSurfaceProps & {
   machineNames?: ReadonlyMap<string, string>;
   teamActions: React.ReactNode;
   createRun?: React.ReactNode;
-  returnTeam?: string;
+  returnToLive?: { teamId?: string };
   inspect: (run: string, task?: string, team?: string) => void;
 };
 
@@ -30,9 +30,9 @@ export function Roster(props: Props) {
   const { colors, fontSize } = theme;
   const store = useSettings(library);
   const profiles = store.status === "ready" ? store.values.profiles ?? [] : [];
-  const [mode, show] = useState(props.returnTeam !== undefined ? "Live" : "Org chart");
+  const [mode, show] = useState(props.returnToLive ? "Live" : "Org chart");
   const [menu, toggleMenu] = useState(false);
-  const [teamId, choose] = useState(props.returnTeam ?? "");
+  const [teamId, choose] = useState(props.returnToLive?.teamId ?? "");
   const team = teamId ? teams.find(t => t.id === teamId) : teams[0];
   const [selected, select] = useState("");
   const [search, filter] = useState("");
@@ -123,7 +123,7 @@ export function Roster(props: Props) {
       {props.teamActions}
     </View>}
     {mode === "Org chart" && lead && team && !draft && <View style={{ flexDirection: layout.compact ? "column" : "row", flexWrap: layout.compact ? "nowrap" : "wrap", gap: 12 }}>
-      {(!layout.compact || !selected) && <View style={{ flexGrow: 2, flexBasis: layout.compact ? undefined : 480, padding: 18, gap: layout.compact ? 14 : 48, backgroundColor: colors.surface1, borderRadius: 14, borderWidth: 1, borderColor: colors.border, minHeight: layout.compact ? undefined : 480 }}>
+      {(!layout.compact || !selected || !member) && <View style={{ flexGrow: 2, flexBasis: layout.compact ? undefined : 480, padding: 18, gap: layout.compact ? 14 : 48, backgroundColor: colors.surface1, borderRadius: 14, borderWidth: 1, borderColor: colors.border, minHeight: layout.compact ? undefined : 480 }}>
         <View style={{ ...row, justifyContent: "space-between" }}>
           <Text style={label}>{team.members.length} members</Text>
           <Text style={label}>{team.repositories.join(", ") || "No repositories assigned"}</Text>

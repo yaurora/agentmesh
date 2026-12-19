@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useWorkspaceLayout, useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
@@ -43,7 +43,6 @@ function Dashboard(props: PluginScreenProps) {
   const [editor, plan] = useState<Target>();
   const [focus, select] = useState<{ run?: string; task?: string; attempt?: string }>(linked
     ? { run: route.runId, task: route.taskId, attempt: route.meshTaskId } : { run: planLink });
-  const lastTeam = useRef(focus);
   const live = useTasks(host.id);
   const current = live.runs.find(run => run.id === focus.run)?.tasks.find(task => task.id === focus.task);
   const unavailable = focus.attempt && current?.meshTaskId !== focus.attempt;
@@ -101,8 +100,7 @@ function Dashboard(props: PluginScreenProps) {
   const mutatingLocked = disconnected;
 
   function openTeam(run?: string, task?: string, attempt?: string) {
-    lastTeam.current = { run, task, attempt };
-    select(lastTeam.current);
+    select({ run, task, attempt });
     plan(undefined);
     switchTo("Teams");
   }
@@ -130,7 +128,6 @@ function Dashboard(props: PluginScreenProps) {
     tabs={tabs}
     activeTab={tab}
     onSelectTab={name => {
-      if (name === "Teams" && tab !== "Teams") select(lastTeam.current);
       switchTo(name);
     }}
   >
@@ -294,8 +291,9 @@ function Dashboard(props: PluginScreenProps) {
           <Text style={title}>This attempt is no longer current or access is unavailable.</Text>
           {current && <PulseButton theme={theme} compact label="View current assignment" onPress={() => openTeam(focus.run, focus.task)} />}
           <PulseButton theme={theme} compact label="Open Teams" onPress={() => openTeam()} />
-        </View> : <Teams key={JSON.stringify(focus)} create={mutatingLocked ? undefined : () => plan({ peerId: "", service: "" })} {...props} runs={live.runs} stale={staleStream || !ready}
-          machineNames={names} remember={(run, task) => { lastTeam.current = { run, task }; }}
+        </View> : <Teams create={mutatingLocked ? undefined : () => plan({ peerId: "", service: "" })} {...props} runs={live.runs} stale={staleStream || !ready}
+          machineNames={names} remember={(run, task) => select({ run, task,
+            attempt: live.runs.find(r => r.id === run)?.tasks.find(t => t.id === task)?.meshTaskId })}
           initialRun={focus.run} initialTask={focus.task} renderTask={id => {
             const task = live.tasks.find(t => t.meshTaskId === id);
             return task && <TaskCard key={id} {...props} task={task} />;

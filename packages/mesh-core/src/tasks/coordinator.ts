@@ -163,6 +163,8 @@ export const taskTools = ["mesh_replace_work", "mesh_report_work", "mesh_reserve
 export class TaskCoordinator {
   readonly store: MeshTaskStore;
   readonly #recovery: Recovery;
+  // Keep delivery metadata only. A status poll or an assistant timeline entry is not a send.
+  readonly #exchanges = new Map<string, { lead: string; worker: string; direction: "to-lead" | "to-worker"; at: string }>();
   readonly #leadReviews = new Map<string, { id: string; revision: number; previous: string; next: string; digest: string; expires: number }>();
   readonly #locks = new Map<string, Promise<unknown>>();
   #stopped = false;
@@ -729,9 +731,28 @@ export class TaskCoordinator {
     return this.#outbound(id);
   }
 
+  #delivered(row: MeshTaskRecord, lead: string, direction: "to-lead" | "to-worker") {
+    if (!row.assignment || !row.remoteAgentId || row.protocol !== "mcp") return;
+    const cutoff = Date.now() - 15 * 60_000;
+    for (const [key, event] of this.#exchanges) if (Date.parse(event.at) < cutoff) this.#exchanges.delete(key);
+    this.#exchanges.set(row.meshTaskId + ":" + direction, {
+      lead, worker: row.remoteAgentId, direction, at: new Date().toISOString(),
+    });
+  }
+
+  recentExchanges(id: string, lead: string, worker: string) {
+    return ["to-lead", "to-worker"].flatMap(direction => {
+      const event = this.#exchanges.get(id + ":" + direction);
+      return event && event.lead === lead && event.worker === worker && Date.now() - Date.parse(event.at) <= 15 * 60_000
+        ? [{ direction: event.direction, at: event.at }] : [];
+    });
+  }
+
   async send(id: string, prompt: string, behavior: "queue" | "steer" | "interrupt") {
     this.#checkEffects(id);
-    return this.#sync(id, "mesh_send_prompt", { prompt, behavior });
+    const row = await this.#sync(id, "mesh_send_prompt", { prompt, behavior });
+    if (row.callerAgentId) this.#delivered(row, row.callerAgentId, "to-worker");
+    return row;
   }
 
   cancel(id: string, archive = false) {
@@ -917,6 +938,7 @@ export class TaskCoordinator {
           .find(r => r.id === row.assignment!.runId && assignedByLead(r, row.callerAgentId))?.lead : row.callerAgentId;
         if (!lead) denied();
         await this.config.host.deliverWakeup(lead, summary);
+        if (update.lastSummary) this.#delivered(row, lead, "to-lead");
       }
       await this.store.put({ ...row, state, lastSeq: seq, lastSummary: summary, updatedAt: new Date().toISOString() });
     });

@@ -31,7 +31,7 @@ export function Teams(props: Props) {
   const { runs, theme: { colors, fontSize }, create } = props;
   const [id, select] = useState(props.initialRun ?? "");
   const [liveTask, focus] = useState<string | undefined>(props.initialTask);
-  const [returnTeam, setReturnTeam] = useState<string>();
+  const [returnToLive, setReturnToLive] = useState<{ teamId?: string }>();
   const teamScreen = !!props.remember;
   const run = id ? runs.find(r => r.id === id) : runs[0];
   const primary = create && <Pressable accessibilityRole="button" accessibilityLabel="Create team run" onPress={create}
@@ -40,11 +40,11 @@ export function Teams(props: Props) {
     <Icon name="Plus" color={colors.accentForeground} size={16} />
     <Text style={{ color: colors.accentForeground ?? colors.surface0, fontSize: fontSize?.base ?? 14, fontWeight: "600" }}>Create team run</Text>
   </Pressable>;
-  if (teamScreen && !id) return <PersistentTeamsBar {...props} returnTeam={returnTeam} createRun={primary}
+  if (teamScreen && !id) return <PersistentTeamsBar {...props} returnToLive={returnToLive} createRun={primary}
     inspect={(runId, task, team) => {
       select(runId);
       focus(task);
-      setReturnTeam(team ?? "");
+      setReturnToLive({ teamId: team });
       props.remember?.(runId, task);
     }} />;
   const back = teamScreen && <View style={{ alignItems: "flex-start" }}>

@@ -108,9 +108,11 @@ export const activityLimit = 20;
 export const messageLimit = 2000;
 export const actionRpc = defineRpc({
   name: "mesh.task-action",
-  input: z.strictObject({ meshTaskId: z.string(), action: z.enum(["activity", "cancel"]) }),
+  input: z.strictObject({ meshTaskId: z.string(), action: z.enum(["activity", "exchanges", "cancel"]) }),
   output: z.object({ entries: z.array(z.string()), conversation: z.object({
     meshTaskId: z.string(), worker: z.string(), peerId: z.string(), lead: z.string(), revision: z.int().positive(),
+    serverId: z.string().regex(/^[\w-][\w.-]{0,127}$/).optional(),
+    exchanges: z.array(z.object({ direction: z.enum(["to-worker", "to-lead"]), at: z.iso.datetime() })).max(2).optional(),
     messages: z.array(z.object({ text: z.string().max(messageLimit), at: z.iso.datetime({ offset: true }).optional() })).max(activityLimit),
   }).optional() }),
 });

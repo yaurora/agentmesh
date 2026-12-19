@@ -48,7 +48,7 @@ const blueprints: Array<{
 ];
 
 export function PersistentTeamsBar(props: PluginSurfaceProps & { stale?: boolean; runs: import("../shared/events").Run[];
-  machineNames?: ReadonlyMap<string, string>; returnTeam?: string; createRun?: React.ReactNode; inspect: (id: string, task?: string, team?: string) => void }) {
+  machineNames?: ReadonlyMap<string, string>; returnToLive?: { teamId?: string }; createRun?: React.ReactNode; inspect: (id: string, task?: string, team?: string) => void }) {
   const { host, theme, layout, stale } = props;
   const { colors, fontSize } = theme;
   const listTeams = useRpc(teamsListRpc);
