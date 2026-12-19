@@ -4,9 +4,15 @@
 - **Target v1 Platform:** Paseo (`>=0.21.3`, desktop/standalone/Docker daemon + Desktop/Web/Mobile clients)
 - **Underlying Mesh Transport:** [google/agentmesh](https://github.com/google/agentmesh) (`v0.4.0+`, pinned at `2cd63a2` — `agentmesh-node`, `agentmesh-one` / control plane + router)
 - **Future Platforms (v2+):** Orca (`trusted-worker` plugin), standalone headless CLI adapter
-- **Last Updated:** 2026-12-18
+- **Last Updated:** 2026-12-19
 
 ---
+
+## Maintaining the requirements
+
+Every confirmed requirement, revision and decision must be reflected here, in the [affected specifications and acceptance criteria](../specs/acceptance.md#reviewing-a-change) and in the [architecture](../architecture/design.md#architecture-review-before-merge) in the same change. Explain why the requirement changed and which earlier decision it replaces. Keep proposals and implementation evidence separate so a reader can identify the current commitment without consulting chat.
+
+The [project workflow](../../AGENTS.md#requirements-and-branch-completion) requires the agent to ask for outstanding approval and remind the owner of pending merges or cleanup. Tested, approved work that conforms to the architecture must reach `main` and its task branches must be cleaned up.
 
 ## 1. Executive Summary & Problem Statement
 
