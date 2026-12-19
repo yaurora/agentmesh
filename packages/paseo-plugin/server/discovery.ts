@@ -44,7 +44,7 @@ function unavailable(cause: MeshError | null) {
   return status === undefined ? { code, message } : { code, message, status };
 }
 
-type Pending = undefined | null | "BRIDGE_TOKEN_MISSING" | "EXTERNAL_PROFILE_UNVERIFIED" | "NODE_ADDRESS_MISMATCH" | "LEGACY_HUB_UNAVAILABLE" | "BRIDGE_UNAVAILABLE" | "INSTALL_FAILED" | "PRIVATE_UNAVAILABLE";
+type Pending = undefined | null | "BRIDGE_TOKEN_MISSING" | "EXTERNAL_PROFILE_UNVERIFIED" | "NODE_ADDRESS_MISMATCH" | "LEGACY_HUB_UNAVAILABLE" | "LEGACY_NODE_NOT_READY" | "BRIDGE_UNAVAILABLE" | "INSTALL_FAILED" | "PRIVATE_UNAVAILABLE";
 type CurrentClient = AgentMeshClient | Pending;
 
 function pending(client: Pending) {
@@ -57,9 +57,13 @@ function pending(client: Pending) {
       : "The existing node could not be verified for this Paseo installation. Its network and identity are unchanged.";
     return { ready: false as const, error: { code: client, message } };
   }
+  if (client === "LEGACY_NODE_NOT_READY") return { ready: false as const, error: {
+    code: client,
+    message: "Your hub reported the expected router, but this node has not connected. Agent Mesh is retrying automatically. Select Run checks in Settings to retry now.",
+  } };
   if (client === "LEGACY_HUB_UNAVAILABLE") return { ready: false as const, error: {
     code: client,
-    message: "Couldn’t reach your original mesh hub or router. Your saved identity and permissions are unchanged. Agent Mesh will retry automatically when the network returns.",
+    message: "Agent Mesh couldn’t verify the original hub and router. Your saved identity and permissions are unchanged. Retrying automatically. Select Run checks in Settings to retry now.",
   } };
   if (client === "INSTALL_FAILED" || client === "PRIVATE_UNAVAILABLE") return { ready: false as const, error: {
     code: client, message: client === "INSTALL_FAILED"

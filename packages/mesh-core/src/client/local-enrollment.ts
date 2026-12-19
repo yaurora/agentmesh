@@ -14,9 +14,9 @@ import { MeshError } from "./errors.js";
 type Repair = { dataDir: string; hubDir: string; nodePath: string; controlPlaneUrl: string; signal: AbortSignal };
 const sha = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 const key = z.string().regex(/^[A-Za-z0-9+/]{43}=$/);
-const credential = z.object({
+const credential = z.looseObject({
   control_plane_url: z.string().max(512), biscuit: z.base64().min(1),
-  trusted_keys: z.array(z.object({ public_key: key })).min(1).max(64),
+  trusted_keys: z.array(z.looseObject({ public_key: key })).min(1).max(64),
   issued_under_keys: z.array(key).min(1).max(64), oidc_session: z.never().optional(),
   router_addresses: z.array(z.string().max(1024)).max(128).optional(),
 });
@@ -65,7 +65,7 @@ async function localEndpoint(raw: string, cert: X509Certificate) {
     requireMatch((name === "localhost" || /^[a-z0-9][a-z0-9-]{0,62}\.local$/i.test(name)) &&
       cert.checkHost(name, { subject: "never", wildcards: false }));
   }
-  const addresses = await resolveHost(name, AbortSignal.timeout(2_000), true);
+  const addresses = await resolveHost(name, AbortSignal.timeout(2_000));
   const local = new Set(Object.values(networkInterfaces()).flatMap(rows => rows?.map(row => row.address) ?? []));
   requireMatch(addresses && addresses.length && addresses.every(address => local.has(address) &&
     (name !== "localhost" || address === "::1" || address === "127.0.0.1")));
@@ -380,6 +380,7 @@ export async function inspectLegacyEnrollment(dataDir: string, nodePath: string,
     const [router] = routers;
     requireMatch(routers.size === 1 && router);
     return { peerId, router, ca, origin: value.control_plane_url, version: snapshot.version,
+      upgradeDns: value.router_addresses?.length === 1 && value.router_addresses[0]!.startsWith("/dns4/" + name + "/tcp/"),
       loopback: name === "127.0.0.1" || name === "localhost" };
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
@@ -397,28 +398,24 @@ function coveredHost(cert: X509Certificate, host: string) {
 
 const lookupWorker = `
 const { parentPort, workerData } = require("node:worker_threads");
-require("node:dns").lookup(workerData.host, { all: !!workerData.all, order: "ipv4first" }, (error, result) => {
-  if (error) parentPort.postMessage(null);
-  else if (workerData.all) parentPort.postMessage(result.map(row => row.address));
-  else parentPort.postMessage(result);
+require("node:dns").lookup(workerData.host, { all: true, order: "ipv4first" }, (error, result) => {
+  parentPort.postMessage(error ? null : result.map(row => row.address));
 });
 `;
 
-async function resolveHost(host: string, signal: AbortSignal, all?: false): Promise<string | undefined>;
-async function resolveHost(host: string, signal: AbortSignal, all: true): Promise<string[] | undefined>;
-async function resolveHost(host: string, signal: AbortSignal, all = false) {
-  if (isIPv4(host)) return all ? [host] : host;
+async function resolveHost(host: string, signal: AbortSignal) {
+  if (isIPv4(host)) return [host];
   const timeout = AbortSignal.any([signal, AbortSignal.timeout(2_000)]);
   if (timeout.aborted) return undefined;
-  return await new Promise<string | string[] | undefined>(resolve => {
+  return await new Promise<string[] | undefined>(resolve => {
     let worker: Worker | undefined;
-    const finish = (value?: string | string[] | null) => {
+    const finish = (value?: string[] | null) => {
       timeout.removeEventListener("abort", onAbort);
       void worker?.terminate();
       resolve(value ?? undefined);
     };
     const onAbort = () => finish();
-    try { worker = new Worker(lookupWorker, { eval: true, workerData: { host, all } }); }
+    try { worker = new Worker(lookupWorker, { eval: true, workerData: { host } }); }
     catch { finish(); return; }
     timeout.addEventListener("abort", onAbort, { once: true });
     worker.once("message", finish);
@@ -426,39 +423,65 @@ async function resolveHost(host: string, signal: AbortSignal, all = false) {
   });
 }
 
-function rewriteRouter(address: string, host: string, port: string) {
-  const kind = isIPv4(host) ? "ip4" : "dns4";
-  return address.replace(/^\/(?:ip4|dns4|dns)\/[^/]+\/tcp\/\d+/i, `/${kind}/${host}/tcp/${port}`);
+// Keep the hostname dual-stack after a successful probe. A dns4 route would
+// discard a working IPv6 answer on the next dial, even with the same hub URL.
+export function relocatedCredential(raw: unknown, next: string, router: string) {
+  const value = credential.parse(raw);
+  const { hostname, port } = new URL(next);
+  const kind = isIPv4(hostname) ? "ip4" : "dns";
+  const [address] = value.router_addresses ?? [];
+  requireMatch(value.router_addresses?.length === 1 && address?.endsWith("/p2p/" + router));
+  const prefix = /^\/(?:ip4|dns4|dns)\/[^/]+\/tcp\/\d+/i;
+  requireMatch(address && prefix.test(address));
+  const route = next === value.control_plane_url
+    ? address.replace(/^\/dns4\//, "/dns/")
+    : address.replace(prefix, `/${kind}/${hostname}/tcp/${port}`);
+  return { ...value, control_plane_url: next, router_addresses: [route] };
+}
+
+// Stock v0.4.0 ControlPlaneInfoResponse has length-delimited fields. Only
+// router_addresses (4) advertises routes. IDs also occur in banned_peer_ids (5).
+function advertisesRouter(body: Buffer, router: string) {
+  let offset = 0;
+  function varint() {
+    let value = 0;
+    for (let scale = 1; scale <= 16384; scale *= 128) {
+      requireMatch(offset < body.length);
+      const byte = body[offset++]!;
+      value += (byte & 127) * scale;
+      if (byte < 128) return value;
+    }
+    throw new Error();
+  }
+  let found = false;
+  while (offset < body.length) {
+    const tag = varint();
+    requireMatch(tag >= 10 && tag % 8 === 2);
+    const size = varint();
+    const end = offset + size;
+    requireMatch(end <= body.length);
+    if (tag === 34 && body[offset] === 47 && body.toString("utf8", offset, end).endsWith("/p2p/" + router)) found = true;
+    offset = end;
+  }
+  return found;
 }
 
 export async function legacyHubReachable(origin: string, cert: X509Certificate, router: string, signal: AbortSignal) {
   const url = new URL(origin);
   const host = url.hostname;
   if (url.protocol !== "https:" || origin.toLowerCase() !== url.origin || !coveredHost(cert, host)) return false;
-  const address = await resolveHost(host, signal);
-  if (!address) return false;
+  const addresses = await resolveHost(host, signal);
+  if (!addresses?.length || signal.aborted) return false;
+  const stop = new AbortController();
+  const deadline = AbortSignal.any([signal, stop.signal, AbortSignal.timeout(2_000)]);
   try {
-    const body = await new Promise<Buffer>((resolve, reject) => {
-      const req = request({
-        host: address, port: url.port || 443, path: "/info", agent: false, method: "GET", signal,
-        ca: cert.toString(), servername: isIPv4(host) ? "" : host,
-        checkServerIdentity: (_, remote) => remote.raw.equals(cert.raw) ? undefined : new Error(),
-        headers: { Host: url.host },
-      }, response => {
-        const parts: Buffer[] = [];
-        let size = 0;
-        response.on("data", chunk => {
-          size += chunk.length;
-          if (size <= 1_048_576) parts.push(chunk);
-        });
-        response.on("end", () => response.statusCode === 200 && size <= 1_048_576
-          ? resolve(Buffer.concat(parts)) : reject(new Error()));
-      });
-      req.on("error", reject);
-      req.end();
-    });
-    return body.includes(router);
+    await Promise.any([...new Set(addresses)].map(async address => {
+      const info = await hubRequest({ url, address }, cert, "")("/info", deadline);
+      requireMatch(advertisesRouter(info, router));
+    }));
+    return true;
   } catch { return false; }
+  finally { stop.abort(); }
 }
 
 /** Keep the enrolled identity and rewrite a stale hub URL after the pinned certificate still identifies the same router. */
@@ -477,14 +500,14 @@ export async function refreshLegacyControlPlane(dataDir: string, nodePath: strin
     const origin = "https://" + host + ":" + port;
     if (await legacyHubReachable(origin, current.ca, current.router, signal)) { next = origin; break; }
   }
-  if (!next && await legacyHubReachable(current.origin, current.ca, current.router, signal)) return false;
+  if (!next && isIPv4(currentHost) && await legacyHubReachable(current.origin, current.ca, current.router, signal)) return false;
   if (!next) {
     for (const host of names.filter(host => host !== currentHost && isIPv4(host))) {
       const origin = "https://" + host + ":" + port;
       if (await legacyHubReachable(origin, current.ca, current.router, signal)) { next = origin; break; }
     }
   }
-  if (!next || next === current.origin) return false;
+  if (!next || (next === current.origin && !current.upgradeDns)) return false;
   const snapshot = await readProfileFile(join(dataDir, "agent.db"), 64 * 1024 * 1024);
   const dir = await mkdtemp(join(tmpdir(), "mesh-relocate-"));
   try {
@@ -494,12 +517,8 @@ export async function refreshLegacyControlPlane(dataDir: string, nodePath: strin
     const peerId = await state("export", "before");
     requireMatch(peerId === current.peerId);
     const old = await exported("before");
-    const host = new URL(next).hostname;
-    const routers = (old.value.router_addresses ?? []).map(address => rewriteRouter(address, host, port));
-    requireMatch(routers.length === 1 && routers[0]!.includes(current.router));
-    await writeFile(join(dir, "before", "credential.json"), JSON.stringify({
-      ...old.value, control_plane_url: next, router_addresses: routers,
-    }), { mode: 0o600 });
+    const updated = relocatedCredential(old.value, next, current.router);
+    await writeFile(join(dir, "before", "credential.json"), JSON.stringify(updated), { mode: 0o600 });
     requireMatch(snapshot.version === (await readProfileFile(join(dataDir, "agent.db"), 64 * 1024 * 1024)).version);
     signal.throwIfAborted();
     requireMatch(await state("import", "before", dataDir) === peerId);

@@ -141,6 +141,7 @@ async function fixture(t, { explicit = false, invalid, offline = false, follower
           startLegacyNode: follower ? async options => {
             calls.push(options);
             await follower.pending;
+            if (follower.unready) throw new core.MeshError("UNREADY", "CANARY https://hub.local " + home);
             if (follower.offline) throw new core.MeshError("UNREACHABLE", "CANARY https://hub.local " + home);
             if (follower.stale) await rm(socket);
             await listen();
@@ -455,6 +456,20 @@ test("lost job is rechecked after acquisition before the follower can start", as
   await f.host.dispose();
   assert.equal(f.acquisitions.length, 1);
   assert.deepEqual(f.calls, []);
+});
+
+test("a verified hub and unready follower show a distinct retryable failure", async t => {
+  const follower = { unready: true };
+  const f = await fixture(t, { offline: true, follower });
+  await t.waitFor(async () => {
+    const result = await f.host.rpc("mesh.status");
+    assert.equal(result.error?.code, "LEGACY_NODE_NOT_READY");
+    assert.doesNotMatch(JSON.stringify(result), /CANARY|https?:|network returns/);
+    await agreement(f.host, result);
+  }, { timeout: 2000 });
+  follower.unready = false;
+  await t.waitFor(async () => assert.deepEqual(await f.host.rpc("mesh.status"), ready), { timeout: 6000 });
+  assert.equal(f.calls.length, 2);
 });
 
 test("lost job with offline hub keeps the original binding and retries without private fallback", async t => {

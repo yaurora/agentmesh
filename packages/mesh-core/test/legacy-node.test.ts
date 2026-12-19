@@ -1,16 +1,81 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { X509Certificate } from "node:crypto";
+import { lookup } from "node:dns/promises";
 import { once } from "node:events";
 import { chmod, lstat, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:https";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { stringify } from "yaml";
-import { legacyHubReachable } from "../src/client/local-enrollment.js";
+import { legacyHubReachable, relocatedCredential } from "../src/client/local-enrollment.js";
 import { AgentMeshClient, MeshError, startLegacyNode } from "../src/index.js";
-import { enrolledNode } from "./enrolled-node.js";
+import { enrolledNode, hubCertificate } from "./enrolled-node.js";
+
+const router = "a".repeat(52);
+const info = (id: string, tag = 34) => {
+  const address = Buffer.from("/ip4/127.0.0.1/tcp/443/p2p/" + id);
+  return Buffer.concat([Buffer.from([tag, address.length]), address]);
+};
+
+test("exported credentials retain renewal and trust metadata during address repair", () => {
+  const key = Buffer.alloc(32).toString("base64");
+  const original = {
+    control_plane_url: "https://localhost:4433", biscuit: "YQ==", expire_time: "2027-01-01T00:00:00Z",
+    router_addresses: ["/dns4/localhost/tcp/4444/p2p/" + router],
+    issued_under_keys: [key], trusted_keys: [{ public_key: key, metadata: "preserve" }],
+  };
+  assert.deepEqual(relocatedCredential(original, original.control_plane_url, router), {
+    ...original, router_addresses: ["/dns/localhost/tcp/4444/p2p/" + router],
+  });
+  const next = "https://hub.local:4433";
+  assert.deepEqual(relocatedCredential(original, next, router), {
+    ...original, control_plane_url: next, router_addresses: ["/dns/hub.local/tcp/4433/p2p/" + router],
+  });
+  assert.throws(() => relocatedCredential(original, next, "another"));
+  assert.throws(() => relocatedCredential({ ...original, oidc_session: "unsupported" }, next, router));
+});
+
+test("hub discovery tries the other answer when the first localhost route refuses", async t => {
+  const addresses = await lookup("localhost", { all: true, order: "ipv4first" });
+  if (addresses[0]?.family !== 4 || !addresses.some(a => a.address === "::1")) return t.skip("Needs dual-stack localhost");
+  const tls = hubCertificate();
+  const server = createServer(tls, (_, response) => response.end(info(router)));
+  server.listen(0, "::1");
+  await once(server, "listening");
+  t.after(() => { server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const origin = "https://localhost:" + address.port;
+  assert.equal(await legacyHubReachable(origin, new X509Certificate(tls.cert), router, t.signal), true);
+});
+
+test("a stalled hub cannot consume the startup budget and only the enrolled router counts", async t => {
+  const tls = hubCertificate();
+  let payload: Buffer | undefined;
+  const server = createServer(tls, (_, response) => { if (payload) response.end(payload); });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const origin = "https://127.0.0.1:" + address.port;
+  const ca = new X509Certificate(tls.cert);
+  const budget = AbortSignal.timeout(5_000);
+  assert.equal(await legacyHubReachable(origin, ca, router, budget), false);
+  assert.equal(budget.aborted, false);
+  payload = info(router, 42); // banned_peer_ids is not a router advertisement
+  assert.equal(await legacyHubReachable(origin, ca, router, t.signal), false);
+  payload = info(router + "b");
+  assert.equal(await legacyHubReachable(origin, ca, router, t.signal), false);
+  payload = Buffer.concat([info(router), Buffer.from([34, 128])]);
+  assert.equal(await legacyHubReachable(origin, ca, router, t.signal), false);
+  payload = Buffer.concat([info("other"), info(router)]);
+  assert.equal(await legacyHubReachable(origin, ca, router, t.signal), true);
+  assert.equal(await legacyHubReachable(origin, new X509Certificate(hubCertificate().cert), router, t.signal), false);
+});
 
 function lanAddress() {
   for (const rows of Object.values(networkInterfaces())) {
@@ -128,6 +193,7 @@ test("startLegacyNode updates a stale hub address after the same pinned hub move
   await state("export", "updated");
   const restored = JSON.parse(await readFile(join(root, "updated", "credential.json"), "utf8"));
   assert.equal(restored.control_plane_url, "https://localhost:" + hub.value);
+  assert.equal(restored.expire_time, credential.expire_time);
   assert.equal(restored.router_addresses.length, 1);
   assert.match(restored.router_addresses[0], new RegExp("/tcp/" + hub.value + "/"));
 });

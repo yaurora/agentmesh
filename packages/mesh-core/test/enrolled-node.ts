@@ -10,6 +10,24 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import forge from "node-forge";
 
+export function hubCertificate(extraIps: string[] = [], extraDns: string[] = []) {
+  const keys = forge.pki.rsa.generateKeyPair(2048);
+  const cert = forge.pki.createCertificate();
+  cert.publicKey = keys.publicKey;
+  cert.serialNumber = "01";
+  cert.validity.notAfter = new Date(Date.now() + 3600_000);
+  cert.setSubject([{ name: "commonName", value: "localhost" }]);
+  cert.setIssuer(cert.subject.attributes);
+  cert.setExtensions([{ name: "basicConstraints", cA: true }, { name: "subjectAltName", altNames: [
+    { type: 7, ip: "127.0.0.1" }, { type: 7, ip: "192.168.12.34" }, { type: 2, value: "localhost" },
+    ...extraIps.map(ip => ({ type: 7 as const, ip })),
+    ...extraDns.map(value => ({ type: 2 as const, value })),
+  ] }]);
+  cert.sign(keys.privateKey, forge.md.sha256.create());
+  const ca = forge.pki.certificateToPem(cert);
+  return { cert: ca, key: forge.pki.privateKeyToPem(keys.privateKey) };
+}
+
 const binaries = process.env.AGENTMESH_STOCK_BIN_DIR;
 export async function enrolledNode(t: TestContext, rotate = false, extraIps: string[] = [], extraDns: string[] = []) {
   const root = await mkdtemp(join(tmpdir(), "am-repair-"));
@@ -37,24 +55,11 @@ export async function enrolledNode(t: TestContext, rotate = false, extraIps: str
   }
   await mkdir(hubDir, { mode: 0o700 });
   await mkdir(dataDir, { mode: 0o700 });
-  const keys = forge.pki.rsa.generateKeyPair(2048);
-  const cert = forge.pki.createCertificate();
-  cert.publicKey = keys.publicKey;
-  cert.serialNumber = "01";
-  cert.validity.notAfter = new Date(Date.now() + 3600_000);
-  cert.setSubject([{ name: "commonName", value: "localhost" }]);
-  cert.setIssuer(cert.subject.attributes);
-  cert.setExtensions([{ name: "basicConstraints", cA: true }, { name: "subjectAltName", altNames: [
-    { type: 7, ip: "127.0.0.1" }, { type: 7, ip: "192.168.12.34" }, { type: 2, value: "localhost" },
-    ...extraIps.map(ip => ({ type: 7 as const, ip })),
-    ...extraDns.map(value => ({ type: 2 as const, value })),
-  ] }]);
-  cert.sign(keys.privateKey, forge.md.sha256.create());
-  const ca = forge.pki.certificateToPem(cert);
+  const { cert: ca, key } = hubCertificate(extraIps, extraDns);
   const crt = join(hubDir, "hub.crt");
   await writeFile(crt, ca, { mode: 0o600 });
   await writeFile(join(dataDir, "hub.crt"), ca, { mode: 0o600 });
-  await writeFile(join(hubDir, "hub.key"), forge.pki.privateKeyToPem(keys.privateKey), { mode: 0o600 });
+  await writeFile(join(hubDir, "hub.key"), key, { mode: 0o600 });
   const start = (port: string, bind = "127.0.0.1") => launch(join(binaries!, "agentmesh-one"), ["--data-dir", hubDir,
     "--tls-cert", crt, "--tls-key", join(hubDir, "hub.key"), "--no-join-token", "--enroll-qr=false",
     "--bind-address", bind, "--port", port, "--control-plane-key-rotation-interval", rotate ? "7s" : "1h",
