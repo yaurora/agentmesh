@@ -49,7 +49,7 @@ type CurrentClient = AgentMeshClient | Pending;
 
 function pending(client: Pending) {
   if (client === "BRIDGE_TOKEN_MISSING") return { ready: false as const, error: {
-    code: client, message: "This Mac’s local bridge token is missing. Choose Restore bridge token in Settings to retry discovery.",
+    code: client, message: "This Mac couldn’t save its local bridge token. Check the plugin folder permissions, then choose Restore bridge token in Settings to retry.",
   } };
   if (client === "EXTERNAL_PROFILE_UNVERIFIED" || client === "NODE_ADDRESS_MISMATCH") {
     const message = client === "NODE_ADDRESS_MISMATCH"
