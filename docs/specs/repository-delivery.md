@@ -9,6 +9,9 @@
 3. As a reviewer, I want file presence, approval and test results shown separately so an old result cannot certify a changed revision.
 4. As a lead, I want a team to draft only the missing deliverables I select so I can standardize an existing repository without overwriting its work.
 5. As a contributor, I want to follow a draft to its owner, machine, diff and native chat so I can review changes in context.
+6. As a maintainer, I want a repository-specific standard so the team can assess each deliverable against the right criteria.
+7. As a reviewer, I want to see which requirements, code and tests disagree and which downstream decisions need review.
+8. As a lead, I want qualified specialists to propose coordinated changes without overwriting the evidence I am reviewing.
 
 ## Panel and scope
 
@@ -31,10 +34,36 @@ Use the team’s isolated worktrees and [existing planning rules](sdlc-planning-
 
 ## Local implementation
 
-The #86 scanner starts from the six reference milestones. It recognizes document paths and Markdown headings and lets a reviewer bind a file or several sections. It saves mapping history on the host for that project. The current scanner supports Markdown, MDX, reStructuredText, AsciiDoc and plain text documents. Test paths are heuristic. A scan fails on unsafe sources or when a document exceeds 2 MB or the document count exceeds 2,000. A missing mapped file needs review.
+### Project standard
 
-A reviewer selects gaps, a persistent team and an existing lead in the workspace. Selected files are assigned in roster order, with the proposed owner and path visible before plan creation. A team with repository restrictions must match the normalized Git origin. Team edits require preparing a fresh plan. Each approved task targets one missing path in a separate worktree. The coordinator checks eligibility and destination before launch. The declared path and worker instructions constrain the request. They do not provide an OS-level filesystem sandbox.
+Delivery reads `.agents/delivery.json` from the Git checkout. Without a project file it uses the six reference milestones. Commit the file to share the standard with isolated workers. A standard contains 1–24 milestones with unique IDs and destinations. Each requires a role and 1–10 review criteria. Dependencies must form an acyclic graph. Malformed standards, unsafe paths or unreadable evidence stop the scan.
 
-Explorer links the assignment to Teams, the lead's native chat and the native commit diff when an output head is available. Displaying the diff requires the commit to be available to Paseo. A linked document has no implicit approval. The scanner has no external approval or test-result importer. Overview counts passing run evidence only for the scanned commit and current attempt. Project-specific milestone sets beyond the reference set remain a target.
+```json
+{
+  "version": 1,
+  "milestones": [
+    { "id": "policy", "name": "Retry policy", "path": "policy.md", "role": "Business analyst",
+      "criteria": ["Limit retries after a payment timeout."], "implementation": ["checkout.ts"] },
+    { "id": "design", "name": "Payment architecture", "path": "architecture.md", "role": "Architect",
+      "criteria": ["Explain duplicate payment prevention."], "dependsOn": ["policy"] },
+    { "id": "checks", "name": "Regression tests", "kind": "tests", "path": "payment.test.ts", "role": "QA",
+      "criteria": ["Exercise duplicate charge protection."], "dependsOn": ["design"] }
+  ]
+}
+```
 
-[Core scanner tests](../../packages/mesh-core/test/milestones.test.ts) use disposable Git repositories. [Delivery tests](../../test/paseo/delivery.test.mjs) exercise the SDK harness, simulated peers, a real isolated worktree and a captured agent launch. [Panel tests](../../test/paseo/live.test.mjs) check native navigation and stale action removal. These checks do not establish generated file quality, live provider behavior or human visual acceptance under #55.
+### Monitoring and readiness
+
+While Delivery is open, it scans every 30 seconds and on refresh. The reference standard matches document paths and Markdown headings. Custom standards specify exact paths. A reviewer can link a different document or selected sections. Supported documents include Markdown, MDX, reStructuredText, AsciiDoc and plain text. Test detection uses declared paths or filename conventions. Limits are 2 MB per inspected file, 2,000 documents and 64 MB of inspected content.
+
+Use shared identifiers such as `REQ-42` in documents, code and tests for trace links. Explicit implementation paths also work without tags. The scanner flags missing coverage, incomplete sections, changed linked evidence and numeric disagreements such as `retries=1` in a requirement and `const retries = 3` in linked code. These are review prompts. Natural-language assessment and proposed corrections belong to the specialist. A gap propagates to dependent milestones. Review reports are excluded from source matching.
+
+The project owner records approval or requested changes for a confirmed document, or reports a pass or failure with a test reference. The host stores the history per project. A changed scan invalidates decisions. Only a clean checkout with every current document approved, every required test reported passing and no open issues meets the standard. This is a reviewer assessment. It grants no release authority and does not execute tests, import CI or affect verified run totals in Overview.
+
+### Specialist work
+
+Select drafts and reviews, the persistent team and an active workspace lead. Exact roles take precedence, then matching skills and recognized role names. A missing specialist blocks preparation. The preview shows each owner and destination. The existing placement checks still govern project grants, machine capabilities and repository restrictions. Commit local changes before dispatch so the worker can inspect the same revision. The coordinator rechecks the pinned roster, permissions and paths before launch.
+
+Each approved assignment targets one new file in an isolated worktree. A missing milestone uses its proposed path. A review writes `.agents/reviews/<milestone>-<short-commit>.md` with findings, evidence and proposed edits. The specialist receives the criteria and relevant source, code, test and dependency references. Existing documents stay intact. Declared paths and instructions constrain the request without providing an OS-level filesystem sandbox. Explorer links to Teams, native lead chat and the native diff when the output commit is available.
+
+[Core scanner tests](../../packages/mesh-core/test/milestones.test.ts) use disposable Git repositories for matching, impact propagation and unsafe paths. [Delivery tests](../../test/paseo/delivery.test.mjs) exercise the SDK harness, simulated peers, revision-bound decisions, real isolated worktrees and captured specialist launches. [Panel tests](../../test/paseo/live.test.mjs) check native navigation and stale action removal. These checks do not establish generated file quality, live provider behavior or human visual acceptance under #55.

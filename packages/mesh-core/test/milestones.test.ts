@@ -49,3 +49,36 @@ test("combined sources need review, changed evidence loses currency and drafting
     await assert.rejects(inspectMilestones(root));
   }
 });
+
+test("project standards trace changed implementation to requirements, design and tests without certifying conflicts", async t => {
+  const root = await mkdtemp(join(tmpdir(), "checkout-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org", ...args], { cwd: root });
+  git("init", "-q");
+  await import("node:fs/promises").then(fs => fs.mkdir(join(root, ".agents")));
+  const standard = join(root, ".agents/delivery.json");
+  const milestones = [
+    { id: "policy", name: "Retry policy", path: "policy.md", role: "Analyst", criteria: ["Bound retries"], implementation: ["checkout.ts"] },
+    { id: "design", name: "Payment design", path: "design.md", role: "Architect", criteria: ["Explain retries"], dependsOn: ["policy"] },
+    { id: "cases", name: "Payment checks", path: "payment.test.ts", kind: "tests", role: "QA", criteria: ["No duplicate charges"], dependsOn: ["design"] },
+  ];
+  await writeFile(standard, JSON.stringify({ version: 1, milestones }));
+  await writeFile(join(root, "policy.md"), "REQ-42 retries=1");
+  await writeFile(join(root, "checkout.ts"), "// REQ-42\nconst retries = 1;");
+  await writeFile(join(root, "payment.test.ts"), "// REQ-42\nassert.equal(retries, 1)");
+  git("add", ".");
+  git("commit", "-qm", "First");
+  const first = await inspectMilestones(root);
+  assert.deepEqual(first.items.map(i => i.id), ["policy", "design", "cases"]);
+  assert.deepEqual(await checkDraft(root, first, ["design"]), ["design.md"]);
+  const linked = confirmSource(first, "policy", "policy.md", []);
+  await writeFile(join(root, "checkout.ts"), "// REQ-42\nconst retries = 3;");
+  const next = await inspectMilestones(root, [linked]);
+  assert.notEqual(next.fingerprint, (await inspectMilestones(root)).fingerprint);
+  assert.match(next.items[0]!.issues.join(" "), /retries.*1.*3/);
+  assert.deepEqual(next.items[0]!.traces[0]?.tests, ["payment.test.ts"]);
+  assert.match(next.items[2]!.issues.join(" "), /Retry policy/);
+  await assert.rejects(checkDraft(root, first, ["design"]), /changed/);
+  await writeFile(standard, JSON.stringify({ version: 1, milestones: [{ ...milestones[0], path: "../private.md" }] }));
+  await assert.rejects(inspectMilestones(root));
+});

@@ -4,11 +4,27 @@ import { isAbsolute, join } from "node:path";
 import { checkDraft, confirmSource, inspectMilestones, milestoneSource, recommendWorkers, type TeamPlan } from "@agentmesh/core";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { registerBridge } from "./bridge";
-import { deliveryRpc, draftMilestonesRpc, linkSourceRpc } from "../shared/delivery";
+import { deliveryRpc, draftMilestonesRpc, linkSourceRpc, reviewRecord, reviewMilestoneRpc, specialist } from "../shared/delivery";
 import { projectTeams } from "./teams";
 
 type Runtime = ReturnType<typeof registerBridge>;
 type Scope = { projectId: string; workspaceId: string };
+
+async function readRecords(path: string) {
+  const stat = await lstat(path).catch(error => { if (error.code !== "ENOENT") throw error; });
+  if (stat && (!stat.isFile() || stat.size > 2_000_000)) throw new Error("Invalid milestone history.");
+  return stat ? JSON.parse(await readFile(path, "utf8")) as unknown : [];
+}
+
+async function saveRecords(file: string, records: unknown[]) {
+  const next = JSON.stringify(records);
+  if (Buffer.byteLength(next) > 2_000_000) throw new Error("Milestone history limit reached.");
+  const temp = file + "." + randomUUID();
+  try {
+    await writeFile(temp, next, { mode: 0o600, flag: "wx" });
+    await rename(temp, file);
+  } finally { await rm(temp, { force: true }); }
+}
 
 async function scan(runtime: Runtime, { projectId, workspaceId }: Scope) {
   const tasks = runtime.tasks;
@@ -18,41 +34,64 @@ async function scan(runtime: Runtime, { projectId, workspaceId }: Scope) {
   if (!project?.rootPath || !isAbsolute(project.rootPath) || !workspace?.cwd || !isAbsolute(workspace.cwd))
     throw new Error("Workspace is not bound to this repository.");
   const file = join(runtime.dataDir, "milestones-" + createHash("sha256").update(projectId).digest("hex") + ".json");
-  const stat = await lstat(file).catch(error => { if (error.code !== "ENOENT") throw error; });
-  if (stat && (!stat.isFile() || stat.size > 2_000_000)) throw new Error("Invalid milestone history.");
-  const history = stat ? milestoneSource.array().parse(JSON.parse(await readFile(file, "utf8"))) : [];
+  const history = milestoneSource.array().parse(await readRecords(file));
+  const reviews = reviewRecord.array().parse(await readRecords(file + ".reviews"));
   const mappings = [...new Set(history.map(m => m.id))].sort().map(id => history.find(m => m.id === id)!);
-  const result = await inspectMilestones(workspace.cwd, mappings, project.rootPath);
+  const result = await inspectMilestones(workspace.cwd, mappings, project.rootPath, reviews);
   if (tasks !== runtime.tasks || !runtime.meshProjects.includes(projectId)) throw new Error("Project access changed.");
-  return { result, history, file, root: workspace.cwd, project: project.name };
+  return { result, history, reviews, file, root: workspace.cwd, project: project.name };
 }
 
 export async function validateDraft(runtime: Runtime, scope: Scope, fingerprint: string, ids: string[]) {
   const { result, root } = await scan(runtime, scope);
   if (result.fingerprint !== fingerprint) throw new Error("Repository changed. Review the new scan.");
-  return checkDraft(root, result, ids);
+  const paths = await checkDraft(root, result, ids);
+  return { result, paths };
 }
 
 export function registerDelivery(server: PluginServerContext, runtime: Runtime) {
   server.handle(deliveryRpc, async (input, { paseo }) => {
     runtime.host.capture(paseo);
-    const { result, history, project } = await scan(runtime, input);
-    return { ...result, history, project };
+    const { result, history, project, reviews } = await scan(runtime, input);
+    const labels = { approved: "Approved", "changes-requested": "Changes requested", passed: "Reported pass", failed: "Reported failure" };
+    const items = result.items.map(item => {
+      const review = reviews.find(r => r.id === item.id && r.fingerprint === result.fingerprint);
+      const previousReview = reviews.find(r => r.id === item.id && r.fingerprint !== result.fingerprint);
+      return { ...item, verdict: review ? labels[review.decision] : item.verdict, review, previousReview };
+    });
+    const ready = !result.dirty && items.every(item => !item.issues.length &&
+      item.review?.decision === (item.kind === "tests" ? "passed" : "approved"));
+    return { ...result, items, history, project, ready };
   });
   let writes = Promise.resolve();
   server.handle(linkSourceRpc, async (input, { paseo }) => {
     runtime.host.capture(paseo);
     const write = writes.then(async () => {
-      const { result, history, file } = await scan(runtime, input);
+      const { result, history, file, root } = await scan(runtime, input);
       if (result.fingerprint !== input.fingerprint) throw new Error("Repository changed. Review the new scan.");
       const source = confirmSource(result, input.id, input.path, input.lines);
-      const next = JSON.stringify([source, ...history]);
-      if (Buffer.byteLength(next) > 2_000_000) throw new Error("Milestone history limit reached.");
-      const temp = file + "." + randomUUID();
-      try {
-        await writeFile(temp, next, { mode: 0o600, flag: "wx" });
-        await rename(temp, file);
-      } finally { await rm(temp, { force: true }); }
+      // Baseline the selected sections, not the scanner's earlier suggestions.
+      const linked = await inspectMilestones(root, [source]);
+      const item = linked.items.find(i => i.id === source.id);
+      if (linked.revision !== result.revision || item?.state !== "linked" || !runtime.meshProjects.includes(input.projectId))
+        throw new Error("Source changed. Refresh the scan.");
+      await saveRecords(file, [{ ...source, evidence: item.evidence }, ...history]);
+    });
+    writes = write.catch(() => {});
+    await write;
+    return { saved: true };
+  });
+  server.handle(reviewMilestoneRpc, async (input, { paseo }) => {
+    runtime.host.capture(paseo);
+    const write = writes.then(async () => {
+      const { result, reviews, file } = await scan(runtime, input);
+      const { fingerprint, id, decision, note } = input;
+      if (result.fingerprint !== fingerprint || result.dirty) throw new Error("Repository changed. Review a clean revision.");
+      const item = result.items.find(m => m.id === id);
+      if (!item || !["linked", "present"].includes(item.state) || (item.kind === "tests") !== ["passed", "failed"].includes(decision))
+        throw new Error("Confirm the current evidence and decision type first.");
+      const record = reviewRecord.parse({ fingerprint, id, decision, note, evidence: item.evidence, revision: result.revision, at: Date.now() });
+      await saveRecords(file + ".reviews", [record, ...reviews]);
     });
     writes = write.catch(() => {});
     await write;
@@ -75,7 +114,10 @@ export function registerDelivery(server: PluginServerContext, runtime: Runtime) 
     const members: TeamPlan["members"] = [];
     const assignments: TeamPlan["tasks"] = [];
     for (const [index, id] of ids.entries()) {
-      const person = team.members[index % team.members.length]!;
+      const item = result.items.find(i => i.id === id || i.reviewTask.id === id)!;
+      const review = item.reviewTask.id === id;
+      const person = specialist(team.members, item.role);
+      if (!person) throw new Error("Assign a team member with role or skill " + item.role + ".");
       const placement = person.placement;
       const required = [...new Set([...team.defaultTools, ...person.requiredTools])];
       const skills = [...new Set([...team.defaultSkills, ...person.requiredSkills])];
@@ -93,13 +135,17 @@ export function registerDelivery(server: PluginServerContext, runtime: Runtime) 
       if (!worker) throw new Error("No eligible worker for " + person.name + ". Check project access, tools and revision.");
       const taskId = id;
       members.push({ id: taskId, role: (person.role ? person.name + " · " + person.role : person.name).slice(0, 120), peerId: worker.peerId, provider: worker.provider, service: ranked.service });
-      assignments.push({ id: taskId, title: "Draft " + paths[index], memberId: taskId, projectId, baseCommit: result.revision,
-        writes: [paths[index]!], requires: [], criteria: ["Create only " + paths[index] + " as an unapproved draft. Never overwrite, merge, push or publish."] });
+      assignments.push({ id: taskId, title: review ? "Review " + item.name : "Draft " + paths[index], memberId: taskId, projectId, baseCommit: result.revision,
+        writes: [paths[index]!], requires: [], criteria: [
+          review ? "Compare requirements, implementation and tests. Propose a patch in the review report only." :
+            "Create only the missing deliverable as an unapproved draft.",
+          "Preserve existing files. Never merge, push or publish.", ...item.criteria,
+        ] });
     }
     if (tasks !== runtime.tasks || !runtime.meshProjects.includes(projectId)) throw new Error("Mesh changed. Review the team again.");
     const digest = createHash("sha256").update(JSON.stringify([input, members, assignments])).digest("hex");
     const plan = await tasks.plan(lead, {
-      title: ("Draft deliverables · " + team.name).slice(0, 120), members, tasks: assignments,
+      title: ("Delivery · " + team.name).slice(0, 120), members, tasks: assignments,
       schedule: { source: ("Delivery · " + team.name).slice(0, 120), digest, maxParallel: 1,
         delivery: { fingerprint, teamId: team.id, revision: team.revision },
         requirements: assignments.map(a => ({ id: a.id, text: a.title, criteria: a.criteria! })) },
