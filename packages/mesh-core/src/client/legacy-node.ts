@@ -1,8 +1,8 @@
-import { createHash, type X509Certificate } from "node:crypto";
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
-import { networkInterfaces, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseDocument } from "yaml";
@@ -56,18 +56,6 @@ async function exclusive(tokenPath: string) {
   return lock;
 }
 
-function interfaces() {
-  try {
-    const entries: string[] = [];
-    for (const [name, rows] of Object.entries(networkInterfaces())) {
-      for (const { internal, family, address } of rows ?? []) {
-        if (!internal && (family === "IPv4" || family === "IPv6")) entries.push(JSON.stringify([name, family, address]));
-      }
-    }
-    return createHash("sha256").update(entries.sort().join("\n")).digest("hex");
-  } catch { return undefined; }
-}
-
 async function routersAttached(dataDir: string, peerId: string, router: string, signal: AbortSignal) {
   try {
     const mesh = nodeMeshInfoSchema.parse(await request(await connect({ dataDir, transport: "unix" }),
@@ -76,20 +64,16 @@ async function routersAttached(dataDir: string, peerId: string, router: string, 
   } catch { return false; }
 }
 
-async function watchAddress(dataDir: string, peerId: string, origin: string, ca: X509Certificate, router: string,
+// A changed interface or a slow control plane does not invalidate a live router attachment.
+async function watchAttachment(dataDir: string, peerId: string, router: string,
   running: AbortSignal, end: AbortController) {
-  let last = interfaces();
   let misses = 0;
   while (!running.aborted) {
     try { await sleep(2_000, undefined, { signal: running }); }
     catch { return; }
-    const next = interfaces();
-    const moved = !!(last && next && last !== next);
-    last = next ?? last;
-    const reachable = await legacyHubReachable(origin, ca, router, running).catch(() => false);
-    const attachedNow = await routersAttached(dataDir, peerId, router, running);
-    misses = reachable && attachedNow ? 0 : misses + 1;
-    if (moved || misses >= 2) {
+    const probe = AbortSignal.any([running, AbortSignal.timeout(2_000)]);
+    misses = await routersAttached(dataDir, peerId, router, probe) ? 0 : misses + 1;
+    if (misses >= 2) {
       end.abort();
       return;
     }
@@ -124,6 +108,7 @@ export async function startLegacyNode({ dataDir, nodePath, config, signal, canSt
     const startup = AbortSignal.any([running, AbortSignal.timeout(35_000)]);
     let child: ReturnType<typeof launch> | undefined;
     let folder: string | undefined;
+    let enrollment: Awaited<ReturnType<typeof inspectLegacyEnrollment>> | undefined;
     const close = async () => {
       end.abort();
       try { await child?.stop(); }
@@ -142,7 +127,7 @@ export async function startLegacyNode({ dataDir, nodePath, config, signal, canSt
       const binary = await executable(nodePath, startup);
       binaryPin ??= binary.digest;
       check(binaryPin === binary.digest);
-      let enrollment = await inspectLegacyEnrollment(dataDir, nodePath, startup, binary.verify);
+      enrollment = await inspectLegacyEnrollment(dataDir, nodePath, startup, binary.verify);
       const actual = JSON.stringify([enrollment.peerId, enrollment.router, enrollment.ca.fingerprint256, file.version]);
       check(!pin || pin === actual);
       folder = await mkdtemp(join(tmpdir(), "mesh-session-"));
@@ -155,10 +140,10 @@ export async function startLegacyNode({ dataDir, nodePath, config, signal, canSt
         enrollment.version === (await readProfileFile(db, 64 * 1024 * 1024)).version);
       check(await canStart(startup) === true);
       await binary.verify();
-      await refreshLegacyControlPlane(dataDir, nodePath, startup, binary.verify).catch(() => false);
+      await refreshLegacyControlPlane(dataDir, nodePath, startup, binary.verify);
       enrollment = await inspectLegacyEnrollment(dataDir, nodePath, startup, binary.verify);
       check(JSON.stringify([enrollment.peerId, enrollment.router, enrollment.ca.fingerprint256, file.version]) === actual);
-      const { peerId, router, origin, ca, loopback } = enrollment;
+      const { peerId, router, loopback } = enrollment;
       child = launch(nodePath, ["run", "--data-dir", dataDir, "--config", configPath, "--ca-cert", crt,
         "--bind-addr", "", "--operator-socket-path", "", "--socket-path", "agentmesh.sock",
         "--listen", "/ip4/127.0.0.1/tcp/0", "--announce-private=false", "--monitor-interval", "15s",
@@ -170,7 +155,7 @@ export async function startLegacyNode({ dataDir, nodePath, config, signal, canSt
       await attached(dataDir, peerId, router, startup);
       startup.throwIfAborted();
       pin = actual;
-      void watchAddress(dataDir, peerId, origin, ca, router, running, end);
+      void watchAttachment(dataDir, peerId, router, running, end);
       return { peerId, running, close };
     } catch (error) {
       const launched = !!child;
@@ -178,6 +163,9 @@ export async function startLegacyNode({ dataDir, nodePath, config, signal, canSt
       await close();
       if (lifetime.aborted) check(false);
       if (error instanceof MeshError && error.code === "FORBIDDEN") throw error;
+      if (launched && enrollment && await legacyHubReachable(enrollment.origin, enrollment.ca, enrollment.router, lifetime)) {
+        throw new MeshError("UNREADY", "The original hub advertised the enrolled router, but the node did not become ready.", 503);
+      }
       if (launched || timedOut || (error instanceof MeshError && error.code === "UNREACHABLE")) {
         throw new MeshError("UNREACHABLE", "The enrolled node could not attach. Check the original hub, router and signing-key rotation.", 503);
       }
@@ -188,7 +176,7 @@ export async function startLegacyNode({ dataDir, nodePath, config, signal, canSt
   try {
     const first = await session();
     const done = supervise(first, session, lifetime, async () => lock?.close(),
-      error => error instanceof MeshError && error.code === "UNREACHABLE");
+      error => error instanceof MeshError && (error.code === "UNREACHABLE" || error.code === "UNREADY"));
     return { peerId: first.peerId, done, async stop() {
       cancel.abort();
       if (!await done) throw new MeshError("UNREACHABLE", "Node shutdown failed.", 503);

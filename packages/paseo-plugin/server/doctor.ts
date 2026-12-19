@@ -117,12 +117,14 @@ export function registerSetup(server: PluginServerContext, runtime: ReturnType<t
     ]);
     const connection = diagnostics.find(row => row.check === "Node connection");
     const status = discoveryStatus(runtime.discoveryClient);
-    if (!status.ready && (status.error.code === "LEGACY_HUB_UNAVAILABLE" || status.error.code === "INSTALL_FAILED")) {
+    if (!status.ready && (status.error.code === "LEGACY_HUB_UNAVAILABLE" ||
+      status.error.code === "LEGACY_NODE_NOT_READY" || status.error.code === "INSTALL_FAILED")) {
       runtime.retryLegacy();
     }
     if (connection && !status.ready && (
       status.error.code === "NODE_ADDRESS_MISMATCH" ||
       status.error.code === "LEGACY_HUB_UNAVAILABLE" ||
+      status.error.code === "LEGACY_NODE_NOT_READY" ||
       status.error.code === "EXTERNAL_PROFILE_UNVERIFIED" ||
       status.error.code === "INSTALL_FAILED"
     )) {

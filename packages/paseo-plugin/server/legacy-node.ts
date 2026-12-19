@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { lastAddressRejection } from "./discovery";
 import { acquireRuntime } from "./managed-runtime";
 
-export type LegacyNodeFailure = "LEGACY_HUB_UNAVAILABLE" | "EXTERNAL_PROFILE_UNVERIFIED" | "INSTALL_FAILED";
+export type LegacyNodeFailure = "LEGACY_HUB_UNAVAILABLE" | "LEGACY_NODE_NOT_READY" | "EXTERNAL_PROFILE_UNVERIFIED" | "INSTALL_FAILED";
 
 const LABEL = "io.github.yaurora.agentmesh.node";
 const RETRY_DELAYS_MS = [1_500, 3_000, 5_000, 10_000, 30_000];
@@ -169,7 +169,8 @@ export class LegacyNode {
   }
 
   retry() {
-    if ((this.stateFailure === "LEGACY_HUB_UNAVAILABLE" || this.stateFailure === "INSTALL_FAILED") &&
+    if ((this.stateFailure === "LEGACY_HUB_UNAVAILABLE" || this.stateFailure === "LEGACY_NODE_NOT_READY" ||
+        this.stateFailure === "INSTALL_FAILED") &&
         !this.job && !this.session && !this.isBlocked && this.lastOptions) {
       this.clearTimer();
       this.ensure(this.lastOptions, true);
@@ -252,8 +253,8 @@ export class LegacyNode {
         });
       } catch (error) {
         if (signal.aborted || this.controller !== controller) return;
-        if (error instanceof MeshError && error.code === "UNREACHABLE") {
-          this.stateFailure = "LEGACY_HUB_UNAVAILABLE";
+        if (error instanceof MeshError && (error.code === "UNREACHABLE" || error.code === "UNREADY")) {
+          this.stateFailure = error.code === "UNREADY" ? "LEGACY_NODE_NOT_READY" : "LEGACY_HUB_UNAVAILABLE";
           this.scheduleRetry(options, controller);
         } else {
           this.stateFailure = "EXTERNAL_PROFILE_UNVERIFIED";
