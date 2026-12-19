@@ -13,7 +13,7 @@
 
 ### Phone continuity
 
-When Mesh fails, **View Paseo hosts** in Overview opens Machines. Show the selected daemon’s registrations separately from the verified map. Display the observation time and distinguish online, unreachable from this daemon, connecting, disabled and connection error. **Refresh hosts** rechecks only the directory. On failure hide old rows and show unknown. A successful empty read shows that this daemon has no registrations. Do not offer connection, project or task actions on these rows.
+When Mesh fails, **View Paseo hosts** in Overview opens Machines. Show the selected daemon’s registrations separately from the verified map. Display a safe daemon name alongside the observation time. If the list exceeds 128 hosts, show the displayed and total counts. Distinguish online, unreachable from this daemon, connecting, disabled and connection error. **Refresh hosts** rechecks only the directory. On failure hide old rows and show unknown. A successful empty read shows that this daemon has no registrations. Do not offer connection, project or task actions on these rows.
 
 When the selected daemon is reachable, distinguish registered host presence, the execution route, authorized task state and current takeover readiness in existing surfaces. Show the observation source and age. Withhold protected details on lost authorization. Closing the phone must not interrupt an authorized attempt. On return, reconcile the original task before permitting another start. See the [owner workflow checks](../acceptance.md#owner-workflow-review).
 

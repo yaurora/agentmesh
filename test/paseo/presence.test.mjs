@@ -38,6 +38,9 @@ test("directory reads are scoped to the caller, redact unsafe labels and disting
   assert.equal(new Set(snapshot.hosts.map(h => h.key)).size, labels.length);
   assert.doesNotMatch(JSON.stringify(snapshot), /192\.168|relay|CANARY|user@|home|private/);
   assert.deepEqual((await read([])).hosts, []);
+  await assert.rejects(read([{ ...registration, status: "CANARY" }]), {
+    message: "Invalid Paseo host directory response.",
+  });
   await assert.rejects(host.rpc("mesh.paseo-hosts", {}, {
     hosts: { list: async () => { throw new Error("CANARY"); } },
   }), { message: "Paseo host directory unavailable." });
@@ -86,7 +89,7 @@ test("refresh and daemon changes never present an old directory as live or a fai
   rows = [];
   await host.render(screen, { ...props(true), host: { id: "other", label: "Other" } });
   await press(view, "Machines");
-  await expectText(t, view, /No Paseo hosts saved/);
+  await expectText(t, view, /Other · Checked .*No Paseo hosts saved/);
   assert.doesNotMatch(visible(view), /Restored|Build Mac|status unknown/);
 });
 
@@ -103,4 +106,17 @@ test("a local-only Mesh and online Paseo host can coexist without offering a rou
   assert.match(visible(view), /No other machines on this Mesh/);
   assert.doesNotMatch(visible(view), /No other machines are connected\.|No other machines yet/);
   assert.ok(!view.root.findAllByType("Pressable").some(n => n.props.accessibilityLabel?.includes("Build Mac")));
+});
+
+test("large directories identify the source and disclose the display limit", async t => {
+  const hosts = Array.from({ length: 129 }, (_, i) => ({
+    ...registration, registrationId: "hst_" + i, label: "Machine " + i,
+  }));
+  const server = await serverHost(t, undefined, { paseo: { hosts: { list: async () => ({ hosts }) } } });
+  const host = clientHost(t, server.rpc);
+  const view = await host.render(host.screens.get("mesh").Component, props(true));
+  await press(view, "Machines");
+  await expectText(t, view, /Laptop · Checked .*Showing the first 128 of 129/);
+  assert.match(visible(view), /Machine 127/);
+  assert.doesNotMatch(visible(view), /Machine 128|status unknown/);
 });

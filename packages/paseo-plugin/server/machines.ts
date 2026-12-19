@@ -4,7 +4,8 @@ import { isAbsolute } from "node:path";
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import { capabilityManifestSchema, normalizeRepositoryId } from "@agentmesh/core";
 import {
-  configureMachineRpc, acceptIntroRpc, introduceMachineRpc, machinesRpc, paseoHostsRpc, manifestRpc, removeMachineRpc, requestIntroRpc,
+  configureMachineRpc, acceptIntroRpc, introduceMachineRpc, machinesRpc, manifestRpc, removeMachineRpc, requestIntroRpc,
+  paseoDisplayName, paseoHostLimit, paseoHostsRpc,
 } from "../shared/machines";
 import type { registerBridge } from "./bridge";
 
@@ -13,21 +14,25 @@ type Runtime = ReturnType<typeof registerBridge>;
 export function registerMachines(server: PluginServerContext, runtime: Runtime) {
   server.handle(paseoHostsRpc, async (_, { paseo }) => {
     // Use only this caller's daemon context, even when a previous RPC captured another API.
+    let directory;
     try {
-      const { hosts } = await paseo.hosts.list();
+      directory = await paseo.hosts.list();
+    } catch {
+      throw new Error("Paseo host directory unavailable.");
+    }
+    try {
       return paseoHostsRpc.output.parse({
         observedAt: Date.now(),
-        hosts: hosts.map(host => {
+        total: directory.hosts.length,
+        hosts: directory.hosts.slice(0, paseoHostLimit).map(host => {
           const key = createHash("sha256").update(host.registrationId).digest("hex");
-          const label = host.label?.trim();
-          // Labels can be pasted endpoints. Never fall back to the target description.
-          const name = label && /^[\p{L}\p{M}\p{N} _()-]{1,80}$/u.test(label)
-            ? label : "Paseo host " + key.slice(0, 6);
+          const name = paseoDisplayName(host.label, "Paseo host " + key.slice(0, 6));
           return { key, name, status: host.status };
         }),
       });
     } catch {
-      throw new Error("Paseo host directory unavailable.");
+      // A validation error can contain raw host data. Only expose its category.
+      throw new Error("Invalid Paseo host directory response.");
     }
   });
   server.handle(manifestRpc, async (_, { paseo }) => {

@@ -24,7 +24,11 @@ async function render(t, invoke, compact = false) {
       Modal: Object.assign(() => null, { Content: "ModalContent" }), useToast: () => ({}) },
     "@getpaseo/plugin/client": {
       useSubscription: () => ({ status: "live" }),
-      useRpc: contract => async input => contract.output.parse(await invoke(contract.name, contract.input.parse(input))),
+      useRpc: contract => async input => {
+        const args = contract.input.parse(input);
+        if (contract.name === "mesh.paseo-hosts") return contract.output.parse({ observedAt: Date.now(), total: 0, hosts: [] });
+        return contract.output.parse(await invoke(contract.name, args));
+      },
     },
   })({ addScreen(item) { screen = item; return add(); }, addComposerItem: add, addSidebarHeaderItem: add,
     addSettingsScreen: add, addWorkspacePanel: add, addComposerPillItem: add, onNotificationOpen: add });
@@ -77,6 +81,7 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   const { visible, press, find } = ui;
   const lines = () => ui.tree().root.findAllByType("Pressable").filter(n => n.props.accessibilityLabel?.startsWith("Inspect connection"));
   await press("Machines");
+  assert.match(visible(), /No Paseo hosts saved on this daemon/);
   assert.match(visible(), /2 other machines online/);
   assert.match(visible(), /Connect to send tasks between this machine and Studio/);
   assert.doesNotMatch(visible(), /Machine ID · builder|mcp:\/\/paseo/);
