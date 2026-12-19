@@ -14,7 +14,11 @@ Checkpoint recovery is off by default. A portable mapping allows source files to
 
 ## Setup
 
-Install Agent Mesh in Paseo 0.21.3 or later. On an Apple Silicon Mac with no existing node configuration, the plugin automatically downloads and verifies the Google AgentMesh v0.4.0 runtime. It starts a private network on this computer and keeps its identity across plugin reloads. **LOCAL ONLY** means the local node is ready and no remote work has been enabled. Two separate private networks do not automatically connect.
+On Paseo 0.21.3 or later, select your host and open **Settings → Plugins**. Enable plugins, enter `https://github.com/yaurora/agentmesh.git` in **Plugin source** and choose **Install plugin**. Only approve code you trust to run on that host. Your project can use any repository host.
+
+For each upgrade, review the change under **Settings → Plugins** on that host. Approve it there or decline to keep your existing build. Updating in place keeps settings and project grants. **Check for updates** in Agent Mesh settings shows the installed and offered Git revisions separately from the running build’s source revision. If the check says **unknown**, reconnect and check the Git source in Paseo.
+
+On an Apple Silicon Mac with no existing node configuration, the plugin automatically downloads and verifies the Google AgentMesh v0.4.0 runtime. It starts a private network on this computer and keeps its identity across plugin reloads. **LOCAL ONLY** means the local node is ready and no remote work has been enabled. Two separate private networks do not automatically connect.
 
 The plugin adds mesh tools and discovery instructions to eligible agent sessions. Installation grants no project access and publishes no remote execution service. Use **Settings → Run checks** to see the connection state.
 
