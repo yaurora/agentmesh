@@ -88,8 +88,8 @@ For #55, record the target UI observations below in addition to the existing rel
 | --- | --- | --- |
 | UI-01 | J5, FR-11.1 | One Mesh entry, Overview first, four global destinations in order. Decisions and projects open the right authorized context. No fifth tab, duplicate setup, global goal form or fictitious progress. |
 | UI-02 | J5, FR-11.2 | Exactly one Delivery panel in the repository Explorer. Keep the native editor and chat. Inspect project evidence without entering a goal. |
-| UI-03 | J5, FR-11.2 | Recognize custom paths and shared sections. Confirm ambiguous matches. Track sources separately from approval and current test evidence. Fail closed on inaccessible or stale data. |
-| UI-04 | J5, FR-11.2 | Draft only selected missing outputs under approved scope. Preserve existing files. Follow the task, member, host, native diff and conversation. No automatic approval or publication. |
+| UI-03 | J5, FR-11.2 | Recognize custom paths and shared sections. Confirm ambiguous matches. Track sources separately from approval and current test evidence. Fail closed on inaccessible or stale data. A conflicting implementation flags dependent milestones. Only current, explicit decisions count toward the project standard. |
+| UI-04 | J5, FR-11.2 | Assign drafts and review reports by role or skill. Block unmatched work. Draft only selected missing outputs under approved scope. Preserve existing files. Follow the task, member, host, native diff and conversation. No automatic approval or publication. |
 | UI-05 | J6, FR-10.3, FR-11.3 | Create reusable teams and members, customize role, avatar, optional stack, skills, tools, prompt and memory. Preserve hierarchy, pinned work and isolation. |
 | UI-06 | J6, FR-11.3 | Live shows real assignment and communication evidence with direction and age. Preserve the selected task across wide and compact layouts and protect private messages. |
 | UI-07 | J7, FR-10.1, FR-11.4 | Map shows verified connection states and accessible discovery pulse. Node selection owns connection, disconnection, removal and approved project/skill assignment. |
@@ -167,7 +167,7 @@ Each number or inclusive range below refers to the source's numbered user storie
 | --- | --- |
 | [Persistent teams](agent-teams.md) | 1–3 → TM-07, HF-01, HF-02, HF-03, HF-08; 4–5 → TM-01, TM-03; 6–9 → TM-02, TM-06; 10–13 → TM-03; 14–15 → TM-04, TM-03; 16–17 → TM-05; 18 → TM-04; 19–20 → TM-06, CT-09; 21–22 → TM-02; 23 → UI-08; 24 → UI-07; 25 → UI-05; 26 → UI-06 |
 | [Redesign](mesh-team-redesign.md) | 1–5 → CT-01, SD-01; 6 → CT-02; 7–9 → CT-09, OP-01; 10–11 → CT-04, OP-02; 12–13 → CT-02, CT-05; 14 → CT-06; 15 → CT-07; 16 → CT-08; 17 → CT-09; 18 → UI-01; 19 → UI-09 |
-| [Repository Delivery](repository-delivery.md) | 1 → UI-01, UI-02; 2–3 → UI-03; 4–5 → UI-04 |
+| [Repository Delivery](repository-delivery.md) | 1 → UI-01, UI-02; 2–3, 6–7 → UI-03; 4–5, 8 → UI-04 |
 | [Live graph](live-agent-team-graph.md) | 1–10 → OP-01, TM-03, TM-06; 11–17 → OP-01, PL-05; 18 → OP-01, OP-03; 19–21 → OP-01, RL-03 |
 | [Interrupted recovery](interrupted-task-recovery.md) | 1 → PL-05, HF-05; 2–8 → OP-02, CT-04; 9–14 → OP-03, CT-05; 15–20 → OP-03, CT-08; 21–22 → OP-02, OP-03; 23 → OP-01; 24 → OP-02 |
 | [Coordination](cross-session-coordination.md) | 1–10 → OP-04; 11–16 → OP-04, SD-01; 17–21 → CT-11, OP-04; 22–23 → CT-05, OP-03; 24–26 → SD-03, OP-04; 27–29 → OP-04 |

@@ -186,15 +186,16 @@ function WorkspaceWork(props: PluginWorkspacePanelProps & { projectId: string })
     {live.status === "live" && runs.filter(r => r.schedule?.delivery).flatMap(run => run.tasks.map(task => {
       const member = run.members.find(m => m.id === task.memberId);
       const peer = task.currentPeer ?? member?.peerId;
+      const reviewing = task.id.startsWith("review.");
       const sha = task.outputHead;
       const locked = !!task.stale || !!task.pendingEffect;
       const state = locked ? "Last confirmed" : run.approval === "pending" ? "Review plan" :
-        task.state === "working" ? "Drafting" : ["ready","blocked","submitted"].includes(task.state) ? "Queued" : task.state;
+        task.state === "working" ? (reviewing ? "Reviewing" : "Drafting") : ["ready","blocked","submitted"].includes(task.state) ? "Queued" : task.state;
       return <View key={run.id + "/" + task.id} style={{ gap: 5 }}>
         <Text style={small}>{state} · {task.title}</Text>
         <Text style={small}>{member?.role} · {peer && (aliases.get(peer) ?? peer)}</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          <PulseButton theme={theme} compact label="Inspect draft" disabled={locked} onPress={() => toTeams({
+          <PulseButton theme={theme} compact label={reviewing ? "Inspect review" : "Inspect draft"} disabled={locked} onPress={() => toTeams({
             view: "teams", runId: run.id, ...(task.meshTaskId && { taskId: task.id, meshTaskId: task.meshTaskId }),
           })} />
           {!locked && sha && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha) && <PulseButton theme={theme} compact label="Open diff"

@@ -14,7 +14,7 @@ function clientHost(t, invoke, sdk = {}) {
   const contribute = entry("index.client.tsx", {
     "@tanstack/react-query": query,
     "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
-    "@getpaseo/plugin/client/ui": { SidebarRow: "SidebarRow", ScrollView: "ScrollView", Icon: "Icon",
+    "@getpaseo/plugin/client/ui": { SidebarRow: "SidebarRow", ScrollView: "ScrollView", Icon: "Icon", TextInput: "TextInput",
       Modal: Object.assign(({ open, children }) => open ? children : null, { Content: "ModalContent" }),
       useToast: () => ({ error: assert.fail, show: () => {} }),
     },
@@ -103,7 +103,7 @@ export { clientHost, props, visible, expectText, press };
 // Older inspector scenarios start from a bound, successfully scanned Explorer panel.
 export function workspaceScan() {
   return { project: "Workspace", revision: "b".repeat(40), fingerprint: "a".repeat(64),
-    scannedAt: Date.now(), items: [], documents: [], history: [] };
+    dirty: false, ready: false, custom: false, scannedAt: Date.now(), items: [], documents: [], history: [] };
 }
 
 export async function openWorkspaceTasks(view) {
