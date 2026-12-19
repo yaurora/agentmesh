@@ -1,8 +1,10 @@
 # Agent Mesh Bridge (`agentmesh`)
 
-Zero-trust, multi-machine autonomous SDLC delivery network for **Paseo** (with a reusable mesh core for future **Orca** and CLI adapters), built on [google/agentmesh](https://github.com/google/agentmesh) (`v0.4.0+`) across three planes: **Plane 1** (`google/agentmesh` zero-trust multi-device network), **Plane 2** (`@agentmesh/core` delivery kernel and Delivery Anchor in [ADR-0012](docs/adr/0012-delivery-anchor-and-autonomous-failover.md)), and **Plane 3** (pluggable autonomous organization strategies such as [Persistent Agent Teams](docs/specs/agent-teams.md) + the Paseo Cockpit UI).
+Zero-trust distributed execution and collaboration network for AI agents in **Paseo** (with a reusable mesh core for future **Orca** and CLI adapters), built on [google/agentmesh](https://github.com/google/agentmesh) (`v0.4.0+`) across three planes: **Plane 1** (`google/agentmesh` zero-trust multi-device network), **Plane 2** (`@agentmesh/core` delivery kernel + Delivery Anchor in [ADR-0012](docs/adr/0012-delivery-anchor-and-autonomous-failover.md)), and **Plane 3** (pluggable autonomous organization strategies such as [Persistent Agent Teams](docs/specs/agent-teams.md) + the Pulse Mesh UI).
 
-The [product redesign](docs/specs/mesh-team-redesign.md) starts with one goal and keeps work recoverable as machines change. The [local implementation](docs/architecture/design.md#planning-through-verified-results) at `9237b84` includes editable proposals, reviewed first dispatch, handoffs and combined evidence, while stock Paseo still requires the original worker host to confirm retirement and coordinator succession runs in the host harness only.
+Agent Mesh discovers eligible machines, runs authorized tasks and returns results even when work needs to move between hosts. Teams are optional. [Product scope](docs/adr/0013-mesh-product-boundary.md) assigns project knowledge and SDLC decisions to SpecWeft. Mesh works independently.
+
+The [final Pulse Mesh design](docs/design/README.md) is the UI source of truth. Open **Mesh tasks** in Paseo Explorer to inspect work in the current workspace.
 
 **Continuity today.** The [two-Mac test](docs/architecture/design.md#step-1d-live-two-mac-chaos-evidence-2026-12-17) demonstrated automatic worker takeover while the Delivery Anchor remained online. The current Anchor holds the authoritative task record and Git milestones. Losing its host blocks automatic reassignment. The [decentralization goal](docs/adr/0012-delivery-anchor-and-autonomous-failover.md) includes losing the machine that created the network and stored progress.
 
@@ -26,7 +28,7 @@ Use the [two-machine validation runbook](docs/runbooks/m0.md) for #3. The isolat
 
 **First install.** In Paseo 0.21.3 or later, select the host where Agent Mesh should run. Open **Settings → Plugins**, enable plugins, paste `https://github.com/yaurora/agentmesh.git` into **Plugin source** and select **Install plugin**. Review the source before trusting it. Plugin code runs on that host. Your projects can live anywhere.
 
-**Update in place.** On each host, open **Settings → Plugins** and check Agent Mesh for updates. Review the change and approve or decline it. Keep the existing installation to retain settings and project grants. Once the new settings screen is installed, **Agent Mesh settings → Check for updates** shows the installed and offered Git revisions and the running build’s source revision. Source and distribution IDs come from different branches. If a check fails, reconnect and check again.
+**Update in place.** On each host, open **Settings → Plugins** and check Agent Mesh for updates. Review the change and approve or decline it. Keep the existing installation to retain settings and project grants. Once the new settings screen is installed, **Agent Mesh settings → Advanced → Check for updates** shows the installed and offered Git revisions and the running build’s source revision. Source and distribution IDs come from different branches. If a check fails, reconnect and check again.
 
 The equivalent [Paseo CLI](https://paseo.sh/docs/plugins.md) commands run on the target host.
 
@@ -41,7 +43,7 @@ paseo plugin ls agentmesh
 
 Every push to `main` automatically starts the [release checks](docs/architecture/design.md#standalone-packaging). Only `main` can publish. When the checks pass for its current tip, [GitHub Actions](.github/workflows/publish-paseo.yml) updates the standalone package on the default `paseo-plugin` branch. The same URL serves every release.
 
-Use **Mesh → Settings → Run checks** to verify the connection.
+Use **Mesh → Settings → Advanced → Run checks** to verify the connection.
 
 ## Team runs in local builds
 
@@ -49,7 +51,7 @@ Ask a lead agent to use `mesh_recommend_workers` and `mesh_plan_run`. For a manu
 
 A disconnect preserves the current owner. To enable checkpoint recovery, configure **Approved recovery mappings** on both hosts. For example, the lead uses `worker:alpha:app:local` and the worker uses `lead:alpha:app:local`, substituting real peer IDs, the worker's allowed project ID and the same repository identifier. Use `portable` only when authorized to transfer source files. Select the attempt to request a checkpoint. After a confirmed failure, review the destination and reconcile external effects before confirming a replacement. See [recovery limits](docs/architecture/design.md#42-durable-task-correlation-meshtaskrecord).
 
-In **Teams**, switch between **Plan**, **Live** and **Result**. Select a worker in Live to review shared replies, model usage or recovery. Open **View changes** in Result to review the exact Git candidate. See [what these views can verify](docs/architecture/design.md#reviewing-a-run-in-paseo). Local builds also support manual evidence review, release drafts and approved project lessons. [Host integration limits](docs/architecture/design.md#43-distributed-software-delivery) describe the remaining work before live delivery.
+In **Teams**, switch between **Plan**, **Live** and **Result**. Select a worker in Live to review shared replies, model usage or recovery. Open **View changes** in Result to review the exact Git candidate. See [what these views can verify](docs/architecture/design.md#reviewing-a-run-in-paseo). Local builds support manual evidence review against the tested revision. [Host integration limits](docs/architecture/design.md#43-distributed-software-delivery) describe the remaining work before live delivery.
 
 ## Local development
 
@@ -71,7 +73,7 @@ Windows defaults to loopback mTLS. Configure the node with its server certificat
 
 The plugin reads the daemon's `AGENTMESH_DATA_DIR` or the platform's default `agentmesh` configuration directory. The host settings can override the platform transport and node data directory. Run `npm run build` before running a single Seam 2 test with `node --test test/paseo/server.test.mjs` or `node --test test/paseo/client.test.mjs`. Use `npm run package:paseo` to stage a standalone plugin in `dist/paseo/`. Its server bundle contains the core and runtime dependencies. Check the staged package locally with `(cd dist/paseo && npm ci --omit=dev --ignore-scripts && npm pack --dry-run --ignore-scripts)`. The workspace source directory still needs monorepo dependencies.
 
-If the active installation points at `dist/paseo`, do not overwrite it for testing. Stage into an empty directory outside the checkout with `npm run package:paseo -- /absolute/path/to/candidate` and [verify the running build](docs/architecture/design.md#standalone-packaging) against that candidate. Run `npm run acceptance -- PL-02:core PL-02:paseo` for the [executable discovery examples](docs/specs/acceptance.md); the report separates simulated results from untested live evidence.
+If the active installation points at `dist/paseo`, do not overwrite it for testing. Stage into an empty directory outside the checkout with `npm run package:paseo -- /absolute/path/to/candidate` and [verify the running build](docs/architecture/design.md#standalone-packaging) against that candidate. Run `npm run acceptance -- PL-02:core PL-02:paseo` for the [executable discovery examples](docs/specs/acceptance.md); the report separates simulated results from untested live evidence. Run `npm run acceptance -- UI-01:paseo UI-02:paseo UI-07:paseo UI-08:paseo` to check the [approved UI targets](docs/specs/acceptance.md#pulse-mesh) against the plugin. A mismatch fails that gate.
 
 In Paseo's **Agent Mesh** settings, save the host settings and use Doctor to check binaries, connectivity and static service configuration. The generated YAML maps `mcp://paseo` and `a2a://paseo-a2a` to `http://127.0.0.1:6780/mcp` and `/a2a`. Merge the two entries into the node's existing services only after the trust checks above. Both use `target_auth_path` pointing to `$PASEO_HOME/plugins/agentmesh/bridge.token` (default home `~/.paseo`). Keep the token private. See [service publication](docs/architecture/design.md#32-static-service-publication-agentmesh-nodeyaml) for details.
 
@@ -106,8 +108,6 @@ To find advertised egress destinations, use `mesh_discover_peers` with `{"type":
 - [Distributed software delivery](docs/architecture/design.md#43-distributed-software-delivery) — Post-release designs in dependency order.
   - [Planning and staffing](docs/specs/sdlc-planning-and-staffing.md) ([#20](https://github.com/yaurora/agentmesh/issues/20))
   - [Quality gates](docs/specs/sdlc-quality-gates.md) ([#21](https://github.com/yaurora/agentmesh/issues/21))
-  - [Delivery and incidents](docs/specs/sdlc-delivery-and-incidents.md) ([#22](https://github.com/yaurora/agentmesh/issues/22))
-  - [Engineering memory](docs/specs/sdlc-engineering-memory.md) ([#23](https://github.com/yaurora/agentmesh/issues/23))
 - [Product Requirements Document (PRD)](docs/product/prd.md) — Goals, non-goals, user journeys, functional/non-functional requirements, and phased milestones.
 - [Architecture & Technical Design](docs/architecture/design.md) — System topology, wire protocols, `HostRuntimeAdapter` contracts, Paseo plugin wiring, failure modes, and security model.
 - [Architecture Decision Records](docs/adr/)

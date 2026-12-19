@@ -1,5 +1,7 @@
 # Verify acceptance criteria with independent review and distributed QA
 
+**Scope under [ADR-0013](../adr/0013-mesh-product-boundary.md).** Mesh runs supplied checks and reports evidence tied to the attempt and revision. The caller determines which requirements that evidence covers. The broader workflow below is retained for reference.
+
 ## Problem Statement
 
 When an agent says sign-in is complete, I still need to know which revision it tested, whether token invalidation failed, who reviewed the change and whether anyone ran the mobile flow. A green run from yesterday can hide a regression introduced during integration. Repeated repair attempts can spend the budget without fixing the failure.

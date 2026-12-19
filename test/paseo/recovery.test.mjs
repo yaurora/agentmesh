@@ -46,7 +46,7 @@ test("recovery requires reviewing the destination and reconciling effects again 
     "react-native": { Text: "Text", Pressable: "Pressable", View: "View" },
     "@getpaseo/plugin/client/ui": { ScrollView: "ScrollView", SettingsInput: "SettingsInput" },
     "@getpaseo/plugin/client": {
-      useWorkspace: (id, select) => select({ id, name: "Workspace" }),
+      useWorkspace: (id, select) => select({ projectId: "alpha", id, name: "Workspace" }),
       useSubscription: (_, input, onEvent) => { push = onEvent; return { status: "live" }; },
       useRpc: contract => async input => {
         assert.equal(contract.name, "mesh.recovery");
@@ -283,16 +283,12 @@ async function recoverWorker(t, mode) {
   }
   await c.server.hook("agent.turn.after", { agent: agents[1], outcome: { kind: "completed" } });
   await t.waitFor(async () => assert.equal((await execute("mesh_run_status", { runId })).completed, 1));
-  const result = await a.server.rpc("mesh.knowledge", { action: "inspect", projectId: "alpha", runId });
-  assert.equal(result.metrics.find(metric => metric.id === "recovery").value, 1);
   const task = (await execute("mesh_run_status", { runId })).tasks[0];
   assert.equal(task.currentPeer, destination.peerId);
   assert.deepEqual(task.attempts.map(a => a.state), ["failed", "completed"]);
   assert.equal(task.attempts[0].retired, true);
   assert.ok(!task.attempts[1].retired);
   const inspect = () => a.server.rpc("mesh.quality", { action: "inspect", runId });
-  const preview = () => a.server.rpc("mesh.release-preview", { runId, revision });
-  assert.equal((await preview()).status, "unverified");
   const missing = await inspect();
   assert.equal(missing.ready, false);
   if (!portable) return assert.match(missing.reason, /clean/);
@@ -300,12 +296,11 @@ async function recoverWorker(t, mode) {
   await git("-C", repo, "fetch", "-q", fresh, "HEAD");
   const evidence = await inspect();
   assert.equal(evidence.ready, false);
-  assert.equal((await preview()).status, "blocked");
   const verdict = { action: "passed", runId, candidateDigest: evidence.candidateDigest,
     revision: evidence.revision, criterionId: evidence.criteria[0].id };
   assert.equal((await a.server.rpc("mesh.quality", verdict)).ready, true);
   await assert.rejects(a.server.rpc("mesh.quality", verdict));
-  assert.equal((await preview()).status, "verified");
+  assert.equal((await a.server.rpc("mesh.run-result", { runId, revision })).verified, true);
 }
 
 test("an operator can review and confirm a failed local lead without transferring approval or agent tools", async t => {

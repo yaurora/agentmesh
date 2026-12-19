@@ -1,58 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { act, createElement as h } from "react";
-import { create } from "react-test-renderer";
-import * as query from "@tanstack/react-query";
-import { entry, serverHost } from "./host.mjs";
+import { act } from "react";
+import { serverHost } from "./host.mjs";
 import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
-
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-query.notifyManager.setScheduler(queueMicrotask);
-
-function clientHost(t, invoke) {
-  const contribute = entry("index.client.tsx", {
-    "@tanstack/react-query": query,
-    "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
-    "@getpaseo/plugin/client/ui": { SidebarRow: "SidebarRow", ScrollView: "ScrollView", Icon: "Icon",
-      Modal: Object.assign(({ open, children }) => open ? children : null, { Content: "ModalContent" }),
-      useToast: () => ({ error: assert.fail, show: () => {} }),
-    },
-    "@getpaseo/plugin/client": {
-      useSubscription: () => ({ status: "live" }),
-      usePaseo: () => ({ agents: { list: async () => ({
-        entries: [{ agent: { id: "lead", title: "Captain", provider: "codex", workspaceId: "ws", status: "idle" } }],
-        pageInfo: { hasMore: false },
-      }) } }),
-      useRpc: contract => async input => contract.output.parse(await invoke(contract.name, input)),
-    },
-  });
-  const screens = new Map();
-  const items = new Map();
-  const add = map => item => {
-    map.set(item.id, item);
-    return () => map.delete(item.id);
-  };
-  const dispose = contribute({ addComposerItem: () => () => {}, onNotificationOpen: add(items), addWorkspacePanel: add(items), addComposerPillItem: add(items), addSettingsScreen: () => () => {}, addScreen: add(screens), addSidebarHeaderItem: add(items) });
-  const client = new query.QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  let root;
-  t.after(async () => {
-    await act(async () => root?.unmount());
-    dispose();
-    client.clear();
-    assert.equal(screens.size + items.size, 0);
-  });
-  return {
-    screens, items,
-    async render(Component, props) {
-      const element = h(query.QueryClientProvider, { client }, h(Component, props));
-      await act(async () => {
-        if (root) root.update(element);
-        else root = create(element);
-      });
-      return root;
-    },
-  };
-}
+import { clientHost, props, visible, expectText, press } from "./client-host.mjs";
 
 test("the Mesh sidebar row opens its registered screen and tracks selection", async t => {
   const host = clientHost(t, assert.fail);
@@ -68,31 +19,6 @@ test("the Mesh sidebar row opens its registered screen and tracks selection", as
   await host.render(item.Component, { currentScreen: route, openScreen });
   assert.equal(row.props.active, true);
 });
-
-const props = compact => ({
-  host: { id: "laptop", label: "Laptop" },
-  layout: { platform: compact ? "ios" : "web", compact },
-  theme: { colors: { surface0: "#111", surface1: "#222", surface2: "#333", border: "#444",
-    foreground: "#fff", foregroundMuted: "#bbb", accent: "#acd", statusSuccess: "#9d8",
-    statusWarning: "#ed8", statusDanger: "#f88" } },
-});
-
-const visible = view => view.root.findAllByType("Text").map(node => node.children.join("")).join(" ");
-async function expectText(t, view, pattern) {
-  await t.waitFor(async () => {
-    await act(async () => { await new Promise(resolve => setImmediate(resolve)); });
-    assert.match(visible(view), pattern);
-  }, { timeout: 1000 });
-}
-
-async function press(view, label) {
-  await act(async () => {
-    const button = view.root.findAllByType("Pressable").find(node =>
-      node.props.accessibilityLabel === label || node.findAllByType("Text").some(text => text.children.join("") === label));
-    assert.ok(button, label);
-    await button.props.onPress();
-  });
-}
 
 test("the screen reads verified services through the server entry and the local node", { skip: process.platform === "win32" }, async t => {
   const node = await startNode(t, "unix");
@@ -125,11 +51,12 @@ test("wide and compact Mesh screens show the local ID, verified labels and adver
     await press(view, "Machines");
     await expectText(t, view, /builder/);
     if (!visible(view).includes("team=dev")) await press(view, "Details");
-    if (!visible(view).includes("local-id")) await press(view, "Connection details");
-    assert.match(visible(view), /local-id/);
     assert.doesNotMatch(visible(view), /Trust zone|Gateway/);
     assert.match(visible(view), /team=dev/);
     assert.match(visible(view), /a2a:\/\/coding/);
+    await press(view, "Inspect this machine");
+    assert.match(visible(view), /local-id/);
+    await press(view, "Inspect machine · builder");
     assert.ok(view.root.findByType("ScrollView"));
     for (const node of view.root.findAllByType("Text")) {
       assert.ok(node.props.style.color);
@@ -138,7 +65,7 @@ test("wide and compact Mesh screens show the local ID, verified labels and adver
   }
 });
 
-test("Cockpit and Machines surface a blocked discovery with a direct path to Settings on mobile and desktop", async t => {
+test("Overview and Machines surface a blocked discovery with a direct path to Settings on mobile and desktop", async t => {
   const host = clientHost(t, async () => ({ ready: false, peers: [], error: {
     code: "BRIDGE_TOKEN_MISSING", message: "Choose Restore bridge token in Settings to retry discovery.",
   } }));
@@ -146,8 +73,8 @@ test("Cockpit and Machines surface a blocked discovery with a direct path to Set
     const view = await host.render(host.screens.get("mesh").Component,
       { ...props(compact), host: { id: compact ? "phone" : "desktop" } });
     await expectText(t, view, /BRIDGE_TOKEN_MISSING/);
-    for (const tab of ["Cockpit", "Machines", "Overview"]) {
-      if (tab !== "Cockpit") await press(view, tab);
+    for (const tab of ["Overview", "Machines"]) {
+      await press(view, tab);
       assert.match(visible(view), /Restore bridge token/);
       assert.match(visible(view), /Open settings/);
       assert.doesNotMatch(visible(view), /Add a machine|No other machines|Checking mesh/);
@@ -175,6 +102,7 @@ test("the screen distinguishes startup, failure and zero matches across host swi
   data = { ready: true, localPeerId: "three", peers: [] };
   await host.render(screen, { ...props(true), host: { id: "three", label: "Third" } });
   await press(view, "Overview");
+  await press(view, "Machines");
   await expectText(t, view, /No other machines/);
   assert.doesNotMatch(visible(view), /Check mesh policy/);
   data = { ready: true, runtime: "private", localPeerId: "four", peers: [] };
@@ -244,11 +172,10 @@ test("editing the roster and deleting an earlier role preserves the review depen
     view.root.findAllByType("TextInput").filter(item => item.props.accessibilityLabel === label)[index].props.onChangeText(text);
   });
   await press(view, "Overview");
-  await expectText(t, view, /ONLINE/);
-  await expectText(t, view, /Online/);
+  await expectText(t, view, /No project tasks yet/);
   await press(view, "Teams");
   await press(view, "Create team run");
-  await edit("Team goal", "Ship the API");
+  await edit("Run title", "Ship the API");
   await press(view, "Lead agent · Choose an agent in a local workspace");
   await press(view, "Captain · codex");
   await press(view, "Machine · Choose machine");
@@ -299,10 +226,11 @@ for (const compact of [true,false]) test("goal preview, edits and cancel never d
     view.root.findAllByType("TextInput").find(item => item.props.accessibilityLabel === label).props.onChangeText(text);
   });
   await press(view, "Overview");
-  await expectText(t, view, /ONLINE/);
-  await expectText(t, view, /Online/);
-  await press(view, "Plan from a goal");
-  await edit("Team goal", "Guard retries");
+  await expectText(t, view, /No project tasks yet/);
+  await press(view, "Teams");
+  await press(view, "Create team run");
+  await press(view, "Suggest roles");
+  await edit("Run title", "Guard retries");
   await press(view, "Lead agent · Choose an agent in a local workspace");
   await press(view, "Captain · codex");
   await press(view, "Project and base · Choose a shared revision");
@@ -319,4 +247,26 @@ for (const compact of [true,false]) test("goal preview, edits and cancel never d
   assert.equal(calls[1].runId, runId);
   assert.equal(calls[1].roles[0].role, "Engineer");
   assert.ok(calls.every(call => !call.save));
+});
+
+test("personal aliases survive navigation and cancel without changing the verified identity", async t => {
+  const host = clientHost(t, async name => name === "mesh.peers"
+    ? { ready: true, localPeerId: "me", peers: [{ peerId: "builder", labels: {}, services: [{ type: "a2a", name: "coding" }] }] }
+    : { links: [], projects: [], unattended: false, projectsUnavailable: false });
+  const view = await host.render(host.screens.get("mesh").Component, props(false));
+  await press(view, "Machines");
+  await expectText(t, view, /builder/);
+  await press(view, "Rename machine");
+  await act(() => view.root.findByProps({ accessibilityLabel: "Friendly name" }).props.onChangeText("Build Mac"));
+  await press(view, "Save name");
+  await press(view, "Overview");
+  await press(view, "Machines");
+  await press(view, "Inspect machine · Build Mac");
+  await press(view, "Rename machine");
+  await press(view, "Cancel");
+  assert.match(visible(view), /Build Mac/);
+  assert.match(visible(view), /builder/);
+  await press(view, "Rename machine");
+  await press(view, "Use reported name");
+  assert.doesNotMatch(visible(view), /Build Mac/);
 });

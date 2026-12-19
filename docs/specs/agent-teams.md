@@ -13,7 +13,7 @@ Machines in one Paseo app connect automatically; adding a host to the app is the
 ## User Stories
 
 1. As an owner, I want every host in my Paseo app to join my mesh automatically, so that I never repeat a trust decision I already made.
-2. As an owner, I want machines outside my app to stay invisible, so that discovery never exposes or offers anyone else's nodes.
+2. As an owner, I want discovery restricted to my introduced hosts and enrolled workers, so that it never offers anyone else’s nodes.
 3. As an owner, I want to remove a machine from the mesh explicitly, so that losing access is deliberate and reaches every machine.
 4. As an owner, I want each machine to declare its providers, models, tools, skills and hardware, so that I can see where work can run.
 5. As a team lead, I want a dispatch to re-check the receiving machine, so that a stale declaration fails clearly instead of launching a broken session.
@@ -34,18 +34,33 @@ Machines in one Paseo app connect automatically; adding a host to the app is the
 20. As an owner, I want the requested and actual provider and model shown for each attempt, so that I can trust usage and cost figures.
 21. As an owner, I want my `paseo-agent-team` teams imported, so that I do not rebuild them by hand.
 22. As an owner, I want a team edit during a run to leave approved work unchanged, so that a change never silently alters what I approved.
+23. As an owner, I want to rename any node and restore its reported name without changing its verified identity.
+24. As an owner, I want to spot available nodes and manage connections, approved projects and skills from the selected node.
+25. As a lead, I want reusable member profiles and an org chart so I can customize a team without rebuilding it for each project.
+26. As a lead, I want a live graph of tasks, machines and recent exchanges so I can see who is working together and inspect an authorized conversation.
 
 ## Implementation Decisions
 
 ### Machines and capabilities
 
+**Approved Machines view.** Follow the [Machines frames](../design/README.md) and [state rules](mesh-team-redesign.md#product-surfaces). The hub-free spike was retired by ADR-0012. Show local, connected, available and offline states distinctly. Discover within the eligible set. Select a node to inspect identity, connect or disconnect, edit approved project and skill assignments, or explicitly remove it. Discover nodes refreshes the map and focuses a newly available candidate once. Keep the current selection if no new candidate appears. Stage edits to the selected machine’s approved projects and skills together. Cancel discards the draft. Save changes validates the current selection before applying it. When the project list is unavailable, only skills may change. Previously assigned skills that are no longer advertised remain visible for removal. Disconnect retains membership. Removal revokes future exchange and removes the node from the normal map.
+
+Keep friendly names personal to the viewer and keyed by verified peer ID. Apply a saved name consistently across map, roster, live graph and task views. Cancel leaves the prior name intact. Restore uses the reported name. Keep the reported name and verified ID inspectable even for duplicate labels. No label changes the host, route or permissions.
+
 **Hub-free target (Superseded by [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) — see [`02-discovery-enrollment.md`](mesh/02-discovery-enrollment.md) and [`03-pairing-access.md`](mesh/03-pairing-access.md)).** Historical reference below proposed Paseo-app-only transport under rejected [ADR-0011](../adr/0011-hub-free-paseo-collaboration.md). The existing registry and notification flow below remains scoped to already-enrolled machines.
 
 - Follow [ADR-0009](../adr/0009-app-introduced-machines.md). Plugin installations in one app introduce their hosts to each other through the shared app registry and record mesh machines on each host. Fall back to the introduction notification when the registry is unavailable. Never copy daemon passwords, relay keys or pairing links.
-- The bridge admits only mesh machines. Mesh discovery and the Machines view list only mesh machines and the local host.
+- The bridge admits only authorized machines. Showing an eligible discovery candidate never admits it.
 - Each machine publishes a capability manifest to other mesh machines over the authenticated mesh. It contains OS, architecture, hardware labels, providers with readiness, models and modes, named tools and skills, repository IDs it has bound, and current session load. It never contains local paths, credentials or project names that are not bound to a team assignment. Refresh it on change and on reconnect; show its age when stale.
 
 ### Teams and members
+
+**Approved Teams target.** The [final design](../design/README.md) defines the experience. Start from a template or choose library members. Preview the roster and repository choices before explicitly creating the team. A member edit must use the revision observed when editing began. Reject a changed revision and keep the draft for inspection. Org chart is the default. Compact layouts preserve relationships with an expandable hierarchy and inline inspection.
+
+- Build and inspect the org chart. Select a member to customize their role and reporting relationship within the team.
+- Define reusable profiles in the member library with a name, avatar, role, optional technology focus, skills, tools, role prompt and memory instructions.
+- Keep project memory scoped to the authorized project. Adding a profile to a second team does not transfer private history, bypass tool approval or mutate a pinned run.
+- In the live graph, show each member’s current task and executing machine. Show who exchanged messages, in which direction and when. Keep communication distinct from reporting lines. Label the time window and distinguish stale, idle and active work. Only observed, authorized exchanges create arrows. Selecting a member shows recent exchanges and opens the corresponding native chat.
 
 - Follow [ADR-0008](../adr/0008-persistent-agent-teams.md). A team record holds its name, members, the lead member, each member's report line, process stages, default tools and skills, team memory and project assignments.
 - A member holds a name, instructions, an ordered list of allowed provider, model and effort choices, a launch mode policy, required tools and skills, member memory, the member it reports to, a placement rule and a concurrency limit.
@@ -106,7 +121,7 @@ Use both existing seams and test through public team, placement, dispatch and tr
 
 ## Out of Scope
 
-Meshes spanning several owners; discovering or connecting machines outside the app; projects without Git; several roles sharing one checkout; keeping `paseo-agent-team` files in sync; a consensus service; recalling data from removed machines; changes to native host pairing; and Orca adapters.
+Meshes spanning several owners; discovery outside the owner’s enrolled network; projects without Git; several roles sharing one checkout; keeping `paseo-agent-team` files in sync; a consensus service; recalling data from removed machines; changes to native host pairing; and Orca adapters.
 
 ## Further Notes
 

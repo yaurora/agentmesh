@@ -22,7 +22,7 @@ export function entry(file, modules, platform = process.platform, arch = process
   if (ui) modules = {
     ...modules,
     "@getpaseo/plugin/client/ui": { Icon: "Icon", ProviderIcon: "ProviderIcon", TextInput: "TextInput", ...ui },
-    "@getpaseo/plugin/client": { useAgent: () => null, ...modules["@getpaseo/plugin/client"] },
+    "@getpaseo/plugin/client": { useWorkspaceLayout: () => ({ open: denied }), useAgent: () => null, useSettings: () => ({ status: "loading" }), ...modules["@getpaseo/plugin/client"] },
   };
   const load = name => Object.hasOwn(modules, name) ? modules[name] : require(name);
   new Function("module", "require", result.outputFiles[0].text)(module, load);
@@ -123,6 +123,7 @@ export async function serverHost(t, dataDir, options = {}) {
   }
   return {
     alerts,
+    hasRpc: name => rpcs.has(name),
     async subscribe(name, receive) {
       const { contract, handler } = rpcs.get(name);
       const controller = new AbortController();

@@ -1,8 +1,12 @@
 # Product acceptance and behavior specifications
 
-**Scope: the entire [PRD](../product/prd.md) and its linked product specifications.** This is the acceptance contract, not a test report. The [Gherkin features](bdd/) define Given/When/Then examples. Only the PL-02 simulated cases currently have [executable bindings](../../test/acceptance/discovery.mjs). Parsing a feature, compiling its examples or passing an unrelated test does not verify behavior.
+**Mesh boundary.** [ADR-0013](../adr/0013-mesh-product-boundary.md) governs the [PRD](../product/prd.md) and linked scenarios. Directly delegate an authorized task to an eligible peer without SpecWeft, a project standard or a persistent team. Inspect the attempt, tested revision and results. Missing required execution evidence must block a successful verdict. A passing check alone makes no claim about coverage of a changed requirement.
+
+**Scope: the entire [PRD](../product/prd.md) and its linked product specifications.** This is the acceptance contract, not a test report. The [Gherkin features](bdd/) define Given/When/Then examples. The [discovery bindings](../../test/acceptance/discovery.mjs) cover simulated PL-02. The [Pulse Mesh bindings](../../test/acceptance/pulse-mesh.mjs) cover the seven SDK examples tagged `@paseo` in [pulse-mesh.feature](bdd/pulse-mesh.feature). Parsing a feature, compiling its examples or passing an unrelated test does not verify behavior.
 
 Run `npm run acceptance -- PL-02:core PL-02:paseo` for the discovery harness. The runner expands all features and writes `dist/acceptance.json` with a separate result per example and evidence environment. It records the source revision (including a dirty marker), a SHA-256 of the harness inputs and compiled core, platform, Node and SDK versions, date and observations. The OS names in the core examples are synthetic provider labels, not live platform tests. The Paseo harness uses the SDK host, public peers RPC and discovery tool; it is not an app transport trial.
+
+Run `npm run acceptance -- UI-01:paseo UI-02:paseo UI-07:paseo UI-08:paseo` for the executable UI subset. It uses the bundled plugin entry, simulated host registrations and React renderer. It checks sidebar entry, both navigation layouts, Explorer registration, both machine inspection layouts and entry to rename. These seven examples exercise the local plugin. The separate `@visual` observations require a human, including checks of writes, event history and approval effects against the appropriate authoritative record.
 
 A selector is a criterion, optionally followed by a colon and evidence tag. All requested rows must be present and pass. Unknown selectors, unbound steps, blocked, failed, stale and missing evidence fail the requested gate. Results are recomputed, never imported from prior runs. `npm run acceptance -- PL-02` also requires real platforms. Without selectors the inventory gate requests every row (even deferred examples); it is intentionally incomplete, not the v1 release decision.
 
@@ -72,22 +76,22 @@ Apply the [project workflow](../../AGENTS.md#requirements-and-branch-completion)
 
 ### Delivery Anchor and autonomous failover (ADR-0012 — Phase 1 live-verified; Phase 2 `#82`–`#84` target)
 
-*Target gates under [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md). Phase 1 (`16` Anchor tools) is live two-Mac S1–S7 verified at `44a2300` ([Step 1D evidence](../architecture/design.md#step-1d-live-two-mac-chaos-evidence-2026-12-17)); Phase 2 (`#82`–`#84`, target `19` Anchor tools, D1–D4) is a confirmed design target with Step 2A (`#82`) in progress (not yet implemented or live-verified), and Phase 3 gates remain open. Not yet bound into `docs/specs/bdd/*.feature` so the current 56-criterion BDD inventory stays unchanged.*
+*Target gates under [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md). Phase 1 (`16` Anchor tools) is live two-Mac S1–S7 verified at `44a2300` ([Step 1D evidence](../architecture/design.md#step-1d-live-two-mac-chaos-evidence-2026-12-17)); Phase 2 (#82–#84, 19 Anchor tools) is implemented locally. Live two-Mac and visual checks are pending. Phase 3 gates remain open.*
 
 - **Phase 1 — Delivery Anchor & Stock `google/agentmesh` `v0.4.0` Compatibility (live-verified `44a2300`):**
   - Always-On Delivery Anchor co-located with `agentmesh-one` persists authoritative Goal/Run/Task/Attempt state, monotonic fencing epochs, and heartbeat leases across worker/app restarts (`S6`).
   - Stock `v0.4.0` compatibility mode (`X-Peer-Id` + Anchor-signed lease/epoch tokens + durable `(sender, requestId)` deduplication) operates without `patches/agentmesh-node-peer-binding.patch` (`S1`).
   - Off-device Git milestone refs (`refs/agentmesh/<run>/<task>/<attempt>`) and `<512 KiB` SHA-256 artifact chunks survive worker disconnect below upstream `#1091`'s 1 MiB ceiling (`S2`, `S3`), with Class A failover and Class B pre-approval/anti-replay guardrails verified (`S3`–`S5`).
-- **Phase 2 — Autonomous Verification, Bounded Repair & Cockpit UI (`#82`–`#84`; target, not yet implemented or live-verified):**
-  - **Step 2A (`#82`, in progress):** Anchor expands from `16` to `19` MCP tools (`anchor_claim_verification`, `anchor_submit_verdict`, `anchor_list_workers`); `LeaseToken.role` (`execution | verification`) fences execution vs. verification leases; Watchdog expires `verifying` leases; D2 `prefer_different_peer` selects `verifierPeerId !== producerPeerId` when another eligible peer is online (or annotates `same_peer_fresh_worktree` on sole-worker fallback; optional `strict_different_peer`); D3 enforces `maxRepairRounds = 2` independently of `maxAttempts = 3` (capped at `(maxRepairRounds + 1) * maxAttempts` within `maxWallClockMs`); and `anchor_resolve_escalation` handles all 5 escalation kinds (`budget_exhausted`, `business_ambiguity`, `policy_conflict`, `class_b_approval`, `result_review`).
-  - **Step 2B (`#83`, blocked by `#82`):** Paseo Bridge runs D1 `hybrid` isolated-worktree verification (`argv` commands with `shell: false` and Git hooks disabled, plus optional independent agent review; `command_only`/`agent_only` supported) and exposes Cockpit evidence/worker RPCs.
-  - **Step 2C (`#84`, blocked by `#83`):** Paseo `MeshScreen` adopts D4 `cockpit_tab` (`Cockpit | Overview | Teams | Machines | Settings`), `{ goalId, escalationId }` notification deep links, 5-kind exception inbox actions, and `settings.tsx` Anchor configuration / local identity inspection across desktop and compact layouts.
+- **Phase 2 — Autonomous Verification, Bounded Repair & Cockpit UI (`#82`–`#84`, implemented locally, live verification pending):**
+  - **Step 2A (`#82`):** Anchor expands from `16` to `19` MCP tools (`anchor_claim_verification`, `anchor_submit_verdict`, `anchor_list_workers`); `LeaseToken.role` (`execution | verification`) fences execution vs. verification leases; Watchdog expires `verifying` leases; D2 `prefer_different_peer` selects `verifierPeerId !== producerPeerId` when another eligible peer is online (or annotates `same_peer_fresh_worktree` on sole-worker fallback; optional `strict_different_peer`); D3 enforces `maxRepairRounds = 2` independently of `maxAttempts = 3` (capped at `(maxRepairRounds + 1) * maxAttempts` within `maxWallClockMs`); and `anchor_resolve_escalation` handles all 5 escalation kinds (`budget_exhausted`, `business_ambiguity`, `policy_conflict`, `class_b_approval`, `result_review`).
+  - **Step 2B (`#83`):** Paseo Bridge runs D1 `hybrid` isolated-worktree verification (`argv` commands with `shell: false` and Git hooks disabled, plus optional independent agent review; `command_only`/`agent_only` supported) and exposes Cockpit evidence/worker RPCs.
+  - **Step 2C (`#84`):** Paseo follows amended D4 (Overview, Teams, Machines, Settings and Mesh tasks in Explorer), `{ goalId, escalationId }` notification deep links, 5-kind exception inbox actions, and `settings.tsx` Anchor configuration / local identity inspection across desktop and compact layouts.
 - **Phase 3 — Multi-Node Admission & Class B `egress://` Hardening (target, not yet implemented):**
   - Class B mutations (PRs, merges, deploys) enforce Anchor epoch, short-lived attenuated Biscuit credentials, and `egress://` policy end-to-end; non-Paseo `acp://` headless workers and `a2a://` experts join the owner's mesh alongside Paseo app-introduced hosts.
 
 ### First-use zero-terminal onboarding & P0-first gates (Target)
 
-*Target criteria for [PRD FR-8.3](../product/prd.md#fr-8-setup-config-generation--diagnostics), [ADR-0012 addendum](../adr/0012-delivery-anchor-and-autonomous-failover.md#addendum-default-temporary-first-use-network-2026-12-18), and the [revised roadmap](../product/prd.md#revised-p0-first-delivery-roadmap-target), keeping the 56-criterion BDD inventory unchanged. Distinguish target behavior from observed runs: current sole-Anchor outage blocks authoritative takeover, a separate stock four-peer loopback lab probe saw a pre-attached second router and Anchor survive producer + `agentmesh-one` loss in Epoch 2 followed sequentially after completion by HTTP `502` on a pinned read when closing the only Anchor and its node (no full-host live proof), `44a2300` Step 1D verified an independent Anchor across worker crashes, and `50257321781` verified Git preview startup.*
+*Target criteria for [PRD FR-8.3](../product/prd.md#fr-8-setup-config-generation--diagnostics), [ADR-0012 addendum](../adr/0012-delivery-anchor-and-autonomous-failover.md#addendum-default-temporary-first-use-network-2026-12-18), and the [revised roadmap](../product/prd.md#revised-p0-first-delivery-roadmap-target), keeping the 58-criterion BDD inventory unchanged. Distinguish target behavior from observed runs: current sole-Anchor outage blocks authoritative takeover, a separate stock four-peer loopback lab probe saw a pre-attached second router and Anchor survive producer + `agentmesh-one` loss in Epoch 2 followed sequentially after completion by HTTP `502` on a pinned read when closing the only Anchor and its node (no full-host live proof), `44a2300` Step 1D verified an independent Anchor across worker crashes, and `50257321781` verified Git preview startup.*
 
 - P0 (Single-host/loopback baseline, observed `2026-12-18`): Verified SDK boundaries, digest-pinned node acquisition, loopback bootstrap/join, and signed V2/error gates, keeping no-paid-service, no-mandated-provider, and no-public-network bounds intact while leaving protocol selection open. In the `2026-12-18` [four-peer loopback experiment](../architecture/design.md#47-first-use-zero-terminal-onboarding--p0-first-boundaries-target), a peer restored Milestone 2 from its own disk after the sole Anchor stopped. The receipt grants no authority. Physical host loss remains untested.
 - P1–P3 (Automated single-host proof, target — local macOS `arm64` `0.21.3` empty-profile self-start passed in [design.md §4.7](../architecture/design.md#47-first-use-zero-terminal-onboarding--p0-first-boundaries-target), local signing-key rotation recovery passed in isolation. Physical address change plus rotation, remote pairing, other platforms, and full `P0`/two-Mac gates open, `3fd2627` preview external): Verifies seeded catalog-only policy, install-only automatic ordinary-computer local private network start, no LAN IP pinning, `MS04-07` authenticated missed-rotation continuity, external-default isolation (no replacement of existing trust records or network substitution), lease-expiry stops without grace-period execution, ownership + process start-identity checks on uninstall, five separated trust checks, cross-host Class B records, third-party outage diagnostics across five Cockpit tabs, ADR-0009 relationship-only pairing, and first task completion.
@@ -95,9 +99,9 @@ Apply the [project workflow](../../AGENTS.md#requirements-and-branch-completion)
 - V2–V7 / P6 (Post-P4 live verification): Executes live Step 2D scenarios and rollout after P0–P4 while keeping ADR-0012 continuity, epochs/leases, and simulated vs. live evidence boundaries intact.
 - Decisive whole-host loss gate (Separate — required to claim decentralized survivability, zero ordering dependency relative to P4 or V2–V7): Simultaneously kill the physical host running creator, enrollment/control, sole original router, original Anchor, and milestone store. Authorized surviving peers holding cross-domain `recoverable` data (verified via independent restoration without original disk), trusted network, decision capability, and an eligible executor continue automatically from the last confirmed milestone and verify independently of original host/disk without user reconfiguration, reject returning stale-owner overwrites, block dual-side authorization under partition, avoid unilateral election, and keep cross-host Class B effects fenced.
 
-### Modular target acceptance outside the legacy 56-criterion BDD inventory (`MS01`–`MS10`)
+### Modular target acceptance outside the executable BDD inventory (`MS01`–`MS10`)
 
-*69 observable `positive` and `negative` acceptance cases (`MS01-01`..`MS10-07`) live in [the modular spec map](mesh/README.md) outside the legacy 56-criterion BDD inventory (`bdd/*.feature` unchanged, and legacy package tests do not prove `MS` contracts). Pre-authorized offline local candidate work (`MS08-05`, `MS10-07`) and whole-host loss takeover (`MS08-01`) remain planned future capabilities (not implemented), and 3 voters with 2 agreeing serves strictly as an illustrative crash-fault topology.*
+*69 observable `positive` and `negative` acceptance cases (`MS01-01`..`MS10-07`) live in [the modular spec map](mesh/README.md) outside the executable BDD inventory (`bdd/*.feature` unchanged, and legacy package tests do not prove `MS` contracts). Pre-authorized offline local candidate work (`MS08-05`, `MS10-07`) and whole-host loss takeover (`MS08-01`) remain planned future capabilities (not implemented), and 3 voters with 2 agreeing serves strictly as an illustrative crash-fault topology.*
 
 - [01-runtime.md](mesh/01-runtime.md) (`MS01-01`..`MS01-06`): Trusted release install, pre-enrollment runtime health (`503` `/readyz` allowed pre-enrollment), durable identity, ownership + process start-identity stop, update/rollback continuity.
 - [02-discovery-enrollment.md](mesh/02-discovery-enrollment.md) (`MS02-01`..`MS02-06`): Pre-mesh Paseo hosts vs. authenticated catalog discovery, pre-bootstrap restrictive policy seeding, separated publish/consume/target grants, automatic ordinary-PC private network, authenticated rotation recovery, single-use invites.
@@ -108,7 +112,27 @@ Apply the [project workflow](../../AGENTS.md#requirements-and-branch-completion)
 - [07-checkpoints-replication.md](mesh/07-checkpoints-replication.md) (`MS07-01`..`MS07-07`): Signed causal records, pre-export secret filter, hook-disabled bundle closures, `<512 KiB` multi-chunk transfer, 5 durability states (`saved`, `synced`, `recoverable`, `verified`, `delivered`), independent cross-domain restoration receipt (`MS07-07`).
 - [08-failover-rejoin.md](mesh/08-failover-rejoin.md) (`MS08-01`..`MS08-08`): Movable logical authority, strict lease-expiry stop (grace delays reassignment only), planned offline candidate branch & rejoin review, whole-host loss, stale return fence, post-completion sole-Anchor `502` control.
 - [09-verification-delivery.md](mesh/09-verification-delivery.md) (`MS09-01`..`MS09-07`): Independent pinned verification, bounded repair, review-gated pre-promotion pause, 5 escalations, cross-host Class B intent + receiver/`egress://` fencing (`egress://` target), unknown-result reconciliation blocking auto-replay and blind retry (`MS09-07`).
-- [10-cockpit.md](mesh/10-cockpit.md) (`MS10-01`..`MS10-07`): Five-tab Cockpit across wide/compact layouts, plain status/reason/next action, zero secrets, app close/reopen, `1`/`2`/`3+` expectations, dual-candidate review.
+- [10-cockpit.md](mesh/10-cockpit.md) (`MS10-01`..`MS10-07`): Overview, Teams, Machines and Settings across wide/compact layouts, plain status/reason/next action, zero secrets, app close/reopen, `1`/`2`/`3+` expectations, dual-candidate review.
+
+### Pulse Mesh
+
+[Final canvas](../design/README.md) · [User journeys J5–J7 and FR-11](../product/prd.md#fr-11--pulse-mesh) · [BDD cases](bdd/pulse-mesh.feature)
+
+UI-02 covers Mesh tasks in Paseo Explorer. UI-03 and UI-04 (project standards and drafting) and SD-03 through SD-07 (publication, incidents, knowledge and outcomes) are retired under [ADR-0013](../adr/0013-mesh-product-boundary.md). Their IDs remain reserved. Isolated integration, current checks and holds on unresolved writes remain execution safeguards.
+
+**Mandatory design gate.** For each affected criterion, identify the approved frame, compare the rendered wide and compact layouts, and exercise the interaction through its result. Record the evidence and any differences. A mismatch fails that criterion. Missing evidence leaves it unverified. Either outcome blocks acceptance of the affected UI, even when automated checks pass. Resolve differences in the implementation unless the product owner explicitly approves a revised design. Keep the approved canvas and related requirements in sync.
+
+For #55, record the target UI observations below in addition to the existing release checks. Each row requires the scenarios tagged with its ID. SDK tests do not satisfy human visual review. Use both sizes and both themes, including long labels, focus, text scaling, touch and reduced motion. A design preview provides no runtime evidence.
+
+| ID | PRD | Required observable result |
+| --- | --- | --- |
+| UI-01 | J5, FR-11.1 | One Mesh entry, Overview first, four global destinations in order. Decisions and projects open the right authorized context. No fifth tab, duplicate setup, global goal form or fictitious progress. |
+| UI-02 | J5, FR-11.2 | Exactly one Mesh tasks panel in Explorer. Show only the authorized workspace and project. Keep native files, diff and chat. Opening tasks never scans or drafts repository documents. |
+| UI-05 | J6, FR-10.3, FR-11.3 | Create reusable teams and members, customize role, avatar, optional stack, skills, tools, prompt and memory. Preserve hierarchy, pinned work and isolation. |
+| UI-06 | J6, FR-11.3 | Live shows real assignment and communication evidence with direction and age. Preserve the selected task across wide and compact layouts and protect private messages. |
+| UI-07 | J7, FR-10.1, FR-11.4 | Map shows verified connection states and accessible discovery pulse. Node selection owns connection, disconnection, removal and approved project/skill assignment. |
+| UI-08 | J7, FR-11.4 | Edit, cancel and restore a personal friendly name. Preserve the reported name, verified identity, permissions and routing, including with duplicate labels. |
+| UI-09 | FR-5.3, FR-11.5 | Everyday settings contain agent, tool request policy and notifications. Advanced is collapsed. Saved defaults, validation and explicit consent survive navigation. |
 
 ### Persistent teams
 
@@ -146,17 +170,12 @@ CT-01 through CT-10 match redesign AC1 through AC10, not the independently numbe
 | OP-03 | FR-9.2, FR-9.3 | Both original and approved replacement recovery restore the exact tree once. Uncertain retirement, unresolved effects and stale confirmation block recovery. |
 | OP-04 | FR-9.6 | All eight coordination checks apply: enforce scope and resources, review resolutions, preserve edits, recheck integration, protect restricted details and report actual enforcement. |
 
-### Distributed delivery — [delivery.feature](bdd/delivery.feature)
+### Distributed execution — [delivery.feature](bdd/delivery.feature)
 
 | ID | PRD §2 and FR-9 | Pass condition |
 | --- | --- | --- |
-| SD-01 | Planning and staffing | Map each requirement to work and checks. Preview has no effects; enforce capacity, limits, dependency order and renewed approval for changes. |
+| SD-01 | Task placement | Preview caller-supplied work without side effects. Enforce capacity, limits, dependency order and renewed approval for changes. |
 | SD-02 | Independent verification | Required cells remain distinct. Invalid provenance cannot pass; only authorized bounded repairs consume allowance. Fresh verdicts are reproducible. |
-| SD-03 | Integration and delivery | Verify the combined revision; each external write requires distinct current authority and a reconciled receipt or explicit unresolved outcome. |
-| SD-04 | Incidents | Missing health is unknown; regressions pause promotion. Link sanitized reproduction to corrective work without implicit rollback. |
-| SD-05 | Engineering memory | Only scoped, reviewed, current excerpts reach authorized recipients. Revoked knowledge cannot influence suggestions or expose hidden counts. |
-| SD-06 | Outcomes | All nine measures match the [defined populations](sdlc-engineering-memory.md#define-outcomes-before-comparing-agents) after replay, including failed spend, empty denominators and exclusions. |
-| SD-07 | End-to-end acceptance | Trace one requirement through two repositories, independent review, failed and repaired checks, actual artifact and lesson. Missing mobile proof blocks delivery. |
 
 ### Release and non-functional gates — [release.feature](bdd/release.feature)
 
@@ -179,13 +198,11 @@ Each number or inclusive range below refers to the source's numbered user storie
 
 | Source | Story numbers → acceptance IDs |
 | --- | --- |
-| [Persistent teams](agent-teams.md) | 1–3 → TM-07, HF-01, HF-02, HF-03, HF-08; 4–5 → TM-01, TM-03; 6–9 → TM-02, TM-06; 10–13 → TM-03; 14–15 → TM-04, TM-03; 16–17 → TM-05; 18 → TM-04; 19–20 → TM-06, CT-09; 21–22 → TM-02 |
-| [Redesign](mesh-team-redesign.md) | 1–5 → CT-01, SD-01; 6 → CT-02; 7–9 → CT-09, OP-01; 10–11 → CT-04, OP-02; 12–13 → CT-02, CT-05; 14 → CT-06; 15 → CT-07; 16 → CT-08; 17 → CT-09 |
+| [Persistent teams](agent-teams.md) | 1–3 → TM-07, HF-01, HF-02, HF-03, HF-08; 4–5 → TM-01, TM-03; 6–9 → TM-02, TM-06; 10–13 → TM-03; 14–15 → TM-04, TM-03; 16–17 → TM-05; 18 → TM-04; 19–20 → TM-06, CT-09; 21–22 → TM-02; 23 → UI-08; 24 → UI-07; 25 → UI-05; 26 → UI-06 |
+| [Redesign](mesh-team-redesign.md) | 1–5 → CT-01, SD-01; 6 → CT-02; 7–9 → CT-09, OP-01; 10–11 → CT-04, OP-02; 12–13 → CT-02, CT-05; 14 → CT-06; 15 → CT-07; 16 → CT-08; 17 → CT-09; 18 → UI-01; 19 → UI-09 |
 | [Live graph](live-agent-team-graph.md) | 1–10 → OP-01, TM-03, TM-06; 11–17 → OP-01, PL-05; 18 → OP-01, OP-03; 19–21 → OP-01, RL-03 |
 | [Interrupted recovery](interrupted-task-recovery.md) | 1 → PL-05, HF-05; 2–8 → OP-02, CT-04; 9–14 → OP-03, CT-05; 15–20 → OP-03, CT-08; 21–22 → OP-02, OP-03; 23 → OP-01; 24 → OP-02 |
-| [Coordination](cross-session-coordination.md) | 1–10 → OP-04; 11–16 → OP-04, SD-01; 17–21 → CT-11, OP-04; 22–23 → CT-05, OP-03; 24–26 → SD-03, OP-04; 27–29 → OP-04 |
+| [Coordination](cross-session-coordination.md) | 1–10 → OP-04; 11–16 → OP-04, SD-01; 17–21 → CT-11, OP-04; 22–23 → CT-05, OP-03; 24–26 → CT-08, OP-04; 27–29 → OP-04 |
 | [Distributed state](distributed-team-state.md) | 1–10 → CT-10; 11–12 → CT-10, HF-08; 13–15 → CT-10 |
 | [Planning](sdlc-planning-and-staffing.md) | 1–8 → SD-01, CT-01; 9–10 → SD-01, OP-04; 11–13 → SD-01, TM-03; 14–16 → SD-01, CT-11 |
 | [Quality](sdlc-quality-gates.md) | 1–10 → SD-02, CT-09; 11–13 → SD-02; 14–16 → SD-02, CT-09 |
-| [Delivery and incidents](sdlc-delivery-and-incidents.md) | 1–10 → SD-03; 11 → SD-03, CT-08; 12–16 → SD-04, SD-07 |
-| [Memory and outcomes](sdlc-engineering-memory.md) | 1–7 → SD-05; 8–16 → SD-06, CT-09; 17 → SD-05, SD-07 |

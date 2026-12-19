@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import type { ReleaseCoordinator } from "../delivery/release.js";
+import type { PendingEffects } from "./pending-effects.js";
 import type { TeamRun } from "./runs.js";
 import type { MeshTaskRecord } from "./store.js";
 
 interface Output {
-  pendingEffect?: ReturnType<ReleaseCoordinator["pendingEffect"]>;
+  pendingEffect?: ReturnType<PendingEffects["pendingEffect"]>;
   reviewDigest?: string;
   outputHead?: string;
   acceptedHead?: string;
@@ -13,14 +13,14 @@ interface Output {
 // Component inspection is scoped to a dependency closure. Combined acceptance
 // still requires the separate QualityGates decision over the entire candidate.
 export function evaluateOutputs(run: TeamRun, latest: (id: string) => MeshTaskRecord | undefined,
-    releases: ReleaseCoordinator, allowed: readonly string[]) {
+    effects: PendingEffects, allowed: readonly string[]) {
   const outputs = new Map<string, Output>();
   function evaluate(task: TeamRun["tasks"][number]): Output {
     const previous = outputs.get(task.id);
     if (previous) return previous;
     const inputs = task.requires.map(id => evaluate(run.tasks.find(t => t.id === id)!));
     const row = latest(task.id);
-    const pendingEffect = releases.pendingEffect(run.id, task.projectId) ??
+    const pendingEffect = effects.pendingEffect(run.id, task.projectId) ??
       inputs.find(input => input.pendingEffect)?.pendingEffect;
     const result: Output = { pendingEffect };
     outputs.set(task.id, result);

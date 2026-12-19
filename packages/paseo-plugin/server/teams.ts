@@ -10,7 +10,7 @@ import type { registerBridge } from "./bridge";
 type Runtime = ReturnType<typeof registerBridge>;
 const TEAMS_SCOPE = "scope:teams";
 
-function projectTeams(replica: TeamStateReplica) {
+export function projectTeams(replica: TeamStateReplica) {
   const view = replica.view(TEAMS_SCOPE);
   const teams: PersistentTeam[] = [];
   for (const [entityId, fieldMap] of view.fields.entries()) {
@@ -50,6 +50,20 @@ export function registerTeams(server: PluginServerContext, runtime: Runtime) {
     runtime.host.capture(paseo);
     const replica = await runtime.ensureTeamState();
     const id = input.id ?? `team-${randomUUID().slice(0, 8)}`;
+    const current = projectTeams(replica).teams.find(t => t.id === id);
+    if (current?.revision !== input.expectedRevision) throw new Error("Team changed. Review the latest revision.");
+    const roster = new Map(input.members.map(m => [m.id, m]));
+    if (roster.size !== input.members.length || !roster.has(input.leadMemberId) || roster.get(input.leadMemberId)?.reportsTo)
+      throw new Error("Choose one lead and distinct members.");
+    for (const member of input.members) {
+      const visited = new Set<string>();
+      let manager = member.reportsTo;
+      while (manager) {
+        if (!roster.has(manager) || visited.has(manager)) throw new Error("Invalid reporting line.");
+        visited.add(manager);
+        manager = roster.get(manager)?.reportsTo;
+      }
+    }
     const entityId = `team:${id}`;
     const fields: Array<[string, unknown]> = [
       ["slug", input.slug],
@@ -62,6 +76,7 @@ export function registerTeams(server: PluginServerContext, runtime: Runtime) {
       ["members", input.members],
     ];
     for (const [field, value] of fields) {
+      if (current && JSON.stringify(current[field as keyof PersistentTeam]) === JSON.stringify(value)) continue;
       await replica.append({
         scope: TEAMS_SCOPE,
         kind: "team-field",

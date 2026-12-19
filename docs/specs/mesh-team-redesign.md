@@ -14,7 +14,7 @@ The test of the redesign is whether I can shut down a machine mid-run and return
 
 ## Solution
 
-A **run** is the durable record of a goal. **Teams** is where I plan, follow and finish it. Agents and machines can change during a run. The run keeps the relationship between each decision, deliverable, owner and check. A machine contributes only capabilities its owner chooses to share.
+A **run** is the durable record of a goal. Teams shows the agents and work behind a run when a team is used. Direct delegation is independent of team setup and project milestones under [ADR-0013](../adr/0013-mesh-product-boundary.md). Agents and machines can change during a run. The run keeps the relationship between each decision, deliverable, owner and check. A machine contributes only capabilities its owner chooses to share.
 
 ### Example — fix duplicate checkout charges
 
@@ -36,7 +36,7 @@ For example, a blocked card can read **Linux regression test · Waiting for back
 
 ### Approved interaction design
 
-Use five primary destinations led by **Cockpit**, followed by **Overview**, **Teams**, **Machines**, and **Settings** ([ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md), [`10-cockpit.md`](mesh/10-cockpit.md) — expanding the legacy four-destination layout). Keep **Plan**, **Live** and **Result** inside the same run in Teams. Open recovery from the affected task or decision. Preserve the selected task when switching perspectives or returning from inspection.
+Follow the [approved Pulse Mesh canvas](../design/README.md). Use four primary destinations in order — **Overview**, **Teams**, **Machines** and **Settings**. Overview is the global cockpit. Do not add a fifth primary tab, duplicate the host header, repeat management controls across destinations or build a second chat. Keep Plan, Live and Result within the selected run inspector. Open recovery from the affected task or decision. Preserve the selected task when switching perspectives or returning from inspection.
 
 On wide screens, place the team graph beside the selected member’s inspector. On compact screens, show the same relationships as a linked hierarchy with inline inspection. Lead with the goal, the next decision and the last confirmed update. Count verified deliverables against the total. Use a milestone when finer progress is unknown. The prototype’s sample roster, progress bars, simulation controls and isolation events are illustrative.
 
@@ -44,21 +44,23 @@ On wide screens, place the team graph beside the selected member’s inspector. 
 
 | Surface | What the user sees and can do |
 | --- | --- |
-| Overview | Start with a goal or resume an existing run. Show decisions needing input first, then active outcomes, recent results and any loss of recovery coverage. Each item opens the affected task or plan. |
-| Machines | Use an interactive map centered on the local host. Select a machine to inspect its services and access. Use the [connection and trust states](#machine-connection-and-trust) for each pair. Guide enrollment, show verified identity and capabilities, distinguish unavailable discovery from an empty result, and explain why a host cannot take a role. Keep optional native pairing separate from sharing a project or executing work. |
-| Teams · Plan | Enter a goal and constraints from the screen or agent conversation. Show the proposed lead, roles, dependencies, input and output boundaries, machines, providers and placement reasons. Edit any assignment or use the existing manual roster. Review differences before approving. |
+| Overview | Show decisions first, then authorized projects, active work, team and machine counts, recent results and recovery gaps. Open the corresponding project, task or decision. Hide inapplicable metrics. |
+| Explorer · Mesh tasks | Show only work scoped to the current workspace and project. Use native files, diffs and chat. |
+| Teams | Start with a template or existing profiles. Open the org chart by default. Switch to Live or Member library. See [member and activity rules](agent-teams.md#teams-and-members). |
+| Machines | Use an interactive map centered on the local host. Pulse each discovered machine awaiting connection, even when it is not selected. Stop the pulse when it connects or becomes unavailable. Keep a visible status label and use a static highlight when reduced motion is enabled. Select any node, including this machine, to edit its friendly name or restore its reported name. Use the friendly name consistently across the map, team views and task inspectors. Keep the reported name and verified peer ID available in the inspector. Select a machine to inspect its services and access. Use the [connection and trust states](#machine-connection-and-trust) for each pair. Guide enrollment, show verified identity and capabilities, distinguish unavailable discovery from an empty result, and explain why a host cannot take a role. Keep optional native pairing separate from sharing a project or executing work. |
+| Teams · Plan | Review a proposal originating in Paseo chat or an explicit repository drafting request. Show the proposed lead, roles, dependencies, input and output boundaries, machines, providers and placement reasons. Edit any assignment or use the existing manual roster. Review differences before approving. |
 | Teams · Live | Show the goal, completed work, next decision and recovery coverage above the graph. Switch between delegation, machine and dependency views without losing selection. Inspect an attempt, ask for input, open authorized activity, pause dispatch or request a checkpoint. |
 | Teams · Recovery | Show the affected branch, last confirmed contact, saved revision, missing work, old and proposed owners, proof of retirement or isolation, and unresolved effects. Offer only actions whose prerequisites are met. |
 | Teams · Result | Map each criterion to an artifact and check on the relevant revision. Show incomplete work, costs where measured, recoveries and any separate release decision. Keep historical runs accessible. |
-| Settings | Explain what this host shares, with whom, where handoffs can be stored and which actions require approval. Use discovered choices for machines, projects and providers. Keep advanced transport details separate. |
+| Settings | Default agent, tool requests and notifications. Collapse Advanced by default. Group transport, recovery, repository operations, Anchor identity and policy overrides there. Use host choices and validate before saving. Keep node assignments in Machines. |
 
-The workspace panel and notifications open the same run and selected task. A compact screen shows the same actions inline. Show last-confirmed data with a timestamp during disconnection. Never present a stale client as able to approve, cancel or dispatch. Verify access again before showing retained details.
+Explorer and notifications open the same run and selected task. A compact screen shows the same actions inline. Show last-confirmed data with a timestamp during disconnection. Never present a stale client as able to approve, cancel or dispatch. Verify access again before showing retained details.
 
 ### Machine connection and trust
 
 See the [relationship protocol and evidence limits](../architecture/design.md#reviewing-a-run-in-paseo) and [ADR-0006](../adr/0006-consent-based-machine-connections.md).
 
-**Target change ([ADR-0009](../adr/0009-app-introduced-machines.md), reconciled under [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) and [`03-pairing-access.md`](mesh/03-pairing-access.md)).** For already-enrolled Paseo hosts in one app, adding a host to the app establishes only the machine relationship without a duplicate machine trust screen, while enrollment, explicit first-use project and execution approval, and Class B external approval remain distinct controls. Non-Paseo `acp://` and `a2a://` enrolled peers join under the owner's network policy. The Connect, Accept, trust level and project sharing flow below remains active for legacy consent hosts. See [agent-teams.md](agent-teams.md).
+**Target change ([ADR-0009](../adr/0009-app-introduced-machines.md), reconciled under [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) and [`03-pairing-access.md`](mesh/03-pairing-access.md)).** For already-enrolled Paseo hosts in one app, adding a host to the app establishes only the machine relationship without a duplicate machine trust screen, while enrollment, explicit first-use project and execution approval, and Class B external approval remain distinct controls. Non-Paseo `acp://` and `a2a://` enrolled peers join under the owner's network policy. Offer Connect only for eligible disconnected nodes. Assignment of approved projects and skills grants no additional trust. The Connect, Accept, trust level and project sharing flow below remains active for legacy consent hosts. See [agent-teams.md](agent-teams.md).
 
 Connecting two machines must need no terminal, configuration file or policy edit after both join the mesh. The requesting owner selects a discovered machine, chooses **Connect**, picks one trust level and optionally shares projects. The other owner gets a notification and an inline request on Overview and Machines, then chooses **Accept** or **Decline**. Accepting can share that owner's projects too. Projects whose normalized Git remote matches one of the requester's projects are preselected. The decision takes effect at once on both sides and the requester is notified.
 
@@ -100,6 +102,8 @@ Choosing **Run tasks without asking** authorizes unattended Codex Full Access fo
 15. As a run owner, I want another authorized host to regain coordination after loss of the original host so that a durable run is usable elsewhere.
 16. As an approver, I want uncertain external actions reconciled before continuation so that a deployment or charge is never repeated blindly.
 17. As a reviewer, I want one result tied to the exact candidate so that a successful agent turn cannot conceal missing acceptance evidence.
+18. As an operator, I want a portfolio of authorized projects and decisions so I can open the relevant repository or task without duplicating setup.
+19. As a user, I want ordinary preferences separated from technical settings so I can start without configuring infrastructure.
 
 ## Implementation Decisions
 
@@ -161,7 +165,7 @@ Persist a single replacement claim against the current revision before dispatch.
 
 Distinguish work in progress, waiting for input, recovery, blocked work, cancellation and verified completion. Show the next decision, its owner and which branches it affects. Pause prevents new dispatches. Cancellation must reconcile active attempts and preserve evidence. An unreachable worker cannot be called canceled until confirmed.
 
-Produce one result with the accepted revision, criterion-by-criterion evidence, artifacts, decisions, handoff history, missing checks, recovery gaps and remaining risks. Apply [quality gates](sdlc-quality-gates.md) to the combined candidate. [Release actions](sdlc-delivery-and-incidents.md) require separate authorization. Retain reusable [engineering lessons](sdlc-engineering-memory.md) only within their original access boundaries.
+Produce one result with the accepted revision, criterion-by-criterion evidence, artifacts, decisions, handoff history, missing checks, recovery gaps and remaining risks. Apply [quality gates](sdlc-quality-gates.md) to the combined candidate. Return evidence to the caller. Publication and reuse as project knowledge belong outside Mesh.
 
 ## Testing Decisions
 
@@ -173,7 +177,7 @@ Use the existing two test seams. Observe task history, accepted commands, worktr
 
 ### Acceptance criteria
 
-Review the following ten areas on both wide and compact layouts alongside AC1–AC10. Use the [discovery-only setup](../architecture/design.md#persistent-two-mac-discovery) and a separate authorized team scenario. Keep visual review, simulated behavior and live host evidence distinct.
+Apply [UI-01, UI-02 and UI-05–09](acceptance.md#pulse-mesh) to the final design. Review the following ten areas on both wide and compact layouts alongside AC1–AC10. Use the [discovery-only setup](../architecture/design.md#persistent-two-mac-discovery) and a separate authorized team scenario. Keep visual review, simulated behavior and live host evidence distinct.
 
 | Area | What reviewers must be able to verify |
 | --- | --- |

@@ -557,7 +557,7 @@ export class PaseoRuntimeAdapter implements TaskHost {
     }));
     return {
       runtime: this.runtimeName, version: "0.0.0",
-      placement: { ...(includeBases && { bases }), providers: available.providers.filter(row => row.available && row.provider === this.policy.defaultProvider)
+      placement: { ...(includeBases && { bases }), tools: Object.keys(bases).length ? ["git"] : [], providers: available.providers.filter(row => row.available && row.provider === this.policy.defaultProvider)
         .map(row => ({ id: row.provider })) },
       providers: available.providers.filter(row => row.available).map(row => row.provider),
       profiles: (config.agentProfiles ?? []).map(({ id }) => ({ id })),

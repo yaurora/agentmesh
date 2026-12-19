@@ -156,6 +156,8 @@ test("compact and wide settings keep drafts on conflicts, reset invalid values, 
   await render(true);
   const checkUpdate = () => act(async () => action("Check for updates").props.onPress());
   assert.equal(checks, 0);
+  assert.equal(action("Check for updates"), undefined);
+  await act(() => action("Advanced").props.onPress());
   await checkUpdate();
   assert.equal(checks, 1);
   const screenText = () => JSON.stringify(tree.toJSON());
@@ -163,14 +165,21 @@ test("compact and wide settings keep drafts on conflicts, reset invalid values, 
   assert.match(screenText(), /Offered.*bbbbbbbbbbbb/);
   assert.match(screenText(), /Running.*0\.1\.0.*cccccccccccc/);
   assert.match(screenText(), /Settings → Plugins/);
+  await act(() => action("Hide advanced").props.onPress());
   const input = () => tree.root.findAllByType("SettingsInput").find(item => item.props.label === "Bridge port");
   assert.equal(input(), undefined);
+  assert.equal(action("Set up coordination"), undefined);
+  assert.ok(tree.root.findAllByType("SettingsSwitch").some(item => item.props.label === "Notifications"));
+  assert.ok(!action("Save"));
+  assert.deepEqual(tree.root.findAllByType("SettingsSelect").map(item => item.props.label), ["Tool requests"]);
+  await act(() => action("Edit agent").props.onPress());
+  assert.ok(tree.root.findAllByType("SettingsSelect").some(item => item.props.label === "Model"));
+  await act(() => action("Advanced").props.onPress());
   await act(() => action("Set up coordination").props.onPress());
   assert.ok(action("Save").props.disabled);
   await act(() => action("Discard setup").props.onPress());
   assert.equal(host.definition.schema.safeParse({ coordination: { authority: "x",
     projects: ["shop","other"].map(repositoryId => ({ peerId: "x", projectId: "repo", repositoryId })) } }).success, false);
-  await act(() => action("Advanced").props.onPress());
   await act(() => { input().props.onChangeText("70000"); });
   assert.ok(action("Save").props.disabled);
   await act(() => { input().props.onChangeText("7890"); });
@@ -241,6 +250,7 @@ test("Diagnostics requires a repair gesture and treats only absent optional A2A 
   });
   const action = label => tree.root.findAllByType("SettingsAction").find(x => x.props.actionLabel === label);
   const row = label => tree.root.findAllByType("SettingsRow").find(x => x.props.label === label)?.props;
+  await act(() => action("Advanced").props.onPress());
   await act(async () => action("Run checks").props.onPress());
   assert.match(row("a2a://paseo").hint, /Optional.*MCP/);
   assert.equal(row("a2a://paseo").error, null);

@@ -13,15 +13,14 @@ import { ResultReport, VerifiedDeliverables } from "./result";
 import { Routing } from "./routing";
 import { CombinationReview, OutputReview } from "./output-review";
 import { Quality } from "./quality";
-import { Release } from "./release";
-import { Knowledge } from "./knowledge";
 import { PersistentTeamsBar } from "./team-editor";
-import { AccentCard, MicroLabel, StatusPill } from "./pulse";
+import { AccentCard, MicroLabel, PulseButton, StatusPill } from "./pulse";
 
 type Props = PluginSurfaceProps & {
   runs: Run[]; stale: boolean; initialRun?: string; initialTask?: string;
-  machineNames?: ReadonlyMap<string, string>;
-  remember?: (run: string, task?: string) => void;
+  machineNames?: ReadonlyMap<string, string>; machineIds?: string[];
+  returnToLive?: { teamId?: string; session?: string };
+  remember?: (run?: string, task?: string, origin?: { teamId?: string; session?: string }) => void;
   renderTask?: (id: string) => React.ReactNode;
   create?: () => void;
   openInTeams?: (params: Record<string, string>) => void;
@@ -30,39 +29,31 @@ type Props = PluginSurfaceProps & {
 export function Teams(props: Props) {
   const { runs, theme: { colors, fontSize }, create } = props;
   const [id, select] = useState(props.initialRun ?? "");
-  const run = runs.find(r => r.id === id) ?? runs[0];
+  const [liveTask, focus] = useState<string | undefined>(props.initialTask);
+  const teamScreen = !!props.remember;
+  const run = id ? runs.find(r => r.id === id) : runs[0];
   const primary = create && <Pressable accessibilityRole="button" accessibilityLabel="Create team run" onPress={create}
     style={{ flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 14, paddingVertical: 11,
       borderRadius: 9, backgroundColor: colors.accent }}>
     <Icon name="Plus" color={colors.accentForeground} size={16} />
     <Text style={{ color: colors.accentForeground ?? colors.surface0, fontSize: fontSize?.base ?? 14, fontWeight: "600" }}>Create team run</Text>
   </Pressable>;
+  if (teamScreen && !id) return <PersistentTeamsBar {...props} createRun={primary}
+    inspect={(runId, task, team, session) => {
+      select(runId);
+      focus(task);
+      props.remember?.(runId, task, { teamId: team, session });
+    }} />;
+  const back = teamScreen && <View style={{ alignItems: "flex-start" }}>
+    <PulseButton theme={props.theme} compact icon="ArrowLeft" label="Back to team"
+      onPress={() => { select(""); focus(undefined); props.remember?.(undefined, undefined, props.returnToLive); }} />
+  </View>;
   if (!run) return <View style={{ gap: 16 }}>
-    <PersistentTeamsBar {...props} />
-    <View style={{ alignItems: "center", paddingVertical: 24, gap: 16 }}>
-      <View style={{ alignItems: "center" }}>
-        <View style={{ backgroundColor: colors.accent, padding: 12, borderRadius: 15 }}>
-          <Icon name="Workflow" size={25} color={colors.accentForeground} />
-        </View>
-        <View style={{ height: 14, width: 2, backgroundColor: colors.border }} />
-        <View style={{ width: 128, height: 16, borderColor: colors.border, borderWidth: 2, borderBottomWidth: 0, borderTopLeftRadius: 10, borderTopRightRadius: 10 }}>
-          <View style={{ alignSelf: "center", height: 14, width: 2, backgroundColor: colors.border }} />
-        </View>
-        <View style={{ flexDirection: "row", gap: 24 }}>
-          {["Code", "Search", "ListChecks"].map(name => <View key={name} style={{ padding: 10, borderRadius: 12, backgroundColor: colors.surface2 }}>
-            <Icon name={name} color={colors.foreground} size={20} />
-          </View>)}
-        </View>
-      </View>
-      <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: fontSize?.xl ?? 23, fontWeight: "600" }}>Build your first team</Text>
-      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.base ?? 14, lineHeight: 21, maxWidth: 380, textAlign: "center" }}>
-        Choose a lead, assign roles across machines and decide which tasks can run together.
-      </Text>
-      {primary}
-    </View>
+    {back}
+    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 13 }}>Run unavailable. Check access or refresh.</Text>
   </View>;
   return <View style={{ gap: 16 }}>
-    <PersistentTeamsBar {...props} />
+    {back}
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
       <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 220, gap: 6 }}>
         <Text accessibilityRole="header" style={{ color: colors.foreground, fontWeight: "600", fontSize: fontSize?.xl ?? 22 }}>{run.title}</Text>
@@ -70,12 +61,10 @@ export function Teams(props: Props) {
           {run.members.length} {run.members.length === 1 ? "role" : "roles"} · {run.completed} of {run.total} completed
         </Text>
       </View>
-      {!props.layout.compact && primary}
     </View>
-    {runs.length > 1 && <SettingsSelect label="Switch run" value={run.id} onValueChange={next => { select(next); props.remember?.(next); }}
+    {runs.length > 1 && <SettingsSelect label="Switch run" value={run.id} onValueChange={next => { select(next); focus(undefined); props.remember?.(next); }}
       options={runs.map(item => ({ label: item.title, value: item.id }))} />}
-    <RunView {...props} run={run} key={run.id} />
-    {props.layout.compact && primary}
+    <RunView {...props} initialRun={run.id} initialTask={liveTask} run={run} key={run.id + (liveTask ?? "")} />
   </View>;
 }
 
@@ -247,9 +236,9 @@ function RunView(props: RunProps) {
         onPress={() => expand(!tools)} style={{ ...row, paddingVertical: 10 }}>
         <Icon name={tools ? "ChevronDown" : "ChevronRight"} color={colors.foreground} size={16} />
         <Text style={{ color: colors.foreground, fontWeight: "600", fontSize: fontSize?.base ?? 14 }}>Run tools</Text>
-        <Text style={muted}>Evidence, delivery and lessons</Text>
+        <Text style={muted}>Execution evidence</Text>
       </Pressable>
-      {tools && <><Quality {...props} /><Release {...props} /><Knowledge {...props} /></>}
+      {tools && <Quality {...props} />}
     </>}
   </View>;
 }

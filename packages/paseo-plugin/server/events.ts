@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { authorityRpc } from "../shared/events";
 import type { MeshTaskRecord } from "@agentmesh/core";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerWorkerInspection } from "./placement";
-import { coordinateRpc, createRunRpc, dispatchRpc, planRpc, replanRpc, actionRpc, activityLimit, messageLimit, events, type Task } from "../shared/events";
+import { authorityRpc, workspaceRpc, coordinateRpc, createRunRpc, dispatchRpc, planRpc, replanRpc, actionRpc, activityLimit, messageLimit, events, type Task } from "../shared/events";
 import type { registerBridge } from "./bridge";
 
 const activityMessage = z.object({
@@ -50,6 +49,15 @@ async function notify(server: PluginServerContext, record: MeshTaskRecord) {
 }
 
 export function registerEvents(server: PluginServerContext, runtime: ReturnType<typeof registerBridge>) {
+  server.handle(workspaceRpc, async ({ projectId, preferred }, { paseo }) => {
+    runtime.host.capture(paseo);
+    const tasks = runtime.tasks;
+    if (!tasks || !runtime.meshProjects.includes(projectId)) throw new Error("Project access unavailable.");
+    const workspaces = (await runtime.host.listWorkspaces({ projectId })).filter(w => w.projectId === projectId);
+    if (tasks !== runtime.tasks || !runtime.meshProjects.includes(projectId)) throw new Error("Project access changed.");
+    const match = workspaces.find(w => w.workspaceId === preferred) ?? (workspaces.length === 1 ? workspaces[0] : undefined);
+    return match ? { workspaceId: match.workspaceId } : {};
+  });
   const streamId = randomUUID();
   let revision = 0;
   function snapshot() {
@@ -58,7 +66,15 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
       row.direction === "outbound" ? row.callerPeerId === identity.localPeerId :
         row.calleePeerId === identity.localPeerId && runtime.meshProjects.includes(row.projectId)
     ).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(view) : [];
-    return { streamId, revision, tasks, coordination: runtime.tasks?.coordination() ?? [], runs: runtime.tasks?.teams() ?? [] };
+    const runs = (runtime.tasks?.teams() ?? []).map(run => {
+      if (!run.schedule?.delivery) return run;
+      // Expose roster identity for historical sessions without the retired project metadata.
+      const { delivery, ...schedule } = run.schedule;
+      const name = schedule.source.replace(/^Delivery · /, "");
+      return { ...run, schedule: { ...schedule, source: name },
+        team: { id: delivery.teamId, name, leadMemberId: delivery.leadMemberId } };
+    });
+    return { streamId, revision, tasks, coordination: runtime.tasks?.coordination() ?? [], runs };
   }
   const subscribers = new Set<(value: ReturnType<typeof snapshot>) => void>();
   const stop = runtime.subscribeTasks(record => {
@@ -67,7 +83,7 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
       const value = snapshot();
       for (const publish of subscribers) publish(value);
     }
-    if (record) void notify(server, record).catch(() => console.warn("Mesh notification delivery failed."));
+    if (record && runtime.values?.notifications !== false) void notify(server, record).catch(() => console.warn("Mesh notification delivery failed."));
   });
   const worker = registerWorkerInspection(server, runtime);
   server.handle(authorityRpc, async ({ runId, revision }) => {
@@ -176,26 +192,38 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
       return { entries: [] };
     }
     if (record.protocol !== "mcp") throw new Error("Activity is only available for MCP tasks.");
-    const { assignment } = record;
+    const { assignment, calleePeerId, projectId } = record;
     function currentLead() {
       if (!assignment) return;
       const run = tasks?.teams().find(r => r.id === assignment.runId);
       const selected = run?.tasks.find(t => t.id === assignment.taskId);
-      if (!run || selected?.meshTaskId !== meshTaskId || selected.stale || selected.pendingEffect)
+      if (runtime.machines?.blocksDispatch(calleePeerId, projectId) || !run || selected?.meshTaskId !== meshTaskId || selected.stale || selected.pendingEffect)
         throw new Error("Refresh the current attempt.");
       return run.lead;
     }
     const lead = currentLead();
+    if (action === "exchanges" && (!lead || !record.remoteAgentId || !record.relayed?.exchanges?.length &&
+      !tasks.recentExchanges(meshTaskId, lead, record.remoteAgentId).length)) return { entries: [] };
     const { entries } = await tasks.status(meshTaskId);
     if (runtime.tasks !== tasks || currentLead() !== lead) throw new Error("Refresh the active mesh host.");
-    const recent = entries.slice(-activityLimit);
+    const recent = action === "exchanges" ? [] : entries.slice(-activityLimit);
     if (assignment && lead) {
       if (!record.remoteAgentId) throw new Error("Check the remote worker identity.");
       const messages = recent.flatMap(entry => {
         const parsed = activityMessage.safeParse(entry);
         return parsed.success ? [{ text: parsed.data.text.slice(0, messageLimit), ...(parsed.data.timestamp && { at: parsed.data.timestamp }) }] : [];
       });
+      const exchanges = tasks.recentExchanges(meshTaskId, lead, record.remoteAgentId);
+      const machine = runtime.machines?.list(record.callerPeerId).find(m =>
+        m.peerId === calleePeerId && m.service === record.calleeServiceName && m.verifiedAt && !m.disconnected);
+      const latest = tasks.store.get(meshTaskId);
+      if (latest?.remoteAgentId !== record.remoteAgentId || latest.calleePeerId !== calleePeerId)
+        throw new Error("Refresh the current attempt.");
+      const relay = latest.relayed;
+      if (action === "exchanges" && !relay?.exchanges?.length && !exchanges.length) return { entries: [] };
       return { entries: messages.map(m => m.text), conversation: { meshTaskId, worker: record.remoteAgentId,
+        ...(relay?.exchanges?.length && { relay: { role: relay.role, peerId: relay.peerId, phase: relay.phase, exchanges: relay.exchanges } }),
+        ...(exchanges.length && { exchanges }), ...(machine?.serverId && { serverId: machine.serverId }),
         peerId: record.calleePeerId, lead, revision: assignment.revision, messages } };
     }
     const lines = recent.flatMap(entry => {

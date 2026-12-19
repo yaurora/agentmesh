@@ -16,7 +16,7 @@ async function panel(t) {
     "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
     "@getpaseo/plugin/client/ui": { ScrollView: "ScrollView", SettingsCard: "SettingsCard", SettingsInput: "SettingsInput", SettingsAction: "SettingsAction" },
     "@getpaseo/plugin/client": {
-      useWorkspace: (id, select) => select({ id }),
+      useWorkspace: (id, select) => select({ projectId: "repo", id }),
       useSubscription(contract, _, push) {
         receive = runs => push(contract.event.parse({ tasks: [], runs }));
         return { status: "live" };
