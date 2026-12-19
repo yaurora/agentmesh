@@ -6,8 +6,7 @@ import { networkInterfaces, tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseDocument } from "yaml";
-import { z } from "zod";
-import { nodeMeshInfoSchema, requireExternalNodeBinding, type NodeConfig } from "../config/node.js";
+import { legacyConfig, nodeMeshInfoSchema, requireExternalNodeBinding, type NodeConfig } from "../config/node.js";
 import { MeshError } from "./errors.js";
 import { inspectLegacyEnrollment, legacyHubReachable, readProfileFile, refreshLegacyControlPlane } from "./local-enrollment.js";
 import { attached, launch, supervise } from "./private-mesh.js";
@@ -20,18 +19,6 @@ type Options = {
   signal: AbortSignal;
   canStart: (signal: AbortSignal) => Promise<boolean>;
 };
-
-const legacyConfig = z.strictObject({
-  version: z.literal("v1alpha1"),
-  labels: z.record(z.string(), z.string()),
-  services: z.tuple([z.strictObject({
-    type: z.literal("mcp"), name: z.string(), target_url: z.string(), target_auth_path: z.string(),
-  })]),
-  attenuation: z.strictObject({
-    policies: z.array(z.string()).min(1), checks: z.array(z.string()).optional(), rules: z.array(z.string()).optional(),
-    require_task_scope: z.boolean().optional(), max_task_ttl: z.string().optional(),
-  }),
-});
 
 function check(ok: unknown): asserts ok {
   if (!ok) throw new MeshError("FORBIDDEN", "Could not verify the existing node identity and restricted service binding.", 403);

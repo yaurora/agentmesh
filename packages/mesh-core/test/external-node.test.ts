@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { stringify } from "yaml";
-import { MeshError, requireExternalNodeBinding } from "../src/index.js";
+import { externalNodeBindingStatus, MeshError, requireExternalNodeBinding, restoreLegacyBridgeToken } from "../src/index.js";
 
 const unix = { skip: process.platform === "win32" };
 
@@ -39,6 +39,24 @@ test("external binding verifies the exact static MCP route without creating a to
   await rm(config.tokenPath);
   await deny();
   await assert.rejects(readFile(config.tokenPath), { code: "ENOENT" });
+});
+
+test("only a missing local token on the restricted follower can be restored, never an existing file", unix, async t => {
+  const { dir, config, yaml, mcp, deny, verify } = await fixture(t);
+  const restore = () => restoreLegacyBridgeToken(dir, config, new AbortController().signal);
+  await rm(config.tokenPath);
+  await assert.rejects(restore(), MeshError);
+  await writeFile(yaml, stringify({ version: "v1alpha1", services: [mcp], labels: {}, attenuation: { policies: ["fixture"] } }));
+  assert.equal(await externalNodeBindingStatus(dir, config), "missing-token");
+  await deny();
+  await assert.rejects(readFile(config.tokenPath), { code: "ENOENT" });
+  await restore();
+  await verify();
+  for (const content of ["", "canary", "a".repeat(64)]) {
+    await writeFile(config.tokenPath, content);
+    await assert.rejects(restore(), MeshError);
+    assert.equal(await readFile(config.tokenPath, "utf8"), content);
+  }
 });
 
 test("external binding rejects ambiguous YAML, conflicting services and mismatched routes", unix, async t => {

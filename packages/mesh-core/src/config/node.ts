@@ -7,6 +7,7 @@ import { parse, parseDocument, stringify } from "yaml";
 import { z } from "zod";
 import type { AgentMeshClient } from "../client/discovery.js";
 import { MeshError } from "../client/errors.js";
+import { bridgeToken } from "../mcp/token.js";
 
 export interface NodeConfig {
   bridgePort: number;
@@ -162,8 +163,24 @@ async function externalFile(path: string, maxBytes?: number) {
   } finally { await file.close(); }
 }
 
-/** Read-only verification of a selected Unix profile. Socket readiness is a separate check. */
-export async function requireExternalNodeBinding(dataDir: string, config: NodeConfig): Promise<void> {
+export const legacyConfig = z.strictObject({
+  version: z.literal("v1alpha1"),
+  labels: z.record(z.string(), z.string()),
+  services: z.tuple([z.strictObject({
+    type: z.literal("mcp"), name: z.string(), target_url: z.string(), target_auth_path: z.string(),
+  })]),
+  attenuation: z.strictObject({
+    policies: z.array(z.string()).min(1), checks: z.array(z.string()).optional(), rules: z.array(z.string()).optional(),
+    require_task_scope: z.boolean().optional(), max_task_ttl: z.string().optional(),
+  }),
+});
+
+function unverifiedBinding() {
+  return new MeshError("FORBIDDEN", "External node ownership or static MCP binding could not be verified.", 403);
+}
+
+/** Read-only inspection. Only the restricted follower can report a recoverable missing file. */
+export async function externalNodeBindingStatus(dataDir: string, config: NodeConfig): Promise<"verified" | "missing-token"> {
   try {
     if (process.platform === "win32" || !isAbsolute(dataDir)) throw new Error();
     const [mcp, a2a] = services(config);
@@ -190,11 +207,31 @@ export async function requireExternalNodeBinding(dataDir: string, config: NodeCo
       } else if (row.target_url === mcp.target_url) throw new Error();
     }
     if (!names.has(mcp.name)) throw new Error();
-    const token = await externalFile(config.tokenPath, 64);
+    let token;
+    try { token = await externalFile(config.tokenPath, 64); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" &&
+          config.tokenPath === join(dirname(config.tokenPath), "bridge.token") &&
+          legacyConfig.safeParse(doc).success) return "missing-token";
+      throw error;
+    }
     if (!token || !/^[0-9a-f]{64}$/.test(token)) throw new Error();
+    return "verified";
   } catch {
-    throw new MeshError("FORBIDDEN", "External node ownership or static MCP binding could not be verified.", 403);
+    throw unverifiedBinding();
   }
+}
+
+export async function requireExternalNodeBinding(dataDir: string, config: NodeConfig): Promise<void> {
+  if (await externalNodeBindingStatus(dataDir, config) !== "verified") throw unverifiedBinding();
+}
+
+/** The host must confirm the follower is stopped before authorizing this local repair. */
+export async function restoreLegacyBridgeToken(dataDir: string, config: NodeConfig, signal: AbortSignal) {
+  if (await externalNodeBindingStatus(dataDir, config) !== "missing-token") throw unverifiedBinding();
+  signal.throwIfAborted();
+  await bridgeToken(dirname(config.tokenPath));
+  await requireExternalNodeBinding(dataDir, config);
 }
 
 // Never echo hostnames, addresses or local paths from the YAML.

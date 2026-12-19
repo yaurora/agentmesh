@@ -77,7 +77,7 @@ export function registerSetup(server: PluginServerContext, runtime: ReturnType<t
     git: await checkUpdate(runtime.values?.paseoPath ?? "paseo", runtime.paseoHome),
   }));
   server.handle(repairNodeRpc, async input => ({
-    state: await runtime.repairNode(input.action === "repair" && input.confirm),
+    state: await runtime.repairNode(input.action),
   }));
   server.handle(rolesRpc, async ({ peerId }) => {
     const { client } = runtime;

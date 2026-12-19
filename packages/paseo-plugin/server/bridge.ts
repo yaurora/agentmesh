@@ -1,16 +1,16 @@
 import {
   PeerLinks, MeshMachines, TeamStateReplica, ArtifactStore,
   type IntroNotification, type LinkChange, A2AClient, AgentMeshClient,
-  requireExternalNodeBinding, startPrivateMesh, startInspectionBridge, MeshTaskStore, TaskCoordinator, type MeshTaskRecord,
+  externalNodeBindingStatus, restoreLegacyBridgeToken, startPrivateMesh, startInspectionBridge, MeshTaskStore, TaskCoordinator, type MeshTaskRecord,
 } from "@agentmesh/core";
 import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/server";
 import { lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { meshSettings, type MeshSettings } from "../shared/settings";
+import { meshSettings, type MeshSettings, type RepairState } from "../shared/settings";
 import { RawMeshMcp } from "./raw-mcp";
 import { NodeRepair } from "./node-repair";
-import { LegacyNode } from "./legacy-node";
+import { inactiveFollower, LegacyNode } from "./legacy-node";
 import { acquireRuntime } from "./managed-runtime";
 import { lastAddressRejection, nodeDirectory } from "./discovery";
 import { PaseoRuntimeAdapter } from "./runtime";
@@ -37,7 +37,7 @@ export function registerBridge(server: PluginServerContext) {
   let rejectedAddress = false;
   let install: AbortController | undefined;
   let managed: Awaited<ReturnType<typeof startPrivateMesh>> | undefined;
-  type Failure = "BRIDGE_UNAVAILABLE" | "EXTERNAL_PROFILE_UNVERIFIED" | "INSTALL_FAILED" | "PRIVATE_UNAVAILABLE";
+  type Failure = "BRIDGE_TOKEN_MISSING" | "BRIDGE_UNAVAILABLE" | "EXTERNAL_PROFILE_UNVERIFIED" | "INSTALL_FAILED" | "PRIVATE_UNAVAILABLE";
   let failure: Failure | undefined;
   const host = new PaseoRuntimeAdapter();
   const rawMcp = new RawMeshMcp();
@@ -61,6 +61,7 @@ export function registerBridge(server: PluginServerContext) {
   let client: AgentMeshClient | null | undefined;
   let bridge: Awaited<ReturnType<typeof startInspectionBridge>> | undefined;
   let generation = 0;
+  let bindingCheck: AbortController | undefined;
   let pending = Promise.resolve();
 
   function detachActive() {
@@ -80,7 +81,10 @@ export function registerBridge(server: PluginServerContext) {
     return Promise.all([closing, stopped, stoppedMachines]);
   }
 
-  function update(state?: PluginSettingsState<typeof meshSettings.schema>) {
+  function update(state?: PluginSettingsState<typeof meshSettings.schema>, action?: "restore-token") {
+    bindingCheck?.abort();
+    bindingCheck = undefined;
+    let restored = false;
     const current = ++generation;
     failure = undefined;
     selectedDir = undefined;
@@ -114,16 +118,32 @@ export function registerBridge(server: PluginServerContext) {
       let autoLegacy = false;
       // Explicit settings always win. A default directory created after enrollment
       // must not silently replace a private identity. Core verifies the entire binding.
-      if (legacyDir && useDefaults && nodeTransport === "auto" && !nodeDataDir && !state.values.nodeConfigPath && !state.values.nodePath) {
+      const automatic = useDefaults && nodeTransport === "auto" && !nodeDataDir && !state.values.nodeConfigPath && !state.values.nodePath;
+      if (action) {
+        stage = "EXTERNAL_PROFILE_UNVERIFIED";
+        if (!legacyDir || !automatic) throw new Error();
+      }
+      if (legacyDir && automatic) {
         const owned = await exists(join(privateRoot, "profile.json"));
         const platformNode = !owned && await exists(defaultDir);
         const previous = !owned && !platformNode && await exists(legacyDir);
         if (current !== generation) return;
+        if (action && !previous) throw new Error();
         if (previous) {
           // A directory name alone never authorizes a connection. Only reuse a
           // static binding to this Paseo home, without editing host settings.
           stage = "EXTERNAL_PROFILE_UNVERIFIED";
-          await requireExternalNodeBinding(legacyDir, { ...state.values, tokenPath: join(dataDir, "bridge.token") });
+          const config = { ...state.values, tokenPath: join(dataDir, "bridge.token") };
+          if (await externalNodeBindingStatus(legacyDir, config) === "missing-token") {
+            if (current !== generation) return;
+            bindingCheck = new AbortController();
+            const { signal } = bindingCheck;
+            if (!(await inactiveFollower(legacyDir, signal))) throw new Error();
+            stage = "BRIDGE_TOKEN_MISSING";
+            if (action !== "restore-token") throw new Error();
+            await restoreLegacyBridgeToken(legacyDir, config, signal);
+            restored = true;
+          }
           if (current !== generation) return;
           stage = "BRIDGE_UNAVAILABLE";
           dir = legacyDir;
@@ -265,10 +285,10 @@ export function registerBridge(server: PluginServerContext) {
       console.error({ component: "agentmesh", code: stage });
       await failed?.stop();
     });
-    return pending;
+    return pending.then(() => restored);
   }
 
-  const unsubscribe = settings.subscribe(update);
+  const unsubscribe = settings.subscribe(async state => { await update(state); });
   const settingsLoaded = settings.read().then(state => {
     if (!generation) void update(state);
   }).catch(() => {
@@ -336,8 +356,16 @@ export function registerBridge(server: PluginServerContext) {
       return () => { stateListeners.delete(listener); };
     },
     get client() { return client; },
-    repairNode(start: boolean) {
-      return repair.check(start, client, values, selectedDir ?? defaultDir, dataDir,
+    async repairNode(action: "status" | "repair" | "restore-token"): Promise<RepairState> {
+      if (action === "restore-token") {
+        if (failure !== "BRIDGE_TOKEN_MISSING") return "unavailable";
+        const previous = generation;
+        const state = await settings.read();
+        if (previous !== generation || state.status !== "ready") return "unavailable";
+        return await update(state, action) ? "token-restored" : "unavailable";
+      }
+      if (failure === "BRIDGE_TOKEN_MISSING") return action === "status" ? "missing-token" : "unavailable";
+      return repair.check(action === "repair", client, values, selectedDir ?? defaultDir, dataDir,
         rejectedAddress && client?.status().error?.code === "UNREACHABLE");
     },
     get discoveryClient() {

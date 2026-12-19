@@ -28,6 +28,7 @@ async function fixture(t, { explicit = false, invalid, offline = false, follower
   const service = { type: "mcp", name: "paseo", target_url: "http://127.0.0.1:" + bridgePort + "/mcp",
     target_auth_path: tokenPath };
   const yaml = { version: "v1alpha1", services: [service] };
+  if (follower) Object.assign(yaml, { labels: { host: "fixture" }, attenuation: { policies: ["fixture"] } });
   if (invalid === "version") yaml.version = "v1";
   if (invalid === "duplicate") yaml.services.push({ ...service });
   if (invalid === "name") service.name = "other";
@@ -158,7 +159,12 @@ async function fixture(t, { explicit = false, invalid, offline = false, follower
       } });
     t.after(async () => {
       assert.ok(db.equals(await readFile(join(dir, "agent.db"))), "external DB changed");
-      if (invalid === "missing token") await assert.rejects(stat(tokenPath), { code: "ENOENT" });
+      if (follower?.restored) {
+        const info = await stat(tokenPath);
+        assert.equal(info.mode & 0o777, 0o600);
+        assert.equal(info.nlink, 1);
+        assert.ok(/^[a-f0-9]{64}$/.test(await readFile(tokenPath, "utf8")));
+      } else if (invalid === "missing token") await assert.rejects(stat(tokenPath), { code: "ENOENT" });
       else assert.ok((await readFile(tokenPath, "utf8")) === tokenBytes, "bridge token changed");
       assert.deepEqual(forbidden, []);
       if (follower) {
@@ -251,6 +257,58 @@ const repairStatus = { action: "status" };
 const confirmRepair = { action: "repair", confirm: true };
 const repairRpc = (host, input = repairStatus) => host.rpc("mesh.repair-node", input);
 const repaired = async () => ({ peerId: "original-peer" });
+
+const restoreToken = { action: "restore-token", confirm: true };
+
+test("a missing bridge token blocks discovery until the owner repairs the stopped follower", async t => {
+  const follower = { stale: true };
+  const f = await fixture(t, { invalid: "missing token", offline: true, follower });
+  const blocked = await status(t, f.host);
+  assert.equal(blocked.error.code, "BRIDGE_TOKEN_MISSING");
+  await agreement(f.host, blocked);
+  assert.deepEqual(await repairRpc(f.host), { state: "missing-token" });
+  assert.match((await f.host.rpc("mesh.doctor")).checks[0].detail, /Restore bridge token/);
+  for (const input of [{ action: "restore-token" }, { ...restoreToken, confirm: false },
+    { ...restoreToken, tokenPath: "/canary" }, { ...restoreToken, token: "canary" }]) {
+    await assert.rejects(repairRpc(f.host, input));
+  }
+  assert.deepEqual(await repairRpc(f.host, confirmRepair), { state: "unavailable" });
+  await assert.rejects(stat(f.host.tokenFile), { code: "ENOENT" });
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.acquisitions.length, 0);
+  const result = await repairRpc(f.host, restoreToken);
+  assert.deepEqual(result, { state: "token-restored" });
+  follower.restored = true;
+  const token = await readFile(f.host.tokenFile, "utf8");
+  assert.ok(!JSON.stringify(result).includes(token));
+  await t.waitFor(async () => assert.deepEqual(await f.host.rpc("mesh.status"), ready), { timeout: 5000 });
+  await agreement(f.host, ready);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].dataDir, f.legacy);
+  assert.deepEqual(await repairRpc(f.host, restoreToken), { state: "unavailable" });
+  assert.ok(token === await readFile(f.host.tokenFile, "utf8"));
+});
+
+test("token repair never takes over a live or externally managed node", async t => {
+  for (const follower of [{ live: true }, { plist: true }, { noPin: true }, { coLocated: true }]) {
+    await t.test(Object.keys(follower)[0], async t => {
+      const f = await fixture(t, { invalid: "missing token", offline: !follower.live, follower });
+      assert.equal((await status(t, f.host)).error.code, "EXTERNAL_PROFILE_UNVERIFIED");
+      assert.deepEqual(await repairRpc(f.host, restoreToken), { state: "unavailable" });
+      assert.equal(f.calls.length, 0);
+      assert.equal(f.acquisitions.length, 0);
+    });
+  }
+});
+
+test("repair revalidates the node binding after the owner sees the missing-token message", async t => {
+  const f = await fixture(t, { invalid: "missing token", offline: true, follower: {} });
+  assert.equal((await status(t, f.host)).error.code, "BRIDGE_TOKEN_MISSING");
+  await chmod(join(f.legacy, "agentmesh-node.yaml"), 0o644);
+  assert.deepEqual(await repairRpc(f.host, restoreToken), { state: "unavailable" });
+  assert.equal((await status(t, f.host)).error.code, "EXTERNAL_PROFILE_UNVERIFIED");
+  assert.equal(f.calls.length, 0);
+});
 
 test("healthy and unverified profiles cannot launch an enrollment repair", async t => {
   for (const options of [{}, { invalid: "URL", offline: true }]) {

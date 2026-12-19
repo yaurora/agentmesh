@@ -44,10 +44,13 @@ function unavailable(cause: MeshError | null) {
   return status === undefined ? { code, message } : { code, message, status };
 }
 
-type Pending = undefined | null | "EXTERNAL_PROFILE_UNVERIFIED" | "NODE_ADDRESS_MISMATCH" | "LEGACY_HUB_UNAVAILABLE" | "BRIDGE_UNAVAILABLE" | "INSTALL_FAILED" | "PRIVATE_UNAVAILABLE";
+type Pending = undefined | null | "BRIDGE_TOKEN_MISSING" | "EXTERNAL_PROFILE_UNVERIFIED" | "NODE_ADDRESS_MISMATCH" | "LEGACY_HUB_UNAVAILABLE" | "BRIDGE_UNAVAILABLE" | "INSTALL_FAILED" | "PRIVATE_UNAVAILABLE";
 type CurrentClient = AgentMeshClient | Pending;
 
 function pending(client: Pending) {
+  if (client === "BRIDGE_TOKEN_MISSING") return { ready: false as const, error: {
+    code: client, message: "This Mac’s local bridge token is missing. Choose Restore bridge token in Settings to retry discovery.",
+  } };
   if (client === "EXTERNAL_PROFILE_UNVERIFIED" || client === "NODE_ADDRESS_MISMATCH") {
     const message = client === "NODE_ADDRESS_MISMATCH"
       ? "The node rejected a changed network address. Its identity is unchanged. Check the original connection in Settings."
