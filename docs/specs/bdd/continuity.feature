@@ -64,11 +64,10 @@ Feature: Keep one approved run traceable through interruption and delivery
 
   @CT-08 @FR-9.4 @core
   Scenario: Do not retry an unknown external effect
-    Given an approved staging action loses its acknowledgement across restart
+    Given a legacy operation journal has an approved external write without a receipt after restart
     When its external outcome cannot be verified
     Then replay and dependent writes are blocked and the unresolved effect is visible
-    And a deployment acknowledgement alone proves neither artifact identity nor health
-    And investigation cannot authorize publication, merge, production deployment or rollback
+    And opening the journal cannot initiate a new external operation
 
   @CT-09 @FR-9.4 @FR-9.5 @paseo @visual
   Scenario: One result requires current evidence for each criterion
@@ -87,14 +86,6 @@ Feature: Keep one approved run traceable through interruption and delivery
     And requested and observed provider, model, route and measured costs are distinct with missing data marked unknown
     And a phone requires no horizontal graph navigation to inspect approval conditions
     And revocation hides protected messages and Git details and disables stale actions
-
-  @CT-09 @FR-9.4 @core
-  Scenario: Reuse approved evidence without double-counting outcomes
-    Given approved project knowledge, revoked advice and a failed change with measured cost
-    When delivery events are replayed after restart
-    Then only authorized current excerpts can inform a recommendation with attributable sources
-    And each measure exposes its population and missing data without duplicating charges or accepted changes
-    And failed work counts toward spend and missing observations never imply zero cost or perfect quality
 
   @CT-11 @FR-9.6 @core @paseo
   Scenario: Independent sessions cannot reserve the same incompatible scope

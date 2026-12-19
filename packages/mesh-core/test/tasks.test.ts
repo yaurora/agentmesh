@@ -670,6 +670,19 @@ test("portable recovery to another provider holds without stop evidence, then fo
   assert.equal(c.host.spawns.length,1);
 });
 
+test("a retired draft request is rejected before worker admission", async t => {
+  const { b } = await taskPair(t);
+  const input = { meshTaskId: "draft", projectId: "alpha", base: "a".repeat(40), provider: "model",
+    assignment: { runId: "ed98c200-3d0a-410f-ac99-07a260f2abb8", taskId: "brd", revision: 2 },
+    draftId: "brd", writes: [] };
+  await assert.rejects(b.tasks.receive("a", "mesh_create_workspace", {
+    ...input, createWorktree: { action: "branch-off", baseBranch: input.base },
+  }));
+  assert.equal(b.store.get(input.meshTaskId), undefined);
+  assert.equal(b.store.admission.freeSlots("b", 1), 1);
+  assert.equal(b.host.spawns.length, 0);
+});
+
 test("a scheduled worker binds the provider and cannot repeat an uncertain launch after restart", async t => {
   const { b } = await taskPair(t);
   const input = { meshTaskId: "uncertain", projectId: "alpha", base: "a".repeat(40), provider: "model",
@@ -727,6 +740,11 @@ test("a lead sees only consented nested progress and stale workers keep their id
   await t.waitFor(() => assert.equal(b.store.get(child.meshTaskId)?.progress?.phase,"Reviewing"));
   await b.tasks.progress("agent-1",report,child.meshTaskId);
   await t.waitFor(() => assert.equal(status().relayed?.peerId,"c"));
+  assert.equal(status().relayed?.exchanges, undefined);
+  await b.tasks.send(child.meshTaskId, "Review the change", "queue");
+  await b.tasks.progress("agent-1",report,child.meshTaskId);
+  await t.waitFor(() => assert.equal(status().relayed?.exchanges?.[0]?.direction, "to-worker"));
+  assert.doesNotMatch(JSON.stringify(status().relayed), /Review the change/);
   assert.equal(a.store.get(child.meshTaskId),undefined);
   a.node.faults.set("/mesh/b/mcp/paseo",{status:503});
   await a.tasks.reconcile();

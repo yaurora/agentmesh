@@ -3,6 +3,7 @@ import { IdGenerator, SourceMediaType } from "@cucumber/messages";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { artifactDigest, sourceRevision } from "../../scripts/paseo-build.mjs";
+import { pulseMeshBinding } from "./pulse-mesh.mjs";
 import { discoveryBinding } from "./discovery.mjs";
 
 const directory = "docs/specs/bdd";
@@ -26,7 +27,7 @@ export function scenarios() {
       }
       if (!pickle) continue;
       const tags = pickle.tags.map(tag => tag.name.slice(1));
-      const criteria = tags.filter(tag => /^(PL|HF|TM|CT|OP|SD|RL)-\d\d$/.test(tag));
+      const criteria = tags.filter(tag => /^(PL|HF|TM|CT|OP|SD|RL|UI)-\d\d$/.test(tag));
       const targets = tags.filter(tag => environments.has(tag));
       if (!targets.length && tags.includes("deferred")) targets.push("deferred");
       if (!criteria.length || !targets.length) throw new Error("Missing criterion or environment: " + pickle.name);
@@ -45,13 +46,13 @@ function identity() {
   for (const path of ["packages/mesh-core/dist", "packages/paseo-plugin", "test/acceptance", directory]) {
     hash.update(artifactDigest(path));
   }
-  for (const file of ["scripts/acceptance.mjs", "test/paseo/host.mjs", "package-lock.json"]) {
+  for (const file of ["scripts/acceptance.mjs", "test/paseo/host.mjs", "test/paseo/client-host.mjs", "package-lock.json"]) {
     hash.update(readFileSync(file));
   }
   return { revision: sourceRevision(), sha256: hash.digest("hex") };
 }
 
-export async function observe(t, scenario, bind = discoveryBinding) {
+export async function observe(t, scenario, bind = row => discoveryBinding(row) ?? pulseMeshBinding(row)) {
   const execute = bind(scenario);
   if (!execute) return { status: "untested", reason: "undefined binding" };
   try {

@@ -1,4 +1,4 @@
-import { ReleaseCoordinator, type ReleaseHost } from "../delivery/release.js";
+import { PendingEffects } from "./pending-effects.js";
 import { briefNotes } from "./brief.js";
 import { MeshError } from "../client/errors.js";
 import { WorkRegistry, workClaim, type WorkClaim } from "../delivery/coordination.js";
@@ -141,12 +141,12 @@ export class MeshTaskStore {
   readonly #listeners = new Set<(record: MeshTaskRecord, previousSeq?: number) => void>();
   #writes = Promise.resolve();
 
-  private constructor(readonly directory: string, readonly runs: RunBook, readonly admission: AdmissionBook, readonly registry: WorkRegistry, readonly releases: ReleaseCoordinator) {}
+  private constructor(readonly directory: string, readonly runs: RunBook, readonly admission: AdmissionBook, readonly registry: WorkRegistry, readonly effects: PendingEffects) {}
   private get path() { return join(this.directory, "tasks.json"); }
 
-  static async open(dir: string, broker?: ReleaseHost) {
+  static async open(dir: string) {
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    const store = new MeshTaskStore(dir, await RunBook.open(dir), await AdmissionBook.open(dir), await WorkRegistry.open(dir), await ReleaseCoordinator.open(dir, broker));
+    const store = new MeshTaskStore(dir, await RunBook.open(dir), await AdmissionBook.open(dir), await WorkRegistry.open(dir), await PendingEffects.open(dir));
     const json = await readFile(store.path, "utf8").catch(error => {
       if (error.code === "ENOENT") return "[]";
       throw error;

@@ -3,7 +3,7 @@ import { isAbsolute } from "node:path";
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import { capabilityManifestSchema, normalizeRepositoryId } from "@agentmesh/core";
 import {
-  acceptIntroRpc, introduceMachineRpc, machinesRpc, manifestRpc, removeMachineRpc, requestIntroRpc,
+  configureMachineRpc, acceptIntroRpc, introduceMachineRpc, machinesRpc, manifestRpc, removeMachineRpc, requestIntroRpc,
 } from "../shared/machines";
 import type { registerBridge } from "./bridge";
 
@@ -79,6 +79,14 @@ export function registerMachines(server: PluginServerContext, runtime: Runtime) 
     return store.acceptNotificationIntro(input);
   });
 
+  server.handle(configureMachineRpc, async (input, { paseo }) => {
+    runtime.host.capture(paseo);
+    const store = runtime.machines;
+    if (!store) throw new Error("Wait for the mesh bridge.");
+    await store.configure(input);
+    return { saved: true as const };
+  });
+
   server.handle(removeMachineRpc, async (input, { paseo }) => {
     runtime.host.capture(paseo);
     const store = runtime.machines;
@@ -87,6 +95,7 @@ export function registerMachines(server: PluginServerContext, runtime: Runtime) 
   });
 
   return runtime.subscribeIntroNotifications(note => {
+    if (runtime.values?.notifications === false) return;
     const params = { view: "machines", peerId: note.peerId, introRequestId: note.requestId };
     void server.notifications.send({
       key: ["intro", note.peerId, note.requestId].join(":"),

@@ -57,9 +57,18 @@ test("only the assigned caller receives a bounded worker conversation and access
     messages: [{ text: "Running tests" }, { at, text: "Tests green" }],
   });
   assert.doesNotMatch(JSON.stringify(result), /private|reasoning|user_message/);
+  const graph = () => a.server.rpc("mesh.task-action", { meshTaskId, action: "exchanges" });
+  assert.deepEqual(await graph(), { entries: [] });
+  await run("mesh_send_task", { meshTaskId, prompt: "private follow-up", behavior: "queue" });
+  const exchange = await graph();
+  assert.equal(exchange.conversation.exchanges[0].direction, "to-worker");
+  assert.ok(Number.isFinite(Date.parse(exchange.conversation.exchanges[0].at)));
+  assert.deepEqual(exchange.conversation.messages, []);
+  assert.doesNotMatch(JSON.stringify(exchange), /private|Tests green/);
   await assert.rejects(inspect(b.server));
   await share(b.server, "builder", "lead", []);
   await assert.rejects(inspect(a.server));
+  await assert.rejects(graph());
 });
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -72,7 +81,7 @@ for (const compact of [true, false]) test("worker conversation stays scoped to t
     "react-native": { Text: "Text", View: "View", Pressable: "Pressable" },
     "@getpaseo/plugin/client/ui": { AgentChat: () => assert.fail("Must not open unrelated local chat"), ScrollView: "ScrollView" },
     "@getpaseo/plugin/client": {
-      useWorkspace: (id, select) => select({ id, name: "Project" }),
+      useWorkspace: (id, select) => select({ projectId: "repo", id, name: "Project" }),
       useSubscription(contract, input, send) {
         push = (tasks, streamId) => send(contract.event.parse({ tasks, streamId, revision: ++sequence }));
         return { status: "live" };

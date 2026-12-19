@@ -52,10 +52,6 @@ export function generateUuid(): string {
   return out;
 }
 
-export function splitLines(raw: string): string[] {
-  return raw.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
-}
-
 export function splitList(raw: string): string[] {
   return raw.split(/[\r\n,]+/).map(item => item.trim()).filter(Boolean);
 }

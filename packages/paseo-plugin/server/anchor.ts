@@ -202,9 +202,11 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
   }
 
   async function notifyExceptions(goals: AnchorGoalSummary[], openEscalations: AnchorEscalationRecord[]) {
+    const muted = runtime.values?.notifications === false;
     for (const esc of openEscalations) {
       if (esc.status !== "open" || notifiedEscalations.has(esc.escalationId)) continue;
       rememberBounded(notifiedEscalations, esc.escalationId);
+      if (muted) continue;
       const data = { goalId: esc.goalId, escalationId: esc.escalationId };
       if (Buffer.byteLength(JSON.stringify(data), "utf8") > MAX_NOTIFICATION_DATA_BYTES) continue;
       const result = await server.notifications.send({
@@ -221,7 +223,7 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
     for (const goal of goals) {
       const previous = seenGoalStatuses.get(goal.goalId);
       mapBounded(seenGoalStatuses, goal.goalId, goal.status);
-      if ((goal.status !== "completed" && goal.status !== "failed") || previous === goal.status) continue;
+      if (muted || (goal.status !== "completed" && goal.status !== "failed") || previous === goal.status) continue;
       const data = { goalId: goal.goalId };
       if (Buffer.byteLength(JSON.stringify(data), "utf8") > MAX_NOTIFICATION_DATA_BYTES) continue;
       const result = await server.notifications.send({

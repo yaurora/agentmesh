@@ -9,7 +9,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 query.notifyManager.setScheduler(queueMicrotask);
 
 const task = {
-  meshTaskId: "task1", state: "input_required", projectId: "sample", peerId: "builder", protocol: "mcp",
+  meshTaskId: "task1", state: "input_required", projectId: "repo", peerId: "builder", protocol: "mcp",
   direction: "outbound", agentId: "agent1", workspaceId: "workspace1", git: { branch: "topic", dirty: true },
   pendingPermission: { kind: "tool", permissionId: "pending", toolName: "review", title: "Check changes" },
 };
@@ -20,13 +20,15 @@ function install(t, authorityStatus, peers = []) {
   const parts = new Map();
   const calls = [];
   let notify, push, root, status = "live";
+  const opened = [];
   const add = item => { parts.set(item.id, item.Component); return () => parts.delete(item.id); };
   const contribute = entry("index.client.tsx", {
     "@tanstack/react-query": query,
     "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
     "@getpaseo/plugin/client/ui": { ComposerPill: "ComposerPill", ScrollView: "ScrollView", SettingsInput: "SettingsInput", useToast: () => ({}) },
     "@getpaseo/plugin/client": {
-      useWorkspace: (id, select) => select({ id, name: "Workspace" }),
+      useWorkspaceLayout: () => ({ open: target => opened.push(target) }),
+      useWorkspace: (id, select) => select({ id, name: "Workspace", projectId: "repo" }),
       useAgent: (id, select) => select({ id, title: "Review", workspaceId: "workspace1", metadata: {} }),
       useSettings: () => ({ status: "ready", values: {} }),
       useSubscription(contract, input, onEvent) {
@@ -36,6 +38,7 @@ function install(t, authorityStatus, peers = []) {
         return { status };
       },
       useRpc: contract => async input => {
+        if (contract.name === "mesh.workspace") return { workspaceId: input.projectId === "mobile" ? "mobile-ws" : "workspace1" };
         calls.push([contract.name, input]);
         if (contract.name === "mesh.run-authority") return contract.output.parse(authorityStatus(input));
         if (contract.name === "mesh.run-result") return contract.output.parse({
@@ -93,7 +96,7 @@ function install(t, authorityStatus, peers = []) {
     assert.equal(notify, undefined);
   });
   return {
-    calls, notify, connection(value) { status = value; },
+    calls, opened, notify, connection(value) { status = value; },
     send: (tasks, runs, version) => act(async () => push(tasks, runs, version)),
     async show(id, compact = false, extra = {}) {
       const Component = typeof id === "string" ? parts.get(id) : id;
@@ -391,11 +394,25 @@ test("a stale worker cannot approve a pending request but an independently saved
   assert.ok(!button(view, "Request checkpoint"));
 });
 
+test("Overview shows a single summary per project and opens its own workspace", async t => {
+  const ui = install(t);
+  const opened = [];
+  const view = await ui.show("mesh", false, { navigation: { openWorkspace: ref => opened.push(ref) } });
+  const mobile = { ...decisionRun.tasks[0], projectId: "mobile" };
+  await ui.send([], [{ ...decisionRun, tasks: [mobile, decisionRun.tasks[1]] }, { ...decisionRun, id: "more" }]);
+  const links = view.root.findAllByType("Pressable").filter(b => b.props.accessibilityLabel === "Open tasks");
+  assert.equal(links.length, 2);
+  await act(async () => links[0].props.onPress());
+  assert.deepEqual(opened, [{ workspaceId: "mobile-ws" }]);
+});
+
 test("Overview and workspace panel resolve the same run and decision", async t => {
   const ui = install(t);
   const dashboard = await ui.show("mesh");
   await press(dashboard, "Overview");
   await ui.send([task], [decisionRun]);
+  assert.match(text(dashboard), /2 members/);
+  assert.match(text(dashboard), /Review request/);
   await press(dashboard, "Open assignment · Guard retries");
   assert.match(text(dashboard), /Confirmed · pi/);
   let route;
@@ -547,6 +564,9 @@ for (const compact of [true, false]) test("named machines and the selected attem
   const view = await ui.show("mesh", compact);
   await ui.send([task], [decisionRun]);
   await press(view, "Teams");
+  await press(view, "Live");
+  await press(view, "Inspect session · Guard retries");
+  await press(view, "Inspect assignment");
   assert.match(text(view), /Single-machine dependency · Studio/);
   await press(view, "Review input · Guard retries");
   assert.match(text(view), /Developer · Studio/);

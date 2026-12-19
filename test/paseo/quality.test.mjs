@@ -85,8 +85,6 @@ test("a local operator inspects the verified team revision before a manual verdi
   const file = join(dirname(a.server.tokenFile), "quality.json");
   await writeFile(file, "{");
   await assert.rejects(inspect(), /quality evidence store/i);
-  await assert.rejects(a.server.rpc("mesh.release-preview", { runId, revision: plan.revision }), /quality evidence store/i);
-  await assert.rejects(a.server.rpc("mesh.knowledge", { runId, projectId: "alpha", action: "inspect" }), /quality evidence store/i);
   await unlink(file);
   const before = await inspect();
   assert.equal(verified, true);
@@ -117,26 +115,8 @@ test("a local operator inspects the verified team revision before a manual verdi
     [["Login works", "passed", meshTaskId, head], ["Logout works", "passed", meshTaskId, head]]);
   assert.equal(accepted.cost, null);
   await assert.rejects(a.server.rpc("mesh.run-result", { runId, revision: plan.revision + 1 }));
-  const knowledge = await a.server.rpc("mesh.knowledge", { runId, projectId: "alpha", action: "inspect" });
-  assert.equal(knowledge.source.digest, before.candidateDigest);
-  const curate = command => a.server.rpc("mesh.knowledge", { runId, projectId: "alpha", ...command });
-  const proposal = { action: "propose", digest: knowledge.source.digest, kind: "test",
-    claim: "Verify logout after login", expiresAt: Date.now() + 60_000 };
-  await assert.rejects(curate({ ...proposal, expiresAt: Date.now() + 365 * 86_400_000 }));
-  const [lesson] = (await curate(proposal)).lessons;
-  assert.equal(lesson.status, "proposed");
-  assert.equal((await curate(proposal)).lessons.length, 1);
-  const approve = { action: "approve", id: lesson.id, version: lesson.version };
-  const [approved] = (await curate(approve)).lessons;
-  assert.equal(approved.status, "approved");
-  await assert.rejects(curate(approve));
-  const revoked = await curate({ action: "revoke", id: lesson.id, version: approved.version });
-  assert.deepEqual(revoked.lessons, []);
-  const draft = await a.server.rpc("mesh.release-preview", { runId, revision: plan.revision });
-  assert.equal(draft.status, "verified");
   await a.server.update(a.settings);
   await t.waitFor(async () => assert.equal((await a.server.rpc("mesh.status")).ready, true));
-  assert.equal((await a.server.rpc("mesh.release-preview", { runId, revision: plan.revision })).status, "unverified");
   assert.equal((await inspect()).ready, true);
   await a.server.update({ ...a.settings, allowedProjectIds: [] });
   await assert.rejects(inspect());
@@ -163,7 +143,7 @@ test("wide and compact team panels disclose evidence details and bind the action
     "react-native": { Text: "Text", Pressable: "Pressable", View: "View" },
     "@getpaseo/plugin/client/ui": { ScrollView: "ScrollView" },
     "@getpaseo/plugin/client": {
-      useWorkspace: (id, select) => select({ id, name: "Workspace" }),
+      useWorkspace: (id, select) => select({ projectId: "app", id, name: "Workspace" }),
       useSubscription: (_, input, onEvent) => { push = onEvent; return { status: "live" }; },
       useRpc: contract => async input => {
         calls.push([contract.name, contract.input.parse(input)]);

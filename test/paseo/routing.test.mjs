@@ -79,7 +79,7 @@ for (const compact of [true, false]) test("attempt routing separates worker usag
     "react-native": { Text: "Text", Pressable: "Pressable", View: "View" },
     "@getpaseo/plugin/client/ui": { ScrollView: "ScrollView" },
     "@getpaseo/plugin/client": {
-      useWorkspace: (id, select) => select({ id, name: "Workspace" }),
+      useWorkspace: (id, select) => select({ projectId: "repo", id, name: "Workspace" }),
       useSubscription: (contract, _, onEvent) => {
         send = patch => act(async () => onEvent(contract.event.parse({ tasks: [], runs: [{ ...run, tasks: [{ ...task, ...patch }] }] })));
         return { status: "live" };

@@ -1,5 +1,6 @@
 /** Consent recorded by this host for authenticated remote callers. */
 export interface PeerAccess {
+  blocksDispatch?(peerId: string, projectId: string): boolean;
   /** True when this host accepted a relationship with the caller. */
   admits(peerId: string): boolean;
   /** Projects this host shares with the caller. */

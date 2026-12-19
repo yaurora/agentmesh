@@ -113,7 +113,6 @@ export function registerQuality(server: PluginServerContext, runtime: ReturnType
   }
 
   let gates: QualityGates | undefined;
-  let storeFailed = false;
   function unavailable(): never {
     throw new MeshError("UNREADY", "Check the quality evidence store and retry inspection.");
   }
@@ -135,10 +134,8 @@ export function registerQuality(server: PluginServerContext, runtime: ReturnType
       }
     },
   }).then(value => {
-    storeFailed = false;
     return gates = value;
   }).catch(() => {
-    storeFailed = true;
     loaded = undefined;
     return unavailable();
   });
@@ -257,7 +254,7 @@ export function registerQuality(server: PluginServerContext, runtime: ReturnType
     const verified = !!current?.ready && !unknown && !open && criteria.length > 0 &&
       criteria.every(c => c.verdict === "passed" && !!c.head && !!c.attempt);
     const next = unknown ? "Reconcile the original operation" : open ? "Review " + open.title :
-      verified ? "Review release separately" : "Inspect the combined revision and missing checks in Evidence";
+      verified ? "Review the verified result" : "Inspect the combined revision and missing checks in Evidence";
     const decisions = (run.leadHistory ?? []).map(entry => "Lead changed from " + entry.previous + " to " + entry.next);
     for (const move of run.placementHistory ?? [])
       decisions.push(move.taskId + " · Reassigned from " + move.from + " to " + move.to + " · " + move.provider);
@@ -268,9 +265,4 @@ export function registerQuality(server: PluginServerContext, runtime: ReturnType
         taskId: task.id, id: a.meshTaskId, peer: a.peerId, state: a.state,
       }))), cost: null, releaseAuthorized: false as const };
   });
-  return { snapshot(runId: string) {
-    if (!authorized(runId)) return;
-    if (storeFailed || (loaded && !gates)) unavailable();
-    return verified.has(runId) ? gates?.snapshot(runId) : undefined;
-  } };
 }

@@ -1,3 +1,4 @@
+import { PulseButton } from "./pulse";
 import { useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { usePaseo, useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
@@ -9,7 +10,7 @@ import { proposeRunRpc, type ProposedRole } from "../shared/proposal";
 import { options, type Option } from "./choices";
 import { machineName } from "./machines";
 
-export type Target = { proposal?: true; peerId: string; service: string; projectId?: string; provider?: string };
+export type Target = { peerId: string; service: string; projectId?: string; provider?: string };
 type Theme = PluginSurfaceProps["theme"];
 type Role = AssignmentDraft & { key: string };
 
@@ -155,6 +156,7 @@ function RoleEditor({ host, theme, row, previous, machines, update, remove, link
 }
 
 export function RunEditor(props: PluginSurfaceProps & { peers: Peer[]; initial: Target; close: (id?: string) => void }) {
+  const [suggest, setSuggest] = useState(false);
   const { host, theme, peers, initial, close } = props;
   const { colors } = theme;
   const api = usePaseo();
@@ -213,7 +215,7 @@ export function RunEditor(props: PluginSurfaceProps & { peers: Peer[]; initial: 
       </Pressable>
     </View>
     <View style={{ gap: 14, padding: 16, backgroundColor: colors.surface1, borderRadius: 14 }}>
-      <Field theme={theme} label="Team goal" value={title} change={rename} placeholder="What should the team accomplish?" />
+      <Field theme={theme} label="Run title" value={title} change={rename} placeholder="Name this assignment" />
       <Picker theme={theme} label="Lead agent" value={lead} placeholder="Choose an agent in a local workspace"
         items={agents.data ?? []} choose={chooseLead} />
       {agents.isError && <Pressable accessibilityRole="button" onPress={() => void agents.refetch()}>
@@ -221,7 +223,9 @@ export function RunEditor(props: PluginSurfaceProps & { peers: Peer[]; initial: 
       </Pressable>}
       {agents.data?.length === 0 && <Text style={detail}>Open an agent in a local workspace to lead this run.</Text>}
     </View>
-    {initial.proposal ? <GoalPlan key={JSON.stringify([lead,title])} {...props} machines={machines} lead={lead} title={title} /> : <>
+    <PulseButton theme={theme} compact label={suggest ? "Edit roles manually" : "Suggest roles"}
+      onPress={() => setSuggest(!suggest)} />
+    {suggest ? <GoalPlan key={JSON.stringify([lead,title])} {...props} machines={machines} lead={lead} title={title} /> : <>
     <View style={{ ...line, flexWrap: "wrap" }}>
       <Text style={{ ...heading, flexGrow: 1 }}>Roles · {rows.length}</Text>
       {["Reviewer", ""].map(role => <Pressable key={role} accessibilityRole="button"

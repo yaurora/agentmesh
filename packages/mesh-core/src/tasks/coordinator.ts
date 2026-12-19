@@ -1,4 +1,4 @@
-import { integrateChanges } from "../delivery/release.js";
+import { integrateChanges } from "../delivery/integration.js";
 import { evaluateOutputs, integrationChoices } from "./outputs.js";
 import { plainText } from "./brief.js";
 import type { ProtectedRun } from "./replica.js";
@@ -78,6 +78,10 @@ interface Config {
   coordination?: CoordinationPolicy | undefined;
   scheduledCapacity?: number;
   serviceName: string;
+}
+
+function rejectRetiredPlan(): never {
+  throw new MeshError("FORBIDDEN", "Repository Delivery was removed. Start a new Mesh task.", 403);
 }
 
 function denied(): never {
@@ -161,6 +165,8 @@ export const taskTools = ["mesh_replace_work", "mesh_report_work", "mesh_reserve
 export class TaskCoordinator {
   readonly store: MeshTaskStore;
   readonly #recovery: Recovery;
+  // Keep delivery metadata only. A status poll or an assistant timeline entry is not a send.
+  readonly #exchanges = new Map<string, { lead: string; worker: string; direction: "to-lead" | "to-worker"; at: string }>();
   readonly #leadReviews = new Map<string, { id: string; revision: number; previous: string; next: string; digest: string; expires: number }>();
   readonly #locks = new Map<string, Promise<unknown>>();
   #stopped = false;
@@ -289,6 +295,7 @@ export class TaskCoordinator {
   async recover(confirmation: string, effectsResolved: boolean) {
     const { taskId } = this.#recovery.review(confirmation);
     const attempt = this.#outbound(taskId);
+    if (attempt.assignment && this.teams().find(r => r.id === attempt.assignment?.runId)?.schedule?.delivery) rejectRetiredPlan();
     if (!attempt.remoteAgentId || attempt.remoteTaskId !== taskId) denied();
     // A lost callback can hide a running worker or a completed result. Reconcile before taking ownership.
     let offline = false;
@@ -377,7 +384,7 @@ export class TaskCoordinator {
     return this.store.runs.list(status.localPeerId).map(run => {
       const attempts = records.filter(row => row.assignment?.runId === run.id && assignedByLead(run, row.callerAgentId));
       const latest = (id: string) => attempts.findLast(row => row.assignment!.taskId === id);
-      const outputs = evaluateOutputs(run, latest, this.store.releases, this.config.allowedProjectIds);
+      const outputs = evaluateOutputs(run, latest, this.store.effects, this.config.allowedProjectIds);
       const combinations = integrationChoices(run, outputs);
       const tasks = run.tasks.map(task => {
         const row = latest(task.id);
@@ -396,14 +403,14 @@ export class TaskCoordinator {
           : !dispatchBase ? "Waiting for one verified combined revision" : undefined;
         return {
           ...task, ...outputs.get(task.id), dispatchBase, dispatchBlocker, waiting, similarGoal, workBlocked: row?.workBlocked, state: row?.workBlocked || dispatchBlocker ? "blocked" : row?.state ?? (waiting.length ? "blocked" : "ready"),
-          protocol: row?.protocol, projectId: row?.projectId ?? task.projectId,
+          assignmentRevision: row?.assignment?.revision, protocol: row?.protocol, projectId: row?.projectId ?? task.projectId,
           meshTaskId: row?.meshTaskId, agentId: row?.remoteAgentId, confirmedProvider: row?.confirmedProvider,
           stale: row?.stale === true, relayed: row?.relayed,
           currentPeer: row?.calleePeerId, checkpoint: row && this.#recovery.coverage(row),
           workAtRisk: row?.checkpointPending, checkpointIssue: row?.checkpointIssue, updatedAt: row?.updatedAt, progress: row?.progress,
           attempts: attempts.filter(r => r.assignment!.taskId === task.id).map(r => ({
             meshTaskId: r.meshTaskId, state: r.state, peerId: r.calleePeerId, agentId: r.remoteAgentId,
-            ...(r.retired && { retired: true }),
+            ...(r.retired && { retired: true as const }),
             ...(r.lateResult && this.config.recovery?.some(g => g.peerId === r.calleePeerId &&
               g.projectId === r.projectId && g.repositoryId === r.checkpoint?.repositoryId) && { lateResult: r.lateResult.summary }),
           })),
@@ -484,7 +491,9 @@ export class TaskCoordinator {
         const member = run?.tasks.find(t => t.meshTaskId === shareTask)?.memberId;
         if (!run || child.callerAgentId !== agentId || child.stale || child.progress?.shareWith !== row.callerPeerId ||
             !member || child.lastSeq === 0) denied();
+        const exchanges = child.remoteAgentId ? this.recentExchanges(shareTask, agentId, child.remoteAgentId) : [];
         row.relayed = relayedSchema.parse({
+          ...(exchanges.length && { exchanges }),
           peerId: child.calleePeerId, provider: child.confirmedProvider, phase: child.progress.phase,
           role: run.members.find(m => m.id === member)?.role, state: child.state, seq: child.lastSeq, asOf: child.updatedAt,
         });
@@ -495,7 +504,10 @@ export class TaskCoordinator {
   }
 
   reviewPlan(id: string, revision: number, decision: "approve" | "pause", operator = this.#local()) {
-    return this.#exclusive("run:" + id, () => this.store.runs.review(this.#local(), id, revision, decision, operator));
+    return this.#exclusive("run:" + id, () => {
+      if (decision === "approve" && this.teams().find(r => r.id === id)?.schedule?.delivery) rejectRetiredPlan();
+      return this.store.runs.review(this.#local(), id, revision, decision, operator);
+    });
   }
 
   cancelPlan(id: string, revision: number) {
@@ -567,6 +579,7 @@ export class TaskCoordinator {
   release(id: string, revision: number, operator = this.#local(), onlyTask?: string) {
     return this.#exclusive("run:" + id, async () => {
       const run = this.teams().find(r => r.id === id);
+      if (run?.schedule?.delivery) rejectRetiredPlan();
       if (!run?.schedule || !this.store.runs.approved(this.#local(), id, revision, operator)) denied();
       const active = run.tasks.filter(t => ["submitted", "working", "input_required"].includes(t.state));
       const available = run.schedule.maxParallel - active.length;
@@ -576,8 +589,8 @@ export class TaskCoordinator {
       return Promise.allSettled(selected.map(async task => {
         const member = run.members.find(m => m.id === task.memberId)!;
         if (run.schedule?.proposal) {
-          const { workers } = await this.#placement(task, member);
-          if (!workers.some(w => w.peerId === member.peerId && w.provider === member.provider)) denied();
+          const ranked = await this.#placement(task, member);
+          if (!ranked.workers.some(w => w.peerId === member.peerId && w.provider === member.provider)) denied();
         }
         if (!this.store.runs.approved(this.#local(), id, revision, operator)) denied();
         const assignment = { runId: id, taskId: task.id, revision };
@@ -600,6 +613,7 @@ export class TaskCoordinator {
     const calleePeerId = identifier(request.peerId);
     const calleeServiceName = identifier(request.serviceName ?? "paseo");
     const projectId = identifier(request.projectId);
+    if (this.config.access?.blocksDispatch?.(calleePeerId, projectId)) denied();
     const policy = this.config.coordination;
     const mapping = policy?.projects.find(p => p.peerId === calleePeerId && p.projectId === projectId);
     if (policy && (!mapping || request.createWorktree?.action !== "branch-off" || !request.createWorktree.baseBranch)) denied();
@@ -719,9 +733,28 @@ export class TaskCoordinator {
     return this.#outbound(id);
   }
 
+  #delivered(row: MeshTaskRecord, lead: string, direction: "to-lead" | "to-worker") {
+    if (!row.assignment || !row.remoteAgentId || row.protocol !== "mcp") return;
+    const cutoff = Date.now() - 15 * 60_000;
+    for (const [key, event] of this.#exchanges) if (Date.parse(event.at) < cutoff) this.#exchanges.delete(key);
+    this.#exchanges.set(row.meshTaskId + ":" + direction, {
+      lead, worker: row.remoteAgentId, direction, at: new Date().toISOString(),
+    });
+  }
+
+  recentExchanges(id: string, lead: string, worker: string) {
+    return ["to-lead", "to-worker"].flatMap(direction => {
+      const event = this.#exchanges.get(id + ":" + direction);
+      return event && event.lead === lead && event.worker === worker && Date.now() - Date.parse(event.at) <= 15 * 60_000
+        ? [{ direction: event.direction, at: event.at }] : [];
+    });
+  }
+
   async send(id: string, prompt: string, behavior: "queue" | "steer" | "interrupt") {
     this.#checkEffects(id);
-    return this.#sync(id, "mesh_send_prompt", { prompt, behavior });
+    const row = await this.#sync(id, "mesh_send_prompt", { prompt, behavior });
+    if (row.callerAgentId) this.#delivered(row, row.callerAgentId, "to-worker");
+    return row;
   }
 
   cancel(id: string, archive = false) {
@@ -910,6 +943,7 @@ export class TaskCoordinator {
           .find(r => r.id === row.assignment!.runId && assignedByLead(r, row.callerAgentId))?.lead : row.callerAgentId;
         if (!lead) denied();
         await this.config.host.deliverWakeup(lead, summary);
+        if (update.lastSummary) this.#delivered(row, lead, "to-lead");
       }
       await this.store.put({ ...row, state, lastSeq: seq, lastSummary: summary, updatedAt: new Date().toISOString() });
     });
@@ -979,7 +1013,7 @@ export class TaskCoordinator {
   }
 
   async #receive(peerId: string, name: string, args: unknown, protocol: "mcp" | "a2a"): Promise<unknown> {
-    if (!object(args) || "cwd" in args || "path" in args || "projectPath" in args) denied();
+    if (!object(args) || "draftId" in args || "cwd" in args || "path" in args || "projectPath" in args) denied();
     const policy = this.config.coordination;
     if (name === "mesh_replace_work" || name === "mesh_reserve_work" || name === "mesh_report_work") {
       if (protocol !== "mcp" || !policy || policy.authority !== this.#local()) denied();

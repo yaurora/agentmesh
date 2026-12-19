@@ -41,6 +41,7 @@ export const meshSettings = defineSettings({
     return current;
   },
   schema: z.strictObject({
+    notifications: z.boolean().optional(),
     coordination: z.strictObject({
       authority: mappingId,
       projects: z.array(z.strictObject({

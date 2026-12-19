@@ -19,13 +19,14 @@ export const progressSchema = z.strictObject({
 });
 export const relayedSchema = z.strictObject({
   peerId: teamId, role: label, phase: label, seq: z.int().positive(), state: teamId,
+  exchanges: z.array(z.strictObject({ direction: z.enum(["to-lead","to-worker"]), at: z.iso.datetime() })).max(2).optional(),
   asOf: z.iso.datetime(), provider: teamId.optional(),
 });
 export type Relayed = z.output<typeof relayedSchema>;
 export type Assignment = z.output<typeof assignmentSchema>;
 export type Progress = z.output<typeof progressSchema>;
 const member = z.strictObject({
-  id: teamId, role: label, peerId: teamId, provider: teamId.optional(), service: teamId.optional(),
+  id: teamId, rosterId: teamId.optional(), role: label, peerId: teamId, provider: teamId.optional(), service: teamId.optional(),
 });
 const job = z.strictObject({
   id: teamId, memberId: teamId, title: label, projectId: teamId, parentId: teamId.optional(),
@@ -51,6 +52,11 @@ const integration = z.strictObject({
   digest: z.string().regex(/^[a-f0-9]{64}$/), head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
 });
 export const runSchema = teamPlan.extend({
+  // Only persisted runs may carry this retired marker. Never dispatch them as ordinary work.
+  schedule: teamPlan.shape.schedule.unwrap().extend({
+    delivery: z.strictObject({ fingerprint: z.string().regex(/^[a-f0-9]{64}$/), teamId, leadMemberId: teamId.optional(),
+      revision: z.string().min(1).max(128) }).optional(),
+  }).optional(),
   integrated: z.array(integration).max(128).optional(),
   leadHistory: z.array(z.strictObject({
     previous: teamId, next: teamId, changedAt: z.iso.datetime(),

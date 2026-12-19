@@ -4,15 +4,16 @@ import { useQuery } from "@tanstack/react-query";
 import { useRpc } from "@getpaseo/plugin/client";
 import { linksRpc, type Link } from "../shared/trust";
 import type { Run } from "../shared/events";
-import { coverage, matches as taskMatches } from "./graph";
+import { coverage } from "./graph";
 import { relationship, linkLabel } from "./trust";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import type { Peer } from "../shared/discovery";
 import { MachineCard, machineName, type MachineProps } from "./machines";
-import { MicroLabel, ProgressBar, StatusPill } from "./pulse";
+import { PulseButton, StatusPill } from "./pulse";
+import { RenameMachine, type useNames } from "./names";
 
-type Props = Omit<MachineProps, "peer"> & { local: () => void; connection: React.ReactNode; focus?: string | undefined;
-  runs: Run[]; stale: boolean; openTeam: (run: string, task: string) => void;
+type Props = Omit<MachineProps, "peer"> & { focus?: string | undefined; discover: () => Promise<Peer[] | undefined>;
+  preferences: ReturnType<typeof useNames>; runs: Run[]; stale: boolean; openTeam: (run: string, task: string) => void;
 };
 const pageSize = 6;
 
@@ -38,26 +39,28 @@ export function MachineMap(props: Props) {
   const links = (evidence?.links ?? []).map(link =>
     expiry(link) > now && props.peers.some(peer => peer.peerId === link.peerId && peer.services.some(s => s.type === "mcp" && s.name === link.service))
       ? link : { ...link, state: "offline" as const });
-  const peers = [...props.peers];
+  const members = evidence?.members ?? [];
+  const peers = props.peers.filter(p => !evidence?.removed?.includes(p.peerId));
+  for (const member of members) {
+    if (!peers.some(p => p.peerId === member.peerId)) peers.push({ peerId: member.peerId, labels: { host: member.name }, services: [] });
+  }
   for (const link of links) {
-    if (!peers.some(p => p.peerId === link.peerId)) peers.push({ peerId: link.peerId, labels: { host: link.name }, services: [] });
+    if (!evidence?.removed?.includes(link.peerId) && !peers.some(p => p.peerId === link.peerId)) peers.push({ peerId: link.peerId, labels: { host: link.name }, services: [] });
   }
   peers.sort((a, b) => a.peerId.localeCompare(b.peerId));
-  const [mode, view] = useState("Map");
-  const [state, filterState] = useState("All states");
-  const [layer, overlay] = useState("Status");
+  const display = (p: Peer) => props.preferences.aliases.get(p.peerId) ?? machineName(p);
   const assignments = props.runs.flatMap(run => run.tasks.map(task => ({
     run: run.id, task, peerId: task.currentPeer ?? run.members.find(m => m.id === task.memberId)?.peerId,
   })));
   const workload = (id: string) => assignments.filter(a => a.peerId === id);
   const caption = (peer: Peer) => {
+    if (!evidence) return "Checking";
+    const member = members.find(m => m.peerId === peer.peerId);
     const link = relationship(peer, links);
-    if (layer === "Status") return linkLabel(link);
-    if (layer === "Services") return peer.services.map(s => s.type.toUpperCase()).join(" · ") || "Unavailable";
-    const work = workload(peer.peerId);
-    if (props.stale) return "Stale";
-    if (layer === "Recovery") return work.length ? work.filter(a => coverage(a.task) === "Verified off machine").length + "/" + work.length + " portable" : "No tasks";
-    return work.filter(a => taskMatches(a.task, "Working")).length + " active";
+    if (!member && !link && peer.services.length && !peer.services.some(s => s.type === "mcp")) return "Discovery only";
+    if (!member) return linkLabel(link);
+    if (!peer.services.some(s => s.type === "mcp" && s.name === member.service)) return "Offline";
+    return member.disconnected ? "Available" : "Connected";
   };
   const { colors, fontSize } = theme;
   const [{ id: selected, open }, select] = useState({ id: props.focus ?? "", open: false });
@@ -66,14 +69,12 @@ export function MachineMap(props: Props) {
   const [width, resize] = useState(0);
   const types = [...new Set(peers.flatMap(peer => peer.services.map(s => s.type)))].sort();
   const active = types.find(type => type === filter);
-  const states = [...new Set(peers.map(peer => linkLabel(relationship(peer, links))))];
-  const matches = peers.filter(peer => (!active || peer.services.some(s => s.type === active)) &&
-    (state === "All states" || linkLabel(relationship(peer, links)) === state));
+  const matches = peers.filter(peer => !active || peer.services.some(s => s.type === active));
   const index = matches.findIndex(p => p.peerId === selected);
   const last = Math.max(0, Math.ceil(matches.length / pageSize) - 1);
   const current = index >= 0 ? Math.floor(index / pageSize) : Math.min(page, last);
   const shown = matches.slice(current * pageSize, (current + 1) * pageSize);
-  const peer = selected === props.caller ? undefined : matches[index] ?? shown[0];
+  const peer = selected ? matches[index] : shown[0];
   const details = open && selected === peer?.peerId;
   const side = !layout.compact && width >= 840;
   const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
@@ -84,34 +85,49 @@ export function MachineMap(props: Props) {
   }
   const [requestedService, selectService] = useState<string>();
   function inspect(id: string, service?: string) {
+    report("");
     selectService(service);
     move(current);
-    select({ id: id || props.caller, open: !!id });
-    if (!id) props.local();
+    select({ id: id || props.caller, open: !!id && !members.some(m => m.peerId === id) });
   }
-  function chips(items: string[], value: string, change: (s: string) => void) {
-    return <View style={row}>{items.map(item => <Pressable key={item} accessibilityRole="button"
-      accessibilityState={{ selected: value === item }} onPress={() => change(item)}
-      style={{ paddingHorizontal: 10, minHeight: 44, borderRadius: 10, justifyContent: "center",
-        backgroundColor: value === item ? colors.surface2 : colors.surface1 }}>
-      <Text style={{ ...detail, color: value === item ? colors.foreground : colors.foregroundMuted, fontWeight: "600" }}>{item}</Text>
-    </Pressable>)}</View>;
-  }
+  const [scan, scanned] = useState<Peer[]>();
+  const [discovering, busy] = useState(false);
+  const [feedback, report] = useState("");
+  useEffect(() => {
+    if (!scan || !evidence) return;
+    scanned(undefined);
+    const candidate = scan.find(p => !evidence.removed?.includes(p.peerId) && p.services.length && caption(p) === "Available");
+    if (candidate) {
+      choose("");
+      inspect(candidate.peerId);
+    } else report("No new machines available to connect.");
+  }, [scan, evidence]);
   return <View onLayout={event => resize(event.nativeEvent.layout.width)} style={{ gap: 12 }}>
     <View style={{ ...row, justifyContent: "space-between" }}>
-      {chips(["Map", "Matrix", "List"], mode, view)}
-      {chips(["Status", "Services", "Workload", "Recovery"], layer, overlay)}
+      <View style={{ gap: 5 }}>
+        <Text accessibilityRole="header" style={{ color: colors.foreground, fontWeight: "600", fontSize: fontSize?.xl ?? 20 }}>Machines</Text>
+        <View style={row}>
+          <StatusPill theme={theme} label={`${props.peers.length} other ${props.peers.length === 1 ? "machine" : "machines"} online`} tone="success" dot />
+        </View>
+      </View>
+      <PulseButton theme={theme} compact primary disabled={discovering}
+        label={discovering ? "Discovering…" : "Discover nodes"} onPress={async () => {
+          busy(true);
+          try {
+            scanned(await props.discover());
+          } finally { busy(false); }
+        }} />
     </View>
+    {!!feedback && <Text accessibilityLiveRegion="polite" style={detail}>{feedback}</Text>}
     {!props.peers.length && peers.length > 0 && <Text style={detail}>No other machines are online. Showing machines you connected before.</Text>}
     {query.isError && <Text style={detail}>Couldn't check connections. Refresh to try again.</Text>}
     {links.filter(l => l.phase === "incoming" && l.peerId !== peer?.peerId).map(l => <Pressable key={l.peerId + ":" + l.service}
       accessibilityRole="button" accessibilityLabel={"Review request from " + l.name}
-      onPress={() => { choose(""); filterState("All states"); inspect(l.peerId, l.service); }}
+      onPress={() => { choose(""); inspect(l.peerId, l.service); }}
       style={{ ...row, minHeight: 52, padding: 12, borderRadius: 12, backgroundColor: colors.surface1, borderLeftWidth: 3, borderColor: colors.accent }}>
       <Text style={{ ...detail, color: colors.foreground, fontWeight: "600", flexGrow: 1 }}>{l.name} wants to connect</Text>
       <Text style={{ ...detail, color: colors.accent, fontWeight: "600" }}>Review</Text>
     </Pressable>)}
-    {(states.length > 1 || state !== "All states") && chips(["All states", ...states], state, s => { filterState(s); step(0); })}
     {types.length > 1 && <View style={row}>
       {["", ...types].map(type => {
         const label = type.toUpperCase() || "All";
@@ -127,49 +143,9 @@ export function MachineMap(props: Props) {
     </View>}
     <View style={{ flexDirection: side ? "row" : "column", alignItems: "stretch", gap: 14 }}>
       <View style={{ ...(side && { flex: 1 }), gap: 8 }}>
-        {mode === "Map" ? <Network theme={theme} label={host.label || "This machine"} peers={shown} selected={peer?.peerId ?? ""}
-          connection={props.connection} inspect={inspect} links={links} caption={caption} />
-          : mode === "Matrix" ? <View style={{
-            backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border,
-            borderRadius: 14, padding: 14, gap: 10,
-          }}>
-            <MicroLabel theme={theme} tone="accent">Fleet Capability Matrix · App-Introduced Machines</MicroLabel>
-            {shown.map(item => {
-              const work = workload(item.peerId);
-              const activeCount = work.filter(a => taskMatches(a.task, "Working")).length;
-              const hw = [item.labels.os, item.labels.arch, item.labels.gpu].filter(Boolean).join(" · ") || "Hardware unreported";
-              const st = linkLabel(relationship(item, links));
-              return <Pressable key={item.peerId} accessibilityRole="button"
-                accessibilityLabel={"Inspect machine · " + machineName(item)}
-                onPress={() => inspect(item.peerId)}
-                style={{
-                  backgroundColor: peer?.peerId === item.peerId ? colors.surface2 : colors.surface0,
-                  borderWidth: 1, borderColor: peer?.peerId === item.peerId ? colors.accent : colors.border,
-                  borderRadius: 11, padding: 12, gap: 6,
-                }}>
-                <View style={{ ...row, justifyContent: "space-between" }}>
-                  <Text style={{ color: colors.foreground, fontSize: fontSize?.base ?? 14, fontWeight: "700" }}>{machineName(item)}</Text>
-                  <StatusPill theme={theme} label={st} dot tone={st === "Connected" ? "success" : st === "Offline" ? "danger" : "accent"} />
-                </View>
-                <Text style={{ ...detail, fontFamily: "monospace" }}>{hw}</Text>
-                <View style={{ ...row, justifyContent: "space-between" }}>
-                  <Text style={detail}>{item.services.map(s => `${s.type}://${s.name}`).join(" · ") || "No advertised services"}</Text>
-                  <Text style={{ ...detail, fontFamily: "monospace" }}>{activeCount} active</Text>
-                </View>
-                <ProgressBar theme={theme} percent={Math.min(100, activeCount * 25)} tone={activeCount ? "success" : "accent"} />
-              </Pressable>;
-            })}
-            {!shown.length && <Text style={detail}>No machines match these filters.</Text>}
-            {props.connection}
-          </View> : <>
-          {shown.map(item => <Pressable key={item.peerId} accessibilityRole="button" accessibilityLabel={"Inspect machine · " + machineName(item)}
-            onPress={() => inspect(item.peerId)} style={{ ...row, borderRadius: 12, backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border, minHeight: 56, padding: 12 }}>
-            <Text style={{ ...detail, color: colors.foreground, flexGrow: 1 }}>{machineName(item)}</Text>
-            <Text style={detail}>{caption(item)}</Text>
-          </Pressable>)}
-          {!shown.length && <Text style={detail}>No machines match these filters.</Text>}
-          {props.connection}
-        </>}
+        <Network theme={theme} label={props.preferences.aliases.get(props.caller) ?? host.label ?? "This machine"}
+          display={display} peers={shown} selected={peer?.peerId ?? ""}
+          inspect={inspect} links={links} caption={caption} />
         {last > 0 && <View style={{ ...row, justifyContent: "space-between" }}>
           {[-1, 1].map(delta => {
             const next = current + delta;
@@ -182,10 +158,21 @@ export function MachineMap(props: Props) {
           <Text style={detail}>{current + 1} / {last + 1}</Text>
         </View>}
       </View>
-      {peer && <View style={side ? { width: Math.min(384, width * 0.36) } : {}}>
-        {peers.some(p => p.peerId !== peer.peerId && machineName(p) === machineName(peer)) &&
+      <View style={{ gap: 8, width: side ? Math.min(384, width * 0.36) : undefined }}>
+        {!peer && (!selected || selected === props.caller) && <View style={{ padding: 18, backgroundColor: colors.surface1,
+          gap: 10, borderRadius: 14, borderWidth: 1, borderColor: colors.border }}>
+          <Text style={{ ...detail, color: colors.foreground, fontWeight: "600" }}>{props.preferences.aliases.get(props.caller) ?? host.label ?? "This machine"}</Text>
+          <Text selectable style={detail}>Machine ID · {props.caller}</Text>
+          <RenameMachine key={props.caller} theme={theme} peerId={props.caller}
+            reported={host.label ?? "This machine"} preferences={props.preferences} />
+        </View>}
+        {!peer && !!selected && selected !== props.caller && <Text style={detail}>Selected machine unavailable</Text>}
+        {peer && <>
+        {peers.some(p => p.peerId !== peer.peerId && display(p) === display(peer)) &&
           <Text style={{ ...detail, color: colors.statusWarning }}>Another ID uses this name. Verify the full peer ID. Trust does not transfer.</Text>}
-        <MachineCard {...props} links={links} projects={query.isSuccess ? query.data.projects : []} refreshLinks={query.refetch}
+        <MachineCard {...props} rename={<RenameMachine key={peer.peerId} theme={theme} peerId={peer.peerId}
+          reported={machineName(peer)} preferences={props.preferences} />} displayName={display(peer)} status={caption(peer)} approved={evidence?.approved ?? []}
+          member={members.find(m => m.peerId === peer.peerId)} links={links} projects={query.isSuccess ? query.data.projects : []} refreshLinks={query.refetch}
           projectsUnavailable={query.isSuccess && query.data.projectsUnavailable} unattended={query.isSuccess && query.data.unattended}
           initialService={requestedService} key={JSON.stringify([peer.peerId, details, requestedService])} peer={peer} details={details}
           expand={open => { move(current); select({ id: peer.peerId, open }); }} />
@@ -194,16 +181,17 @@ export function MachineMap(props: Props) {
           <Text style={{ ...detail, color: colors.foreground }}>Open task · {task.title}</Text>
           <Text style={detail}>{props.stale || task.stale ? "Stale" : task.state} · {coverage(task)}</Text>
         </Pressable>)}
-      </View>}
+        </>}
+      </View>
     </View>
   </View>;
 }
 
-type NetworkProps = Pick<Props, "theme" | "connection"> & {
-  links: Link[]; caption: (peer: Peer) => string; label: string; peers: Peer[]; selected: string; inspect: (id: string) => void;
+type NetworkProps = Pick<Props, "theme"> & {
+  display: (p: Peer) => string; links: Link[]; caption: (peer: Peer) => string; label: string; peers: Peer[]; selected: string; inspect: (id: string) => void;
 };
 
-function Network({ theme: { colors, fontSize }, label, peers, selected, inspect, connection, links, caption }: NetworkProps) {
+function Network({ theme: { colors, fontSize }, label, peers, selected, inspect, links, display, caption }: NetworkProps) {
   const [width, resize] = useState(320);
   const [zoom, scale] = useState(1);
   const pinch = useRef(0);
@@ -216,7 +204,7 @@ function Network({ theme: { colors, fontSize }, label, peers, selected, inspect,
   const compact = width < 460;
   const height = (count < 2 ? (compact ? 226 : 364) : (compact ? 408 : 456)) * zoom;
   const radius = Math.min(width / 8, (compact ? 26 : count === 1 ? 39 : 32) * zoom);
-  const center = { x: width * (count === 1 ? 0.25 : 0.5), y: height / 2 - 20 };
+  const center = { x: width * (count === 1 ? 0.25 : 0.5), y: height / 2 };
   const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
   const points = peers.map((peer, i) => {
     const selectedPeer = peer.peerId === selected;
@@ -227,20 +215,16 @@ function Network({ theme: { colors, fontSize }, label, peers, selected, inspect,
     const columns = i < top ? top : count - top;
     const column = i < top ? i : i - top;
     const x = count === 1 ? width * 0.75 : width * (column + 0.5) / columns;
-    const y = count === 1 ? center.y : i < top ? radius + 20 : height - radius - 60;
-    return { x, y, name: machineName(peer), id: peer.peerId, icon, caption: caption(peer), link, active: !!peer.services.length, selected: selectedPeer };
+    const y = count === 1 ? center.y : i < top ? height * 0.21 : height * 0.79;
+    return { x, y, name: display(peer), id: peer.peerId, icon, caption: caption(peer), link, active: !!peer.services.length, selected: selectedPeer };
   });
   const nodes = [{ ...center, id: "", name: label, icon: "Laptop", caption: "This machine", link: undefined, active: true, selected: !selected }, ...points];
-  const span = Math.floor(Math.min(184, width / Math.max(2, Math.ceil(count / 2))) - 6);
+  const span = Math.max(64, Math.floor(Math.min(182 * zoom, width / Math.max(2, Math.ceil(count / 2)) - 14)));
   return <View style={{ backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border, borderRadius: 18, overflow: "hidden" }}>
     <View onLayout={event => resize(event.nativeEvent.layout.width)} style={{ height, overflow: "hidden" }}
       onTouchStart={e => { pinch.current = distance(e) / zoom; }}
       onTouchMove={e => { const d = distance(e); if (d && pinch.current) adjust(d / pinch.current); }}
       onTouchEnd={() => { pinch.current = 0; }}>
-      {Array.from({ length: Math.floor(width / 44) }, (_, i) => <View key={i} pointerEvents="none"
-        style={{ position: "absolute", top: 0, bottom: 0, left: i * 44 + 22, width: 1, backgroundColor: colors.border, opacity: 0.26 }} />)}
-      {Array.from({ length: Math.floor(height / 44) }, (_, i) => <View key={i} pointerEvents="none"
-        style={{ position: "absolute", left: 0, right: 0, top: i * 44 + 22, height: 1, backgroundColor: colors.border, opacity: 0.26 }} />)}
       {[1, 2, 3, 4].map(i => {
         const r = radius + i * (compact ? 34 : 50);
         return <View key={i} pointerEvents="none" style={{ position: "absolute", left: center.x - r, top: center.y - r,
@@ -249,12 +233,12 @@ function Network({ theme: { colors, fontSize }, label, peers, selected, inspect,
       {points.map(point => {
         const x = point.x - center.x, y = point.y - center.y;
         const length = Math.hypot(x, y);
-        const trusted = point.link?.state === "trusted";
+        const trusted = point.caption === "Connected";
         if (!point.active || (!trusted && point.link?.state !== "connected")) return null;
-        const color = trusted ? colors.statusSuccess : colors.statusWarning;
-        const span = Math.max(0, length - radius * 2);
+        const color = trusted ? colors.accent : colors.statusWarning;
+        const span = length;
         return <Pressable key={point.id} accessibilityRole="button" onPress={() => inspect(point.id)}
-          accessibilityLabel={"Inspect connection · " + point.name + " · " + linkLabel(point.link)}
+          accessibilityLabel={"Inspect connection · " + point.name + " · " + point.caption}
           style={{ position: "absolute", height: 44, width: span, justifyContent: "center",
             left: center.x + (x - span) / 2, top: center.y + y / 2 - 22, transform: [{ rotate: Math.atan2(y, x) + "rad" }] }}>
           {trusted ? <View style={{ height: 3, backgroundColor: color }} /> :
@@ -267,29 +251,24 @@ function Network({ theme: { colors, fontSize }, label, peers, selected, inspect,
       {nodes.map(node => {
         const local = !node.id;
         const accent = node.selected || local;
-        const candidate = !local && !node.link;
-        const light = local || node.link?.state === "trusted" ? colors.statusSuccess : candidate ? colors.accent :
+        const candidate = !local && node.active && node.caption === "Available";
+        const light = local || node.caption === "Connected" ? colors.statusSuccess : candidate ? colors.accent :
           node.link?.state === "connected" ? colors.statusWarning : node.link?.state === "denied" ? colors.statusDanger : colors.foregroundMuted;
-        const nodeWidth = local && count !== 1 ? Math.min(width - 10, 194) : span;
+        const nodeWidth = local && count !== 1 ? Math.min(width - 14, 182 * zoom) : span;
         return <Pressable key={node.id} accessibilityRole="button" accessibilityState={{ selected: node.selected }}
           accessibilityLabel={local ? "Inspect this machine" : "Inspect machine · " + node.name}
-          onPress={() => inspect(node.id)} style={{ position: "absolute", left: node.x - nodeWidth / 2, top: node.y - radius,
-            width: nodeWidth, alignItems: "center", gap: 6, opacity: node.active ? 1 : 0.65 }}>
-          {candidate && <Beacon radius={radius} colors={colors} />}
-          {accent && <View style={{ position: "absolute", width: 2 * radius + 20, height: 2 * radius + 20,
-            top: -10, borderRadius: radius + 10, backgroundColor: colors.accent, opacity: 0.15 }} />}
-          <View style={{ width: radius * 2, height: radius * 2, borderRadius: radius, alignItems: "center", justifyContent: "center",
-            borderWidth: 2, borderColor: accent ? colors.accent : colors.border, backgroundColor: local ? colors.accent : colors.surface2 }}>
-            <Icon name={node.icon} size={compact ? 22 : 28}
-              color={local ? colors.accentForeground ?? colors.surface0 : colors.foreground} />
-            <View style={{ position: "absolute", right: -1, bottom: 0, width: 15, height: 15, borderRadius: 8,
-              backgroundColor: light, borderColor: colors.surface1, borderWidth: 3 }} />
+          accessibilityHint={node.caption}
+          onPress={() => inspect(node.id)} style={{ position: "absolute", left: node.x - nodeWidth / 2, top: node.y - 42,
+            width: nodeWidth, minHeight: 84, paddingHorizontal: 6, paddingVertical: 10, justifyContent: "center",
+            borderWidth: 1, borderRadius: 13, borderColor: node.selected || candidate ? colors.accent : colors.border,
+            backgroundColor: colors.surface2, alignItems: "center", gap: 6 }}>
+          {candidate && <Beacon colors={colors} />}
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Icon name={node.icon} size={compact ? 16 : 19} color={accent ? colors.accent : light} />
+            <Text numberOfLines={1} ellipsizeMode="middle" style={{ flexShrink: 1, color: colors.foreground,
+              fontSize: fontSize?.base ?? 14, fontWeight: "600" }}>{node.name}</Text>
           </View>
-          <View style={{ maxWidth: "100%", alignItems: "center", paddingHorizontal: 4, borderRadius: 6, backgroundColor: colors.surface1 }}>
-            <Text numberOfLines={1} ellipsizeMode="middle" style={{ color: colors.foreground, fontSize: fontSize?.base ?? 14,
-              fontWeight: "600" }}>{node.name}</Text>
-            <Text numberOfLines={1} style={detail}>{node.caption}</Text>
-          </View>
+          <Text numberOfLines={2} style={{ ...detail, color: light, textAlign: "center" }}>● {node.caption}</Text>
         </Pressable>;
       })}
     </View>
@@ -299,23 +278,23 @@ function Network({ theme: { colors, fontSize }, label, peers, selected, inspect,
         <Text style={{ ...detail, color: colors.accent }}>◉ Available</Text>
         <Text style={{ ...detail, color: colors.statusWarning }}>··· Reachable</Text>
         <Text style={{ ...detail, color: colors.statusSuccess }}>━━ Connected</Text>
+        <View style={{ flexDirection: "row", marginLeft: "auto" }}>
         {[-1, 1].map(d => <Pressable key={d} accessibilityRole="button" accessibilityLabel={d < 0 ? "Zoom out" : "Zoom in"}
           onPress={() => adjust(zoom + d * 0.15)} style={{ width: 44, minHeight: 44, justifyContent: "center", alignItems: "center" }}>
           <Text style={{ color: colors.foreground, fontSize: 18 }}>{d < 0 ? "−" : "+"}</Text>
         </Pressable>)}
-      </> : <Text style={detail}>No other machines yet. Choose Add a machine to get started.</Text>}
-      {connection}
+        </View>
+      </> : <Text style={detail}>No other machines yet. Choose Discover nodes to get started.</Text>}
     </View>
   </View>;
 }
 
-function Beacon({ radius, colors }: { radius: number; colors: Props["theme"]["colors"] }) {
+function Beacon({ colors }: { colors: Props["theme"]["colors"] }) {
   const [pulse] = useState(() => Animated && new Animated.Value(0));
   useEffect(() => {
     if (!pulse || !AccessibilityInfo?.isReduceMotionEnabled) return;
     let active = true;
-    const animation = Animated.loop(Animated.sequence([1, 0].map(toValue =>
-      Animated.timing(pulse, { toValue, duration: 1600, useNativeDriver: false }))));
+    const animation = Animated.loop(Animated.timing(pulse, { toValue: 1, duration: 2000, useNativeDriver: false }));
     const update = (reduced: boolean) => {
       if (!active) return;
       animation.stop();
@@ -327,9 +306,9 @@ function Beacon({ radius, colors }: { radius: number; colors: Props["theme"]["co
     return () => { active = false; listener?.remove(); animation.stop(); };
   }, [pulse]);
   if (!pulse) return null;
-  return <Animated.View pointerEvents="none" style={{ position: "absolute", top: -7, width: 2 * radius + 14,
-    height: 2 * radius + 14, borderRadius: radius + 7, borderWidth: 2,
-    borderColor: pulse.interpolate({ inputRange: [0, 1], outputRange: [colors.accent, colors.statusWarning] }),
-    opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.4, 0.85] }),
-    transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.2] }) }] }} />;
+  return <Animated.View pointerEvents="none" style={{ position: "absolute", top: -3, left: -3, right: -3, bottom: -3, borderRadius: 15, borderWidth: 2,
+    borderColor: colors.accent,
+    opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.8, 0] }),
+    transform: [{ scaleX: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.25] }) },
+      { scaleY: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.54] }) }] }} />;
 }

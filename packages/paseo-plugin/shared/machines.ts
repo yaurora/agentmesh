@@ -13,6 +13,9 @@ export const meshMachineSchema = z.strictObject({
   service: serviceName,
   introducedAt: z.number().int().nonnegative(),
   introducedBy: z.enum(["registry", "notification", "migrated"]),
+  disconnected: z.boolean().optional(),
+  projects: z.array(z.string().regex(/^[\w.-]{1,128}$/)).max(256).optional(),
+  skills: z.array(z.string().regex(/^[\w.:-]{1,64}$/)).max(64).optional(),
   verifiedAt: z.number().int().nonnegative().optional(),
 });
 
@@ -115,4 +118,10 @@ export const manifestRpc = defineRpc({
     allowClone: z.boolean(),
     updatedAt: z.number().int().nonnegative(),
   }),
+});
+
+export const configureMachineRpc = defineRpc({
+  name: "mesh.configure-machine",
+  input: meshMachineSchema.pick({ local: true, peerId: true, projects: true, skills: true, disconnected: true }),
+  output: z.strictObject({ saved: z.literal(true) }),
 });

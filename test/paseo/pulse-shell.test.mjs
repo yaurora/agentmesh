@@ -87,19 +87,19 @@ function assertTextStyles(ui) {
   }
 }
 
-test("Pulse Mesh shell renders KPI metrics, themed text, and desktop/mobile navigation across dark and light themes", async t => {
+test("Pulse Mesh shell renders decisions, themed text, and desktop/mobile navigation across dark and light themes", async t => {
   for (const [compact, theme] of [[false, darkTheme], [true, lightTheme]]) {
     const ui = await mountMesh(t, { compact, theme });
-    assert.match(ui.text(), /AGENT MESH|Agent Mesh/i);
+    assert.doesNotMatch(ui.text(), /AGENT MESH|Plan from a goal/i);
     assert.match(ui.text(), /Overview/);
     assert.match(ui.text(), /Teams/);
     assert.match(ui.text(), /Machines/);
     assert.match(ui.text(), /Settings/);
-    assert.match(ui.text(), /Cockpit/);
+    assert.doesNotMatch(ui.text(), /Cockpit/);
     assertTextStyles(ui);
     await ui.overview();
-    assert.match(ui.text(), /Mesh hosts/i);
-    assert.match(ui.text(), /Off-host backup/i);
+    assert.match(ui.text(), /Project overview/);
+    assert.doesNotMatch(ui.text(), /Off-host backup|100%/i);
     assertTextStyles(ui);
   }
 });
@@ -133,7 +133,7 @@ test("Pulse Mesh shell enforces fail-closed stale lock when disconnected", async
   assert.match(ui.text(), /Disconnected|Last confirmed/i);
   assert.match(ui.text(), /locked/i);
   assert.match(ui.text(), /Anchor subscription disconnected/i);
-  assert.equal(submitGoal().props.disabled, true);
+  assert.equal(submitGoal(), undefined);
   assertWritesLocked();
 
   await ui.overview();

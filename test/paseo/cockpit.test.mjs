@@ -100,6 +100,7 @@ async function mount(t, { compact = false, snapshot = {}, state = {}, notificati
         return { status: contract.name === "mesh.anchor.events" ? status : "live" };
       },
       useRpc: contract => async input => {
+        if (contract.name === "mesh.links") return { links: [], projects: [], projectsUnavailable: false, unattended: false };
         if (contract.name === "mesh.peers") return { ready: true, localPeerId: "local", peers: [] };
         const name = contract.name.replace(/^mesh\.anchor\./, "");
         calls.push([name, input]);
@@ -130,10 +131,7 @@ async function mount(t, { compact = false, snapshot = {}, state = {}, notificati
     else tree = create(view);
   });
   await render();
-  assert.deepEqual(calls, settings ? [
-    ["mesh.repair-node", { action: "status" }],
-    ["identity", {}],
-  ] : []);
+  assert.deepEqual(calls, settings ? [["identity", {}]] : []);
   const send = value => act(async () => subscriptions.get("mesh.anchor.events")(value));
   if (!settings) await send(payload);
   const all = type => tree.root.findAllByType(type);
@@ -161,10 +159,10 @@ async function mount(t, { compact = false, snapshot = {}, state = {}, notificati
   };
 }
 
-for (const compact of [false, true]) test("Cockpit defaults to themed KPIs · " + (compact ? "mobile light" : "desktop dark"), async t => {
+for (const compact of [false, true]) test("Overview presents Anchor work without duplicate KPIs · " + (compact ? "mobile light" : "desktop dark"), async t => {
   const ui = await mount(t, { compact });
-  assert.equal(ui.button("Cockpit").props.accessibilityState.selected, true);
-  for (const label of [/Anchor Status/i, /Active Goals/i, /Open Exceptions/i, /Auto-Failovers/i]) assert.match(ui.text(), label);
+  assert.equal(ui.button("Overview").props.accessibilityState.selected, true);
+  assert.doesNotMatch(ui.text(), /Anchor Status|Active Goals|Submit Goal/);
   for (const node of ui.all("Text")) {
     assert.ok(node.props.style?.color, node.children.join(""));
     assert.equal(typeof node.props.style.fontSize, "number");
@@ -193,9 +191,10 @@ for (const [reason, message] of [
   ["unreachable", /Anchor is unreachable/], ["disabled", /Delivery Anchor is disabled/], ["worker", /Worker Node Mode \(Read-Only\)/],
 ]) test("Cockpit locks operator actions · " + reason, async t => {
   const ui = await mount(t, { snapshot: { openEscalations: [escalation] } });
+  await ui.press("Delivery details");
   await ui.fill("Clarification Note", "approved scope");
   assert.deepEqual(ui.inputs("list-workers"), [{}]);
-  const labels = ["Submit Goal", "Cancel Goal", "Register Worker", "Remove", "Readmit", "Clarify & Resume", "Cancel", "Refresh Workers"];
+  const labels = ["Cancel Goal", "Register Worker", "Remove", "Readmit", "Clarify & Resume", "Cancel", "Refresh Workers"];
   for (const label of labels) assert.ok(ui.button(label) && !ui.button(label).props.disabled, label);
   const before = ui.calls.slice();
   await ui.lock(reason);
@@ -214,43 +213,10 @@ for (const [reason, message] of [
   assert.deepEqual(ui.calls, before);
 });
 
-test("Submit Goal validates locally and sends one complete hybrid policy", async t => {
+test("Overview never offers a standalone goal composer", async t => {
   const ui = await mount(t, { snapshot: { goals: [] } });
-  await ui.press("Submit Goal");
-  await ui.press("Submit Goal");
-  assert.match(ui.text(), /repoId:/);
-  await ui.fill("Repository ID", common.repoId);
-  await ui.fill("Base Commit", "bad");
-  await ui.fill("Objective", goal.objective);
-  await ui.press("Submit Goal");
-  assert.match(ui.text(), /baseCommit:/);
+  assert.equal(ui.button("Submit Goal"), undefined);
   assert.deepEqual(ui.inputs("submit-goal"), []);
-  await ui.fill("Base Commit", baseCommit);
-  await ui.fill("Acceptance Criteria", "Tests pass\nReviewed");
-  await ui.fill("Initial Task Write Scope", "src");
-  await ui.fill("Max Attempts", "5");
-  await ui.fill("Max Repair Rounds", "4");
-  await ui.press("Add Command Check");
-  await ui.fill("Argv", '["node","--test","path with spaces"]');
-  await ui.press("Add Agent Review Check");
-  await ui.fill("Review Criterion", "Check isolation");
-  await ui.press("Submit Goal");
-  const inputs = ui.inputs("submit-goal");
-  const id = inputs[0]?.tasks[0].taskId;
-  assert.match(id, /^[a-f0-9-]{36}$/);
-  assert.deepEqual(inputs, [{
-    repoId: common.repoId, baseCommit, objective: goal.objective, acceptanceCriteria: ["Tests pass", "Reviewed"],
-    tasks: [{ taskId: id, dependsOn: [], writeScope: ["src"], effectClass: "A", requirements: {} }],
-    guardrails: { maxAttempts: 5, maxRepairRounds: 4, maxWallClockMs: 3600000, leaseTtlMs: 120000,
-      leaseGraceMs: 15000, allowedEffectClasses: ["A"], allowedEgress: [] },
-    verification: {
-      mode: "independent_required", independence: "prefer_different_peer", executor: "hybrid", requireHumanResultReview: false,
-      checks: [
-        { id: "check-1", label: "Command check 1", kind: "command", argv: ["node", "--test", "path with spaces"], required: true, timeoutMs: 120000 },
-        { id: "review-2", label: "Agent review 2", kind: "agent_review", criterion: "Check isolation", required: true, timeoutMs: 120000 },
-      ],
-    },
-  }]);
 });
 
 test("autonomy timeline, verdict independence and on-demand evidence including server refusals", async t => {
@@ -278,6 +244,7 @@ test("autonomy timeline, verdict independence and on-demand evidence including s
     },
   });
   assert.deepEqual(ui.inputs("goal-state"), [{ goalId }]);
+  await ui.press("Delivery details");
   for (const part of ["1 lease_expired", "1 fenced", "Auto-failover · Lease expired", "Auto-failover · Fenced",
     "Independent peer", "Same peer · fresh worktree", "Verification Verdicts", "Regression", "Fixed", "exit 7", "exit 0"]) {
     assert.ok(ui.text().includes(part), part);
@@ -350,6 +317,7 @@ for (const [kind, action, resolution, patch = {}, budget = {}, field] of [
 test("Worker Fleet shows live load and tombstones and validates worker mutations", async t => {
   const ui = await mount(t);
   assert.deepEqual(ui.inputs("list-workers"), [{}]);
+  await ui.press("Delivery details");
   for (const part of ["builder", "Fresh", "Load 1/3", "retired"]) assert.ok(ui.text().includes(part), part);
   await ui.press("Remove");
   assert.deepEqual(ui.inputs("remove-worker"), [{ peerId: "builder" }]);
@@ -392,6 +360,9 @@ test("Delivery Anchor settings copy only public identity, block shells and persi
     await action(label).onPress();
   });
   const edit = (label, value) => act(async () => find("SettingsInput", label).props.onChangeText(value));
+  assert.equal(action("Advanced").disabled, undefined);
+  await click("Advanced");
+  assert.deepEqual(ui.inputs("mesh.repair-node"), [{ action: "status" }]);
   assert.ok(ui.all("SettingsSection").some(n => n.props.title === "Delivery Anchor"));
   for (const [label, value] of [["Copy Peer ID", "local"], ["Copy Public Key", publicKey]]) {
     assert.equal(action(label).hint, value);
@@ -523,7 +494,7 @@ for (const compact of [false, true]) {
         hasRelayCircuit: true, summary: "Network health fixture summary",
       };
       const ui = await mount(t, { compact, snapshot: status ? { nodeNetwork } : {} });
-      assert.equal(ui.button("Cockpit").props.accessibilityState.selected, true);
+      assert.equal(ui.button("Overview").props.accessibilityState.selected, true);
       for (const node of ui.all("Text")) {
         assert.ok(node.props.style?.color, node.children.join(""));
         assert.equal(typeof node.props.style.fontSize, "number");

@@ -1,12 +1,14 @@
 # Plan changes and assign a distributed engineering team
 
+**Scope under [ADR-0013](../adr/0013-mesh-product-boundary.md).** Mesh places authorized tasks and coordinates resources. The caller defines the requirements, impact and scope. The broader workflow below is retained for reference.
+
 ## Problem Statement
 
 I can ask several agents to add sign-in, but I still have to find every affected repository, decide who owns the shared contract and stop two agents changing the same code. A machine with the right label might lack the project, the runtime or permission to handle the data. I need to see the proposed division of work and its limits before anything starts.
 
 ## Solution
 
-Open **Plan** in a team run. Supply an objective or an authorized snapshot of an issue. Review the requirements, affected projects, acceptance criteria, owners, dependency graph and unanswered questions together. Select an eligible team, see why other choices were excluded and approve an exact plan. The lead can then release independent tasks in parallel within that approval. Conflicts, changed assignments and uncertain outcomes pause the affected work.
+Review **Plan** in the selected run. Start from an objective or authorized issue in Paseo chat, or from [selected missing deliverables](repository-delivery.md) in Explorer. Bind each proposed draft to the authorized repository, revision and intended path. Monitoring alone never requests a plan. Review the requirements, affected projects, acceptance criteria, owners, dependency graph and unanswered questions together. Select an eligible team, see why other choices were excluded and approve an exact plan. The lead can then release independent tasks in parallel within that approval. Conflicts, changed assignments and uncertain outcomes pause the affected work.
 
 For sign-in, Codex leads, a contract task establishes the interface, and backend and frontend members implement separate changes. Pi can prepare tests against the contract while implementation proceeds. Integrated QA waits for both changes. These roles confer no privileges.
 
