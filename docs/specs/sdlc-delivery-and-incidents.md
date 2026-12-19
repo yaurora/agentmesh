@@ -1,5 +1,7 @@
 # Integrate verified changes, approve releases and investigate incidents
 
+**Scope under [ADR-0013](../adr/0013-mesh-product-boundary.md).** Mesh enforces permissions, isolates execution and records external effects. Release policy and incident management belong to the caller. The broader workflow below is retained for reference.
+
 ## Problem Statement
 
 My agents have finished their branches, but the branches can conflict and the target may have moved. I need to know exactly what will be merged and deployed, which checks still apply and who authorized each write. When a deployment request times out, a second request could run it twice. When a regression appears, I want the team to identify the deployed change and reproduce the problem without giving an agent production credentials.

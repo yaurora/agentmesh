@@ -7,7 +7,7 @@ The approved canvas defines layout, navigation, controls and visual states. Name
 | Frame group | Review path | Acceptance |
 | --- | --- | --- |
 | 01–04 | Overview → Teams → Machines → Settings | UI-01, UI-05–09 |
-| Delivery / 01–03 | Explorer alongside Files and Changes. Match existing files, draft missing files, review team changes. | UI-02–04 |
+| Delivery / 01–03 | Existing Explorer workflow retained under [ADR-0013](../adr/0013-mesh-product-boundary.md). Match existing files, draft missing files, review team changes. | UI-02–04 |
 | Teams / 01–04 | Template, member library, live activity, task inspector. The org chart is the global Teams landing page. | UI-05–06 |
 | Machines / 01–03 | Discovery, assignments, friendly names. The selected node appears on the global Machines page. | UI-07–08 |
 | Mobile / 01–04 | Compact equivalents of the four global destinations | UI-01, UI-05–09 |

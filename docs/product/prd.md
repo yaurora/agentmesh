@@ -4,7 +4,7 @@
 - **Target v1 Platform:** Paseo (`>=0.21.3`, desktop/standalone/Docker daemon + Desktop/Web/Mobile clients)
 - **Underlying Mesh Transport:** [google/agentmesh](https://github.com/google/agentmesh) (`v0.4.0+`, pinned at `2cd63a2` — `agentmesh-node`, `agentmesh-one` / control plane + router)
 - **Future Platforms (v2+):** Orca (`trusted-worker` plugin), standalone headless CLI adapter
-- **Last Updated:** 2026-12-18
+- **Last Updated:** 2026-12-19
 
 ---
 
@@ -14,7 +14,9 @@
 
 **Product-wide acceptance.** The [acceptance criteria and traceability index](../specs/acceptance.md) and [Given/When/Then specifications](../specs/bdd/) cover all functional requirements, non-functional requirements, user journeys, linked stories, non-goals and milestone gates. Assess current Google integrations, planned team capabilities, proposed app transport and deferred v2 interoperability separately. Scenario definitions are not execution evidence.
 
-**Product promise.** Build a fault-tolerant, autonomous SDLC delivery network on `google/agentmesh` (`v0.4.0+`) with Three-Plane separation and an Always-On Delivery Anchor ([ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md)). A human can drive any capable device (Paseo hosts, headless Linux/GPU `acp://` workers, and `a2a://` experts) from anywhere; any individual node or agent can go offline or lose power at any moment without losing or stopping goals or tasks; and human attention is reserved for business expectations, executable acceptance criteria, exceptions, and final Class B / result review.
+**Product promise.** Agent Mesh lets an agent find a capable peer, delegate authorized work, follow execution and recover from interruption without duplicating a writer. A single task can run without a persistent team, a repository standard or SpecWeft. Teams provide optional coordination.
+
+**Product boundary.** [ADR-0013](../adr/0013-mesh-product-boundary.md) governs all linked specifications and roadmap items. Mesh owns the network, execution and collaboration. SpecWeft owns project standards, requirements and evidence relationships, change impact and task context compilation. Mesh verifies supplied checks and returns attributable results. The caller decides what those results establish about a requirement.
 
 An operator may have the source on a laptop, a Linux test environment, a Mac build host and an internal service reachable only from one network. Manually pairing every host, copying prompts and moving files leaves the operator responsible for placement, handoffs and recovery. A disconnected laptop should not strand the team or start a second writer.
 
@@ -63,14 +65,14 @@ These goals follow [release sign-off #17](https://github.com/yaurora/agentmesh/i
 
 ### Distributed software delivery
 
-After the team graph and recovery, a lead should be able to take an objective from planning through independent verification, human-approved release and learning. Local Paseo builds support approved dispatch, manual evidence, release previews and curated project lessons. Full independent verification, publication, deployment, incident and cost workflows still require host integrations. These post-release requirements leave the current release gate unchanged. See the [architecture and data flow](../architecture/design.md#43-distributed-software-delivery).
+**Existing SDLC use cases.** The following scenarios describe workloads and earlier product goals. Only their Mesh execution responsibilities remain in scope. Preserve existing permission checks and execution evidence. Project analysis, release management and engineering knowledge are outside the Mesh roadmap.
 
 - **[Plan and staff a change](../specs/sdlc-planning-and-staffing.md).** Review requirements, affected repositories, ownership, placement constraints and budget before parallel execution. Block conflicting writes and unsupported assignments. Changes to scope require renewed approval.
 - **[Verify acceptance](../specs/sdlc-quality-gates.md).** Trace every criterion to current evidence from authorized reviewers and test environments. Missing required evidence blocks delivery. Allow bounded repairs without weakening gates.
 - **[Deliver and investigate](../specs/sdlc-delivery-and-incidents.md).** Integrate isolated changes in dependency order, verify the combined candidate and require distinct approvals for external writes. Track observed releases, pause promotion on regressions and reproduce incidents safely.
 - **[Reuse knowledge and measure results](../specs/sdlc-engineering-memory.md).** Reuse approved, attributable project knowledge. Report delivery time, waits, acceptance, escaped defects, interventions, recovery, cost, rework and requirements coverage with explicit populations and gaps.
 
-**End-to-end acceptance.** A lead can trace a requirement through two repositories, independent review, a failed and repaired check, the actual deployed artifact and a verified lesson. A missing mobile check prevents delivery. A changed candidate invalidates approval. Restarting after an uncertain write cannot repeat it. Operators with less access see only their authorized evidence and metrics.
+**Historical cross-product scenario.** A lead can trace a requirement through two repositories, independent review, a failed and repaired check, the actual deployed artifact and a verified lesson. A missing mobile check prevents delivery. A changed candidate invalidates approval. Restarting after an uncertain write cannot repeat it. Operators with less access see only their authorized evidence and metrics.
 
 ---
 
@@ -86,11 +88,11 @@ After the team graph and recovery, a lead should be able to take an objective fr
 
 ### Core User Journeys
 
-- **J5 — Monitor an existing project.** Open a project from Overview, inspect its milestones in Explorer and link existing evidence. Select only genuine gaps for team drafting. Review the diff and use Paseo chat for discussion.
+- **J5 — Follow delegated work.** From Overview, open the authorized task, inspect its machine, attempt and results, and return to the corresponding Paseo workspace. No project standard or team setup is required for direct delegation.
 - **J6 — Organize and observe a team.** Reuse a member profile, configure reporting relationships and inspect the current task and actual exchanges of a selected member.
 - **J7 — Manage machines.** Discover and identify a node, give it a familiar name, connect it and assign approved resources. Inspect access before disconnecting or removing it.
 
-**Target journey — from goal to verified result.** Describe a project outcome and constraints in Paseo chat or select missing deliverables in Explorer. Review the proposed team, machine choices, prerequisites and recovery gaps. Approve the scope once for eligible first attempts, then follow the work by role, machine or dependency. Intervene where authorization or judgment is required. Inspect one combined result with evidence and unresolved risks.
+**Target journey — from goal to verified result.** Supply a task and constraints through the host. Review eligible machines, prerequisites, recovery gaps and any proposed team. Approve the scope once for eligible first attempts, then follow the work by role, machine or dependency. Intervene where authorization or judgment is required. Inspect one combined result with evidence and unresolved risks.
 
 **Target journey — lose a machine.** The operator sees which tasks can continue, which work was saved elsewhere and which prerequisites are blocked. An authorized replacement can pick up verified work after safe transfer and confirmation. Losing the lead session requires a new brief. Losing the coordinating host additionally requires proof of exclusive succession. The operator never has to infer ownership from an offline icon.
 
@@ -215,7 +217,7 @@ The [agent teams specification](../specs/agent-teams.md) governs these requireme
 **Mandatory design alignment.** The [final design](../design/README.md) supersedes earlier navigation, first-goal and full-tab concepts. The implementation must match the approved layout, navigation, controls, visual states and interactions on wide and compact screens. Any unresolved mismatch blocks acceptance of the affected UI. [UI-01–09](../specs/acceptance.md#pulse-mesh) are required alongside existing safety and release gates.
 
 - **FR-11.1 — Global navigation.** Open Overview first, followed by Teams, Machines and Settings. Reuse Paseo's host context. Show pending decisions and authorized project summaries, teams, activity and verified outcomes. Link directly to the affected project, task or decision. Hide irrelevant empty metrics. A project with no evidence cannot show complete backup or delivery.
-- **FR-11.2 — Repository Delivery.** Use [Explorer](../specs/repository-delivery.md) to monitor the project standard, reconcile existing files and sections, trace requirements into implementation and tests, and flag affected dependencies. Let the owner select specialists to draft gaps or propose revisions. Separate reviewed documents, reported test outcomes and verified run evidence at the inspected revision. Use native files, changes and agent chat. Do not add a separate goal form, chat surface or main workspace Delivery tab.
+- **FR-11.2 — Repository handoff.** Preserve project and revision scope when opening a task, native diff or authorized agent chat. Expose the executing member, machine, attempt and actual check results when available. The existing [Explorer Delivery panel](../specs/repository-delivery.md) remains covered by UI-02–04. Freeze its milestone scanning, standardization and drafting features. Do not introduce a second chat or a goal-entry prerequisite.
 - **FR-11.3 — Teams.** Provide team templates, the default org chart, reusable member profiles, live work and communication, and a task inspector. Keep reporting relationships, message traffic and access rights distinct.
 - **FR-11.4 — Machines.** Centralize discovery, connection, disconnection, removal, friendly names, approved project and skill assignment in the mesh map. Pulse available unconnected nodes only. Preserve verified identity, existing admission policy and motion accessibility.
 - **FR-11.5 — Settings and presentation.** Show only agent defaults, tool request policy and notifications initially. Keep advanced configuration collapsed and dangerous actions opt-in. Preserve selection and access boundaries across wide and compact layouts, themes, keyboard, touch and larger text.
@@ -230,6 +232,8 @@ The [agent teams specification](../specs/agent-teams.md) governs these requireme
 ---
 
 ## 6. Explicit Non-Goals (v1)
+
+- **SDLC control plane.** Do not author project standards, maintain a requirements graph, compile task context from repository knowledge or decide whether past results prove current business requirements in Agent Mesh.
 
 - **Not replacing `google/agentmesh`:** We do not implement a custom WireGuard/libp2p transport, router, or control plane.
 - **Not real-time filesystem synchronization:** Uncommitted local working trees are not live-synced across machines; cross-machine code exchange uses Git branches/PRs, off-device milestone refs (`refs/agentmesh/<run>/<task>/<attempt>`), or diff/patch/chunked artifacts.

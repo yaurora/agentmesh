@@ -1,5 +1,7 @@
 # Plan changes and assign a distributed engineering team
 
+**Scope under [ADR-0013](../adr/0013-mesh-product-boundary.md).** Mesh places authorized tasks and coordinates resources. The caller defines the requirements, impact and scope. The broader workflow below is retained for reference.
+
 ## Problem Statement
 
 I can ask several agents to add sign-in, but I still have to find every affected repository, decide who owns the shared contract and stop two agents changing the same code. A machine with the right label might lack the project, the runtime or permission to handle the data. I need to see the proposed division of work and its limits before anything starts.

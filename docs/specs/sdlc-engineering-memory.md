@@ -1,5 +1,7 @@
 # Reuse verified engineering knowledge and measure delivery outcomes
 
+**Scope under [ADR-0013](../adr/0013-mesh-product-boundary.md).** Mesh retains authorized execution records and operational metrics. Project knowledge and SDLC interpretation belong outside Mesh. The broader workflow below is retained for reference.
+
 ## Problem Statement
 
 My agents repeatedly rediscover the same constraints, fixes and test commands. I cannot tell whether a cheaper provider actually saved money once retries and rework are included. A successful agent response may have failed review, and copying whole transcripts between machines would expose private data. I need reusable knowledge with sources and engineering metrics I can independently check.
