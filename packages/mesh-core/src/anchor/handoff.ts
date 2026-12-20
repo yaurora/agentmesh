@@ -51,6 +51,7 @@ type Continuation = {
   ready(): Promise<{ network: boolean; eligible: boolean; pendingEffects: boolean }>;
   run(input: { cwd: string; manifest: PortableCheckpoint["manifest"]; epoch: number; signal: AbortSignal }): Promise<void>;
 };
+type ManagedAnchor = { manageClassA(handoff: ClassAHandoff): Promise<void> };
 type Receiver = { receiverIdentity: InstallationIdentity; operator: AnchorRpcClient };
 export const recoverySchema = z.strictObject({
   taskId: z.uuid(), authority: z.literal("raft-2-of-3"), checkpoint: z.enum(["recoverable", "unconfirmed"]),
@@ -77,6 +78,7 @@ function position(receipt: CheckpointReceipt | null) {
 /** Fixed membership for one pre-authorized Class A continuation. */
 export class ClassAHandoff {
   private issuer?: AnchorStorage;
+  private binding = false;
   private readonly pins: Assignment;
   private readonly votes: HandoffVotes | RaftVotes;
   private readonly dir: string;
@@ -107,6 +109,17 @@ export class ClassAHandoff {
     this.votes = new HandoffVotes(payloadDigest(p), p.voters, config.available ?? (() => true));
   }
 
+  /** Validate the issuer and pending task under the Anchor queue before creating the shared key. */
+  static async bindRaft(config: RaftHandoffConfig, register: RaftRegister, anchor: ManagedAnchor) {
+    if (!register) unavailable();
+    const h = new ClassAHandoff(config, register);
+    h.binding = true;
+    try { await h.manage(anchor); }
+    finally { h.binding = false; }
+    if (!h.issuer) unavailable();
+    return h;
+  }
+
   static async provisionRaft(config: RaftHandoffConfig, register: RaftRegister) {
     if (!register) unavailable();
     const h = new ClassAHandoff(config, register);
@@ -135,7 +148,7 @@ export class ClassAHandoff {
     return h;
   }
 
-  manage(anchor: { manageClassA(handoff: ClassAHandoff): Promise<void> }) {
+  manage(anchor: ManagedAnchor) {
     return anchor.manageClassA(this);
   }
 
@@ -146,23 +159,36 @@ export class ClassAHandoff {
     if (peer !== p.anchor.peerId || key !== p.anchor.publicKey || operators.get(p.receiver.peerId) !== p.receiver.publicKey ||
         workers.requireAdmitted(p.producer.peerId).publicKey !== p.producer.publicKey ||
         workers.requireAdmitted(p.successor.peerId).publicKey !== p.successor.publicKey) deny();
-    await this.votes.transact(async (v, commit) => {
-      const state = await storage.load();
-      if (state.handoffId) {
-        if (state.handoffId !== this.votes.id || v.ledger !== payloadDigest(state)) unavailable();
-        if (v.pending) await this.clearPending(storage, v, commit);
-        return;
-      }
+    const state = await storage.load();
+    if (this.binding && state.handoffId) deny();
+    if (!state.handoffId) {
       const tasks = state.tasks.filter(t => t.goalId === p.goalId);
       const task = tasks[0];
       const goal = state.goals.find(g => g.goalId === p.goalId);
-      if (v.pending || v.ledger || !goal || goal.status !== "active" || goal.guardrails.allowedEffectClasses.join() !== "A" ||
+      if (!goal || goal.status !== "active" || goal.guardrails.allowedEffectClasses.join() !== "A" ||
           goal.guardrails.allowedEgress.length || tasks.length !== 1 || !task || task.taskId !== p.taskId ||
           task.effectClass !== "A" || task.state !== "pending" || task.currentEpoch !== 1 || task.attemptCount ||
           task.dependsOn.length || Object.keys(task.requirements).length || task.repoId !== p.repoId ||
           task.baseCommit !== p.baseCommit || payloadDigest(task.writeScope) !== payloadDigest(p.writeScope) ||
           state.tasks.some(t => t !== task && !["completed", "failed", "canceled"].includes(t.state)) ||
           state.attempts.some(a => a.status === "running") || state.escalations.some(e => e.status === "open")) deny();
+      if (this.binding) {
+        if (!(this.votes instanceof RaftVotes) || !(storage instanceof FileAnchorStorage)) deny();
+        await ensureOwnerDirectory(this.dir);
+        try { await this.votes.provision(); }
+        catch (error) {
+          // A previous create may have lost its reply. Only the exact pristine policy can be reused below.
+          if (!staleRevision(error)) throw error;
+        }
+      }
+    }
+    await this.votes.transact(async (v, commit) => {
+      if (state.handoffId) {
+        if (state.handoffId !== this.votes.id || v.ledger !== payloadDigest(state)) unavailable();
+        if (v.pending) await this.clearPending(storage, v, commit);
+        return;
+      }
+      if (v.pending || v.ledger || (this.binding && !RaftVotes.isInitial(v))) deny();
       // From the first local write onward the issuer must never fall back to unmanaged operation.
       beginBinding();
       await storage.mutate(draft => { draft.handoffId = this.votes.id; });
@@ -219,7 +245,20 @@ export class ClassAHandoff {
       // Reserve only once a mutation is about to start.
       let reserved = false;
       const result = await fn(async () => {
-        await commit({ ...v, pending: true });
+        try { await commit({ ...v, pending: true }); }
+        catch (error) {
+          if (this.votes instanceof RaftVotes && operation === "anchor_worker_heartbeat" && staleRevision(error)) {
+            // A receipt can win the CAS without changing authority. Leave it intact and renew on the next tick.
+            const receiptOnly = await this.votes.transact(async fresh =>
+              !fresh.decision && !fresh.closed && !!fresh.lease && fresh.ledger === v.ledger &&
+              fresh.previous === payloadDigest(v) && fresh.generation === v.generation + 1 &&
+              payloadDigest(fresh.lease) === payloadDigest(v.lease) &&
+              Math.max(at, this.now()) < Math.min(fresh.lease.leaseExpiresAt, fresh.lease.budgetUntil) &&
+              fresh.receipt?.revision !== v.receipt?.revision && !!this.confirmed(fresh));
+            if (receiptOnly) throw new MeshError("UNREADY", "Checkpoint confirmed during heartbeat.", 503);
+          }
+          throw error;
+        }
         reserved = true;
       }, recovery);
       let lease = v.lease;

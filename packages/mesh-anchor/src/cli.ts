@@ -44,8 +44,7 @@ export async function runCli(argv: string[], output: (line: string) => void = co
     if (!binding) throw new Error("Missing owner-only raft.json.");
     const anchor = await DeliveryAnchor.open(settings);
     try {
-      const handoff = await ClassAHandoff.provisionRaft(binding.assignment, binding.register);
-      await handoff.manage(anchor);
+      await ClassAHandoff.bindRaft(binding.assignment, binding.register, anchor);
       output(JSON.stringify({ bound: true, authority: "raft-2-of-3", taskId: binding.assignment.taskId }));
     } finally { await anchor.stop(); }
     return;

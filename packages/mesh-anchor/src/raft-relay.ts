@@ -8,6 +8,11 @@ import { z } from "zod";
 type Receiver = Parameters<ClassAHandoff["receiveCheckpoint"]>[1];
 const notice = z.strictObject({ digest: sha256Schema, revision: sha256Schema });
 
+function busyRead(error: unknown) {
+  if (error instanceof MeshError && error.code === "UNREADY" && error.status === 425) return undefined;
+  throw error;
+}
+
 /**
  * Only two digests travel via the trusted coordinators. The receiver still downloads
  * through its own signed Mesh RPC and verifies the complete checkpoint before ack.
@@ -39,7 +44,7 @@ export class RaftCheckpointRelay {
     }
     for (;;) {
       signal.throwIfAborted();
-      const receipt = await this.handoff.latest();
+      const receipt = await this.handoff.latest().catch(busyRead);
       if (receipt?.revision === offer.revision) return receipt;
       await delay(500, undefined, { signal });
     }
@@ -50,7 +55,9 @@ export class RaftCheckpointRelay {
     const current = await this.current();
     // The current milestone may already have advanced while the old notification is
     // still visible. A previous receipt suppresses that notification only.
-    if (!current || await this.handoff.previousReceiptRevision() === current.offer.revision) return null;
+    if (!current) return null;
+    const previous = await this.handoff.previousReceiptRevision().catch(busyRead);
+    if (previous === undefined || previous === current.offer.revision) return null;
     signal?.throwIfAborted();
     return this.handoff.receiveCheckpoint(current.offer, receiver);
   }

@@ -966,6 +966,7 @@ function raftFixture() {
   const rows = new Map<string, { value: string; revision: string }>();
   let generation = 0;
   const register = {
+    onPending: undefined as (() => Promise<void>) | undefined,
     onReceipt: undefined as (() => Promise<void>) | undefined,
     clusterId: "test-cluster", voters, available: true, loseReply: false, rejectGrant: false, protected: false, guards: [] as unknown[],
     async read(key: string) {
@@ -974,6 +975,7 @@ function raftFixture() {
     },
     async compareAndSet(key: string, revision: string | null, value: string, guard?: { protectMs: number } | { requireExpired: true }) {
       this.guards.push(guard);
+      if (this.onPending && JSON.parse(value).vote.pending) await this.onPending();
       const existing = rows.get(key);
       if (this.onReceipt && existing && JSON.parse(value).vote.receipt?.revision !== JSON.parse(existing.value).vote.receipt?.revision)
         await this.onReceipt();
@@ -1144,7 +1146,8 @@ test("Raft pending reservation lost before mutation can only be cleared by the b
   register.loseReply = false;
   const count = register.guards.length;
   const survivor = await ClassAHandoff.openRaft({ ...config, dataDir: join(f.root, "remote") }, register);
-  await assert.rejects(survivor.latest(), { code: "UNREADY" });
+  await assert.rejects(survivor.latest(), { code: "UNREADY", status: 425, message: "Raft mutation in progress." });
+  await assert.rejects(survivor.previousReceiptRevision(), { code: "UNREADY", status: 425 });
   assert.equal(register.guards.length, count);
   const state = await f.op.rpc.getGoalState({ goalId: config.goalId });
   assert.equal(state.attempts.length, 0);
@@ -1216,4 +1219,56 @@ test("Raft receiver refuses a newer revision without a lease extension", async t
   await assert.rejects(worker.onTurnSettled(first.agentId), { code: "EPOCH_FENCED" });
   assert.equal(writes, 1);
   assert.equal(await survivor.latest(), null);
+});
+
+
+test("Raft receipt winning the heartbeat reservation leaves the worker live for the next renewal", async t => {
+  const { f, register, worker, first, survivor, graceUntil } = await raftManaged(t);
+  let notify!: () => void;
+  let resume!: () => void;
+  const reserving = new Promise<void>(resolve => { notify = resolve; });
+  const committed = new Promise<void>(resolve => { resume = resolve; });
+  let heartbeat!: Promise<void>;
+  register.onReceipt = async () => {
+    register.onReceipt = undefined;
+    register.onPending = async () => { notify(); await committed; };
+    f.advance(5_000);
+    heartbeat = worker.tickHeartbeat();
+    await reserving;
+  };
+  await edit(first.cwd, "receipt-first");
+  const m = (await worker.onTurnSettled(first.agentId).finally(resume))!;
+  await assert.rejects(heartbeat, { code: "UNREADY", status: 503 });
+  assert.equal(worker.activeAttempts().length, 1);
+  assert.equal((await survivor.deadline()).graceUntil, graceUntil);
+  await worker.tickHeartbeat();
+  assert.equal((await survivor.deadline()).graceUntil, graceUntil + 5_000);
+  assert.equal((await survivor.latest())?.headSha, m.headSha);
+  await f.op.rpc.cancelGoal({ goalId: first.task.goalId });
+  await worker.tickHeartbeat();
+  assert.equal(worker.activeAttempts().length, 0);
+});
+
+test("Raft binding validates operator and task before creating a register entry", async t => {
+  const { f, config, register } = await raftSetup(t);
+  await assert.rejects(ClassAHandoff.bindRaft({ ...config, receiver: { ...config.receiver, peerId: "other" } },
+    register, f.anchor), { code: "FORBIDDEN" });
+  await assert.rejects(ClassAHandoff.bindRaft({ ...config, baseCommit: "a".repeat(40) },
+    register, f.anchor), { code: "FORBIDDEN" });
+  assert.equal(register.guards.length, 0);
+  const handoff = await ClassAHandoff.bindRaft(config, register, f.anchor);
+  assert.equal(await handoff.latest(), null);
+  await assert.rejects(ClassAHandoff.bindRaft(config, register, f.anchor), { code: "CONFLICT" });
+  assert.equal(register.guards.length, 2);
+});
+
+test("Raft binding can resume a matching empty provision after a lost reply", async t => {
+  const { f, config, register } = await raftSetup(t);
+  register.loseReply = true;
+  await assert.rejects(ClassAHandoff.bindRaft(config, register, f.anchor), { code: "UNREADY" });
+  register.loseReply = false;
+  const handoff = await ClassAHandoff.bindRaft(config, register, f.anchor);
+  const grant = await f.a.rpc.claimWork();
+  assert.ok(grant.task);
+  assert.equal((await handoff.deadline()).leaseExpiresAt, grant.attempt.leaseExpiresAt);
 });

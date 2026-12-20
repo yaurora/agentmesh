@@ -140,6 +140,10 @@ export class RaftVotes {
     return next;
   }
 
+  static isInitial(state: Vote) {
+    return payloadDigest(state) === payloadDigest(initial);
+  }
+
   async provision() {
     await this.write(null, initial);
   }
@@ -152,7 +156,8 @@ export class RaftVotes {
     let decoded;
     try { decoded = raftRecord.parse(JSON.parse(row.value)); } catch { unavailable(); }
     const { digest, ...fields } = decoded;
-    if (fields.id !== this.id || digest !== payloadDigest(fields) || (fields.vote.pending && !inspectPending)) unavailable();
+    if (fields.id !== this.id || digest !== payloadDigest(fields)) unavailable();
+    if (fields.vote.pending && !inspectPending) throw new MeshError("UNREADY", "Raft mutation in progress.", 425);
     let prior = fields.vote;
     let revision = row.revision;
     return fn(prior, async next => {

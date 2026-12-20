@@ -4,7 +4,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { ClassAHandoff } from "@agentmesh/core";
+import { ClassAHandoff, MeshError } from "@agentmesh/core";
 import { EtcdRaftRegister, RaftCheckpointRelay } from "@agentmesh/anchor";
 import { handoffFixture } from "../../packages/mesh-core/dist/test/anchor-worker.test.js";
 import { startCluster } from "./cluster.mjs";
@@ -23,8 +23,10 @@ test("MS08 live Raft survives loss of original data and admits exactly one priva
     await handoffFixture(t, { leaseTtlMs: 30_000, leaseGraceMs: 1_000 });
   config.producer.domain = config.anchor.domain = "macbook";
   config.receiver.domain = config.successor.domain = "windows";
-  const issuer = await ClassAHandoff.provisionRaft(config, register());
-  await issuer.manage(f.anchor);
+  await assert.rejects(ClassAHandoff.bindRaft({ ...config, writeScope: ["wrong"] }, register(), f.anchor),
+    { code: "FORBIDDEN" });
+  await ClassAHandoff.bindRaft(config, register(), f.anchor);
+  const issuer = await ClassAHandoff.openRaft(config, register());
   const remote = { ...config, dataDir: join(f.root, "surviving-replica") };
   const survivor = await ClassAHandoff.openRaft(remote, register());
   const goal = { goalId: config.goalId };
@@ -88,4 +90,34 @@ test("MS08 live Raft survives loss of original data and admits exactly one priva
   const rejoined = await ClassAHandoff.openRaft(remote, register());
   await assert.rejects(rejoined.pollSuccessor(poll), { code: "EPOCH_FENCED" });
   assert.deepEqual(calls, [2]);
+});
+
+test("MS08 relay tolerates a busy issuer only on confirmed read contention", async t => {
+  const { config: { voters: _, available: __, ...pins } } = await handoffFixture(t);
+  const offer = { revision: "a".repeat(64), digest: "b".repeat(64) };
+  const row = { revision: "1", value: JSON.stringify(offer) };
+  let reads = 0;
+  let receives = 0;
+  const busy = new MeshError("UNREADY", "Raft mutation in progress.", 425);
+  const relay = new RaftCheckpointRelay(pins, {
+    read: async () => row,
+    compareAndSet: async () => assert.fail("A published revision must not be written again"),
+  }, {
+    async previousReceiptRevision() { if (reads++ === 0) throw busy; return null; },
+    async receiveCheckpoint(value) { receives++; assert.deepEqual(value, offer); return offer; },
+    async latest() { if (reads++ === 2) throw busy; return offer; },
+  });
+  const signal = AbortSignal.timeout(5000);
+  assert.deepEqual(await relay.receiveNext({}, signal), offer);
+  assert.deepEqual(await relay.send(offer, signal), offer);
+  assert.equal(receives, 1);
+  assert.equal(reads, 4);
+
+  const unknown = new MeshError("UNREADY", "Unknown write result.", 503);
+  const lost = new RaftCheckpointRelay(pins, { read: async () => row }, {
+    previousReceiptRevision: async () => null,
+    async receiveCheckpoint() { receives++; throw unknown; },
+  });
+  await assert.rejects(lost.receiveNext({}, signal), unknown);
+  assert.equal(receives, 2);
 });
