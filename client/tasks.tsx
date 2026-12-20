@@ -111,7 +111,10 @@ function CurrentTask({ task, theme, navigation, workspaceId, layout }: CardProps
       </Text>}
       {task.wakeupUnconfirmed && <Text style={normal}>Result saved · Lead notification unconfirmed. Review the task before retrying.</Text>}
       {task.lastSummary && <Text selectable style={normal} numberOfLines={5}>{task.lastSummary}</Text>}
-      {permission && <View style={{ gap: 6 }}>
+      {permission?.kind === "tool" && <Text style={{ ...normal, color: colors.statusWarning }}>
+        Task blocked · {task.peerId} requires interactive tool approval.
+      </Text>}
+      {permission && permission.kind !== "tool" && <View style={{ gap: 6 }}>
         <Text style={{ ...normal, color: colors.statusWarning }}>{permission.kind} · {permission.toolName}</Text>
         <Text style={normal}>{permission.title ?? "Permission requested"}</Text>
         {permission.description && <Text selectable style={small}>{permission.description}</Text>}

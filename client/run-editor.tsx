@@ -1,7 +1,9 @@
 import { PulseButton } from "./pulse";
 import { useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { usePaseo, useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { meshSettings } from "../shared/settings";
+import { teamsListRpc } from "../shared/teams";
+import { usePaseo, useSettings, useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { Icon, ProviderIcon, SettingsAction, SettingsCard, SettingsInput, TextInput } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { type Peer, peersRpc, workerRpc } from "../shared/discovery";
@@ -75,6 +77,13 @@ function RoleEditor({ host, theme, row, previous, machines, update, remove, link
   const { colors } = theme;
   const [scope, showScope] = useState(false);
   const inspect = useRpc(workerRpc);
+  const settings = useSettings(meshSettings);
+  const teamId = settings.status === "ready" && settings.values.projectBindings?.find(p => p.id === row.projectId)?.teamId;
+  const list = useRpc(teamsListRpc);
+  const teams = useQuery({ queryKey: ["agentmesh", host.id, "assignment-team", teamId],
+    queryFn: () => list({}), enabled: !!teamId, retry: false, gcTime: 0 });
+  const team = teams.data?.teams.find(t => t.id === teamId);
+  const selected = team?.members.find(m => m.id === row.roster?.memberId);
   const services = machines.find(p => p.peerId === row.peerId)?.services.filter(s => s.type === "mcp").map(s => s.name) ?? [];
   const available = services.includes(row.service);
   const worker = useQuery({ queryKey: ["agentmesh", host.id, "worker", row.peerId, row.service],
@@ -101,10 +110,10 @@ function RoleEditor({ host, theme, row, previous, machines, update, remove, link
       items={machines.map(p => ({ value: p.peerId, label: machineName(p) === p.peerId ? p.peerId : machineName(p) + " · " + p.peerId }))}
       choose={peerId => {
         const mcp = machines.find(p => p.peerId === peerId)?.services.filter(s => s.type === "mcp") ?? [];
-        if (peerId !== row.peerId) update({ peerId, service: mcp.length === 1 ? mcp[0]!.name : "", projectId: "", provider: undefined });
+        if (peerId !== row.peerId) update({ peerId, service: mcp.length === 1 ? mcp[0]!.name : "", projectId: "", roster: undefined, provider: undefined });
       }} />
     {services.length > 1 && <Picker theme={theme} label="Service" value={row.service} placeholder="Choose service"
-      items={options(services)} choose={service => update({ service, projectId: "", provider: undefined })} />}
+      items={options(services)} choose={service => update({ service, projectId: "", roster: undefined, provider: undefined })} />}
     {row.peerId && !services.length && <Text style={warning}>Machine unavailable. Choose a discovered machine.</Text>}
     {available && worker.isPending && <Text style={muted}>Checking shared projects…</Text>}
     {available && worker.isSuccess && "denied" in worker.data && <Text style={warning}>Access denied. Review the worker policy in Machines.</Text>}
@@ -114,11 +123,21 @@ function RoleEditor({ host, theme, row, previous, machines, update, remove, link
     {info && <>
       <Picker theme={theme} label="Shared project" value={row.projectId} placeholder="Choose project"
         items={info.allowlistedProjects.map(p => ({ label: p.name, value: p.projectId }))}
-        choose={projectId => update({ projectId })} disabled={!info.allowlistedProjects.length} />
+        choose={projectId => update({ projectId, roster: undefined, provider: undefined })} disabled={!info.allowlistedProjects.length} />
       {!info.allowlistedProjects.length && <Text style={warning}>Ask the remote owner to share a project.</Text>}
+      {team && <Picker theme={theme} label={team.name} value={row.roster?.memberId ?? ""} placeholder="Choose member"
+        items={[{ label: "Custom role", value: "" }, ...team.members.map(m => ({ label: m.name, value: m.id }))]}
+        choose={id => {
+          const member = team.members.find(m => m.id === id);
+          update({ roster: member ? { teamId: team.id, memberId: member.id, revision: team.revision } : undefined,
+            role: member?.role ?? member?.name ?? row.role, provider: undefined });
+        }} />}
+      {info.executionProjects && row.projectId && !info.executionProjects.includes(row.projectId) &&
+        <Text style={warning}>Execution is disabled on the receiving machine.</Text>}
+      {selected?.providerChoices.length ? <Text style={muted}>Preferred executor · {selected.providerChoices.map(p => p.provider).join(", ")}</Text> :
       <Picker theme={theme} label="Provider" value={row.provider ?? ""} placeholder="Choose provider"
         items={[{ label: "Host default", value: "" }, ...options(info.placement?.providers.map(p => p.id) ?? [])]}
-        choose={provider => update({ provider: provider || undefined })} />
+        choose={provider => update({ provider: provider || undefined })} />}
     </>}
     <Pressable accessibilityRole="button" accessibilityState={{ expanded: scope }} onPress={() => showScope(!scope)}>
       <Text style={{ color: colors.accent }}>{scope ? "Hide work scope" : "Work scope and base commit"}</Text>

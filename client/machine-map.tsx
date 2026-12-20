@@ -173,7 +173,7 @@ export function MachineMap(props: Props) {
         <MachineCard {...props} rename={<RenameMachine key={peer.peerId} theme={theme} peerId={peer.peerId}
           reported={machineName(peer)} preferences={props.preferences} />} displayName={display(peer)} status={caption(peer)} approved={evidence?.approved ?? []}
           member={members.find(m => m.peerId === peer.peerId)} links={links} projects={query.isSuccess ? query.data.projects : []} refreshLinks={query.refetch}
-          projectsUnavailable={query.isSuccess && query.data.projectsUnavailable} unattended={query.isSuccess && query.data.unattended}
+          projectsUnavailable={query.isSuccess && query.data.projectsUnavailable}
           initialService={requestedService} key={JSON.stringify([peer.peerId, details, requestedService])} peer={peer} details={details}
           expand={open => { move(current); select({ id: peer.peerId, open }); }} />
         {details && workload(peer.peerId).map(({ run, task }) => <Pressable key={run + ":" + task.id} accessibilityRole="button"

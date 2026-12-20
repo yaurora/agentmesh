@@ -6,6 +6,7 @@ import { Pressable, Text, View } from "react-native";
 import { TaskCard, useTasks } from "./tasks";
 import { CoordinationCard, needsReview } from "./coordination";
 import { VerifiedDeliverables } from "./result";
+import { AddProject, ProjectOverview } from "./projects";
 import { Teams } from "./teams";
 import { machineName } from "./machines";
 import { useNames } from "./names";
@@ -40,6 +41,9 @@ function Dashboard(props: PluginScreenProps) {
   const [tab, switchTo] = useState<Tab>(
     linked || planLink ? "Teams" : routedPeer ? "Machines" : "Overview",
   );
+  const [projectView, viewProject] = useState<{ mode: "add" } | { mode: "project"; id: string }>();
+  const projectId = projectView?.mode === "project" ? projectView.id : undefined;
+  const openProject = (id: string) => { viewProject({ mode: "project", id }); switchTo("Overview"); };
   const [focusPeer, focusOn] = useState(routedPeer);
   const [editor, plan] = useState<Target>();
   const [focus, select] = useState<{ run?: string; task?: string; attempt?: string; origin?: { teamId?: string; session?: string } }>(linked
@@ -82,9 +86,9 @@ function Dashboard(props: PluginScreenProps) {
   if (ready && host.label) names.set(data.localPeerId, host.label);
   for (const [id, name] of preferences.aliases) names.set(id, name);
   const readLinks = useRpc(linksRpc);
-  const { data: relationships } = useQuery({
+  const { data: relationships, refetch: refreshLinks, isError: linksFailed } = useQuery({
     queryKey: ["agentmesh", host.id, "requests", ready ? data.localPeerId : ""], enabled: !!ready && (tab === "Overview" || tab === "Teams"),
-    queryFn: () => readLinks({ local: ready ? data.localPeerId : "" }), retry: false, gcTime: 0, refetchInterval: 10_000,
+    queryFn: () => readLinks({ local: ready ? data.localPeerId : "" }), retry: 2, retryDelay: 500, gcTime: 0, refetchInterval: 10_000,
   });
   const requests = (relationships?.links ?? []).filter(link => link.phase === "incoming");
   const { colors, fontSize } = theme;
@@ -117,9 +121,11 @@ function Dashboard(props: PluginScreenProps) {
   for (const run of live.runs) {
     for (const id of new Set(run.tasks.map(t => t.projectId))) projects.set(id, [...(projects.get(id) ?? []), run]);
   }
+  for (const id of relationships?.approved ?? []) if (!projects.has(id)) projects.set(id, []);
+  for (const t of live.tasks) if (!projects.has(t.projectId)) projects.set(t.projectId, []);
   const assigned = new Set(live.runs.flatMap(r => r.tasks.map(t => t.meshTaskId)));
   const remaining = ready && !staleStream ? live.tasks.filter(t => !t.pendingPermission && !assigned.has(t.meshTaskId)) : [];
-  const issues = !ready || staleStream ? [] : live.runs.flatMap(run => run.tasks.filter(t => t.pendingEffect || t.workBlocked || t.stale || t.waiting.length ||
+  const issues = !ready || staleStream ? [] : live.runs.flatMap(run => run.tasks.filter(t => t.pendingEffect || t.dispatchBlocker || t.workBlocked || t.stale || t.waiting.length ||
     ["failed", "input_required", "interrupted"].includes(t.state)).map(task => ({ task, run })));
 
   const lastUpdatedMs = Math.max(0, ...live.runs.flatMap(r => r.tasks.map(t => Date.parse(t.updatedAt ?? "") || 0)));
@@ -131,6 +137,7 @@ function Dashboard(props: PluginScreenProps) {
     tabs={tabs}
     activeTab={tab}
     onSelectTab={name => {
+      viewProject(undefined);
       switchTo(name);
     }}
   >
@@ -143,15 +150,24 @@ function Dashboard(props: PluginScreenProps) {
       {disconnected && <StaleLockBanner theme={theme} lastConfirmed={lastConfirmed} onRetry={() => { live.retry(); void refetch(); }} />}
       {!disconnected && staleStream && <Text style={detail}>Reconnecting · showing last confirmed team status</Text>}
 
-      {tab === "Overview" && <View style={{ ...row, justifyContent: "space-between" }}>
-        <Text accessibilityRole="header" style={section}>Project overview</Text>
+      {tab === "Overview" && projectView?.mode === "add" && ready &&
+        <AddProject {...props} open={openProject} close={() => viewProject(undefined)} refresh={refreshLinks} />}
+      {tab === "Overview" && projectId !== undefined && ready && (
+        relationships && !linksFailed ? <ProjectOverview {...props} key={data.localPeerId + ":" + projectId}
+          local={data.localPeerId} peers={peers} names={names} links={relationships} projectId={projectId}
+          runs={projects.get(projectId) ?? []} tasks={live.tasks.filter(t => t.projectId === projectId && !assigned.has(t.meshTaskId))}
+          open={openProject} close={() => viewProject(undefined)} refresh={refreshLinks} inspect={openTeam} /> :
+        <PulseButton theme={theme} label={linksFailed ? "Projects unavailable · Retry" : "Loading project…"} onPress={() => void refreshLinks()} />)}
+      {tab === "Overview" && !projectView && <View style={{ ...row, justifyContent: "space-between" }}>
+        <Text accessibilityRole="header" style={{ ...section, flexGrow: 1 }}>Projects</Text>
         {ready && (privateNetwork || !staleStream) && <StatusPill theme={theme} dot tone="success" label={privateNetwork ? "LOCAL ONLY" : lastConfirmed ? "Live · " + lastConfirmed : "Live"} />}
+        {ready && <PulseButton theme={theme} icon="Plus" label="Add project" primary compact onPress={() => viewProject({ mode: "add" })} />}
       </View>}
 
       {privateNetwork && (tab === "Overview" || tab === "Machines") &&
         <Text style={detail}>Private network ready on this computer. Mesh execution is local only.</Text>}
       {tab === "Machines" && ready && <>
-        <MachineMap {...props} discover={async () => {
+        <MachineMap {...props} openProject={openProject} discover={async () => {
           const next = await refetch();
           if (!next.isSuccess || !next.data.ready || next.data.localPeerId !== data.localPeerId) return;
           return next.data.peers.filter(p => p.peerId !== data.localPeerId && !peers.some(previous => previous.peerId === p.peerId));
@@ -170,7 +186,7 @@ function Dashboard(props: PluginScreenProps) {
       </AccentCard>}
 
       {tab === "Machines" && <PaseoHosts host={host} theme={theme} />}
-      {tab === "Overview" && <CockpitScreen {...props} initialGoalId={routedGoal} initialEscalationId={routedEscalation} openSettings={() => switchTo("Settings")} />}
+      {tab === "Overview" && !projectView && <CockpitScreen {...props} initialGoalId={routedGoal} initialEscalationId={routedEscalation} openSettings={() => switchTo("Settings")} />}
 
       {tab === "Machines" && work.length > 0 && <View style={card}>
         <MicroLabel theme={theme}>Reserved work by machine</MicroLabel>
@@ -190,7 +206,7 @@ function Dashboard(props: PluginScreenProps) {
         })}
       </>}
 
-      {tab === "Overview" && <>
+      {tab === "Overview" && !projectView && <>
         {!!(requests.length || conflicts.length || approvals.length || issues.length) && <Text accessibilityRole="header" style={title}>Needs attention</Text>}
         {requests.map(link => <AccentCard key={link.peerId + link.service} theme={theme} tone="accent">
           <Text style={title}>{names.get(link.peerId) ?? link.name} wants to connect</Text>
@@ -212,7 +228,7 @@ function Dashboard(props: PluginScreenProps) {
           if (run && assignment) return <AccentCard key={task.meshTaskId} theme={theme} tone="warning">
             <View style={{ ...row, gap: 12 }}>
               <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 260, gap: 6 }}>
-                <Text style={{ ...detail, color: colors.statusWarning }}>Approval needed</Text>
+                <Text style={{ ...detail, color: colors.statusWarning }}>{task.pendingPermission?.kind === "tool" ? "Task blocked" : "Approval needed"}</Text>
                 <Text style={title}>{task.pendingPermission?.title ?? assignment.title}</Text>
                 <Text style={detail}>{projectName(task.projectId)} · {assignment.title} · {names.get(task.peerId) ?? task.peerId}</Text>
               </View>
@@ -220,7 +236,7 @@ function Dashboard(props: PluginScreenProps) {
                 style={{ ...row, flexWrap: "nowrap", minHeight: 44, paddingHorizontal: 14, borderRadius: 9, backgroundColor: colors.surface2 }}
                 onPress={() => openTeam(run.id, assignment.id, task.meshTaskId)}>
                 <Icon name="ArrowUpRight" color={colors.foreground} size={16} />
-                <Text style={title}>Review request</Text>
+                <Text style={title}>{task.pendingPermission?.kind === "tool" ? "View task" : "Review request"}</Text>
               </Pressable>
             </View>
           </AccentCard>;
@@ -233,18 +249,24 @@ function Dashboard(props: PluginScreenProps) {
             onPress={() => openTeam(run.id, task.id, task.meshTaskId)}>
             <AccentCard theme={theme} tone={task.state === "failed" ? "danger" : "warning"}>
               <Text style={title}>{task.title} · {task.pendingEffect ? "Reconcile operation" : task.state.replace("_", " ")}</Text>
-              <Text style={detail}>{run.title}{task.stale ? " · Last confirmed status" : ""}
+              <Text style={detail}>{task.dispatchBlocker ?? run.title}{task.stale ? " · Last confirmed status" : ""}
                 {task.waiting.length ? " · Waiting for " + task.waiting.map(id => run.tasks.find(t => t.id === id)?.title ?? id).join(", ") : ""}
               </Text>
             </AccentCard>
           </Pressable>)}
         <View style={row}>
-          <Text accessibilityRole="header" style={title}>Active projects</Text>
+          <Text accessibilityRole="header" style={title}>All projects</Text>
           {ready && !!projects.size && <Text style={detail}>{projects.size}</Text>}
         </View>
         {ready && !projects.size && <Text style={detail}>No project tasks yet.</Text>}
         {ready && !!projects.size && <View style={{ ...card, padding: 0, gap: 0, overflow: "hidden" }}>
           {[...projects].map(([project, runs], index) => {
+            if (!runs.length) return <Pressable key={project} accessibilityRole="button" accessibilityLabel={"Open project · " + projectName(project)}
+              onPress={() => openProject(project)} style={{ ...row, padding: 18, borderTopWidth: index ? 1 : 0, borderColor: colors.border }}>
+              <Icon name="Folder" color={colors.accent} size={18} />
+              <Text style={{ ...title, flexGrow: 1 }}>{projectName(project)}</Text>
+              <Icon name="ChevronRight" color={colors.foregroundMuted} size={16} />
+            </Pressable>;
             const active = runs.filter(r => r.tasks.some(t => t.projectId === project && !terminalTaskStates.has(t.state)));
             const current = active.length ? active : runs.slice(-1);
             const run = current.at(-1)!;
@@ -265,8 +287,8 @@ function Dashboard(props: PluginScreenProps) {
             if (staleStream || tasks.some(t => t.stale)) status = "Last confirmed";
             return <View key={project} style={{ gap: 12, padding: 18, borderTopWidth: index ? 1 : 0, borderColor: colors.border }}>
               <View style={{ ...row, gap: 16 }}>
-                <Pressable accessibilityRole="button" accessibilityLabel={"Inspect run · " + run.title}
-                  onPress={() => openTeam(run.id)} style={{ ...row, flexWrap: "nowrap", flexGrow: 2, flexBasis: 265, minHeight: 50, gap: 12 }}>
+                <Pressable accessibilityRole="button" accessibilityLabel={"Open project · " + projectName(project)}
+                  onPress={() => openProject(project)} style={{ ...row, flexWrap: "nowrap", flexGrow: 2, flexBasis: 265, minHeight: 50, gap: 12 }}>
                   <View style={{ backgroundColor: colors.surface2, borderRadius: 9, padding: 10 }}>
                     <Icon name="Folder" color={colors.accent} size={18} />
                   </View>

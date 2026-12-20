@@ -8,6 +8,11 @@ const repoIdSchema = z.string().min(3).max(256).refine(
   v => /^[a-z0-9.-]+\/[a-z0-9._/-]+$/.test(v) && !v.startsWith("/") && !v.includes("..") && !v.includes("@"),
 );
 
+// Profiles can target executors on another machine. Availability is checked on that worker.
+export const executorLabels: Readonly<Record<string, string>> = {
+  codex: "Codex", claude: "Claude Code", antigravity: "Antigravity", pi: "Pi",
+};
+
 export const providerChoiceInput = z.strictObject({
   provider: z.string().regex(/^[\w.-]{1,64}$/),
   model: z.string().regex(/^[\w.:/-]{1,128}$/).optional(),

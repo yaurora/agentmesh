@@ -38,6 +38,7 @@ const id = z.string().regex(/^[\w-][\w.-]{0,127}$/);
 const mode = z.enum(["local", "portable"]);
 export const workerInfo = z.object({
   peerId: id, runtime: id, supportsNativePairing: z.boolean(),
+  providers: z.array(id).optional(), executionProjects: z.array(id).optional(),
   allowlistedProjects: z.array(z.object({ projectId: id, name: z.string().max(512) })),
   placement: z.object({
     bases: z.record(id, z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)).optional(),

@@ -83,13 +83,17 @@ export const meshSettings = defineSettings({
         z.strictObject({ kind: z.literal("tool"), name: tool }),
         z.strictObject({ kind: z.literal("mcp"), server: tool, tool }),
       ])),
+      // Read legacy consent for Full Access only. Other unattended launches always deny unmatched tools.
       unmatched: z.enum(["ask", "deny"]),
-    }).default({ preapproved: [], unmatched: "ask" }),
+    }).default({ preapproved: [], unmatched: "deny" }),
     bridgePort: port.default(6780),
     paseoPort: port.nullable().default(null),
     recovery: z.array(z.strictObject({
       peerId: tool, projectId: tool, repositoryId: tool, mode: z.enum(["local", "portable"]),
     })).max(64).default([]),
+    projectBindings: z.array(z.strictObject({
+      id: z.string().regex(/^[\w-]{1,128}$/), existingScope: z.literal(true).optional(), teamId: z.string().regex(/^[\w-]{1,64}$/).optional(),
+    })).max(256).refine(rows => new Set(rows.map(row => row.id)).size === rows.length, "Duplicate project binding.").default([]),
     allowedProjectIds: z.array(z.string().regex(/^[A-Za-z0-9_-]+$/)).default([]),
   }).refine(v => v.mcpServiceName !== v.a2aServiceName, "MCP and A2A names must differ."),
 });

@@ -1,12 +1,12 @@
 {
   "name": "@agentmesh/paseo",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "@agentmesh/paseo",
-      "version": "0.1.3"
+      "version": "0.1.4"
     }
   }
 }

@@ -136,6 +136,7 @@ export const createRunRpc = defineRpc({
     title, lead: identifier,
     assignments: z.array(z.strictObject({
       peerId: identifier, service: identifier, projectId: identifier, role: title, title,
+      roster: z.strictObject({ teamId: identifier, revision: z.string().min(1).max(128), memberId: identifier }).optional(),
       baseCommit: commitId.optional(),
       workReceipts: z.array(z.uuid()).max(64).optional(),
       writes: writePaths.optional(), contracts: resources.optional(),
