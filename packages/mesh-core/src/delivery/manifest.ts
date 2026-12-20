@@ -154,3 +154,11 @@ export function selectLaunchMode(
   const safe = availableModes.find(m => !UNATTENDED_MODES.has(m));
   return { modeId: safe ?? "default", source: "provider-default" };
 }
+
+/** A provider being signed in does not establish unattended capability. */
+export function unattendedMode(policy: LaunchModePolicy, modes: readonly string[]) {
+  if (policy.modeId && (!modes.includes(policy.modeId) || (!REVIEWED_AUTO_MODES.includes(policy.modeId) &&
+      !(policy.allowUnattended && UNATTENDED_MODES.has(policy.modeId))))) return undefined;
+  const mode = selectLaunchMode(policy, modes);
+  return mode.source === "provider-default" ? undefined : mode;
+}

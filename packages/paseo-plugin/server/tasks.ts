@@ -1,7 +1,7 @@
 import { registerProposal } from "./proposal";
 import { membershipTool } from "./membership";
 import { respondPermissionRpc } from "../shared/tasks";
-import { workScope, assignmentSchema, progressSchema, teamPlan, MeshError, type TaskCoordinator } from "@agentmesh/core";
+import { workScope, assignmentSchema, progressSchema, teamPlan, MeshError, TASK_BLOCKED, type TaskCoordinator } from "@agentmesh/core";
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import type { registerBridge } from "./bridge";
@@ -51,7 +51,7 @@ export function registerTasks(server: PluginServerContext, runtime: ReturnType<t
   }
   const tools = [
     registerProposal(server, runtime),
-    tool("mesh_plan_run", "Plan a named team with roles, tasks, parent IDs and prerequisite task IDs. Starts no agents.", teamPlan,
+    tool("mesh_plan_run", "Plan a named team with roles, tasks, parent IDs and prerequisite task IDs. Starts no agents.", teamPlan.omit({ team: true }),
       (tasks, plan, lead, workspace) => tasks.plan(lead, plan, workspace ?? null)),
     tool("mesh_run_status", "Inspect your team, assignments, dependencies and progress.", z.strictObject({ runId: z.uuid() }),
       async (tasks, { runId }, lead) => {
@@ -83,7 +83,9 @@ export function registerTasks(server: PluginServerContext, runtime: ReturnType<t
   server.handle(respondPermissionRpc, async (input, { paseo }) => {
     runtime.host.capture(paseo);
     try {
-      if (tasks().store.get(input.meshTaskId)?.protocol === "a2a") {
+      const task = tasks().store.get(input.meshTaskId);
+      if (task?.pendingPermission?.kind === "tool") throw new MeshError("FORBIDDEN", "Interactive tool requests are blocked.");
+      if (task?.protocol === "a2a") {
         if (!runtime.a2a) throw new MeshError("UNREADY", "Check A2A bridge readiness.");
         await runtime.a2a.respondPermission(input);
       } else await tasks().respondPermission(input);
@@ -97,7 +99,17 @@ export function registerTasks(server: PluginServerContext, runtime: ReturnType<t
   const removers = [
     server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
       runtime.host.capture(paseo);
-      await runtime.tasks?.permission(agent.id, {
+      const coordinator = runtime.tasks;
+      if (request.kind === "tool" && coordinator?.inbound(agent.id)) {
+        const reason = TASK_BLOCKED + ". The executor requested interactive tool approval.";
+        try {
+          await runtime.host.respondPermission(agent.id, request.id, "deny", reason);
+        } finally {
+          await coordinator.settle(agent.id, "failed", reason);
+        }
+        return;
+      }
+      await coordinator?.permission(agent.id, {
         permissionId: request.id, kind: request.kind, toolName: request.name, title: request.title, description: request.description,
       });
     }),

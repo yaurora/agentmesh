@@ -5,7 +5,7 @@ import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
 import { serverHost } from "./host.mjs";
 
 const git = { branch: "main", headSha: "abcdef123456", dirty: true, diffStat: "1 file changed, 3 insertions(+)" };
-async function pair(t, notify, coordination) {
+async function pair(t, notify, coordination, legacyPolicy) {
   const wakeups = [], created = [], events = [];
   const commands = [];
   const agent = {
@@ -25,7 +25,7 @@ async function pair(t, notify, coordination) {
   const workspace = { id: "ws", projectId: "repo", name: "New", directory: "/tmp",
     agents: { async create(request) { created.push(request); return agent; } } };
   const paseo = {
-    providers: { async listAvailable() { return { providers: [{ provider: "codex", available: true }] }; }, async listModels() { return { models: [] }; }, async listModes() { return { modes: [{ id: "full-access" }] }; } },
+    providers: { async listAvailable() { return { providers: [{ provider: "codex", available: true }] }; }, async listModels() { return { models: [] }; }, async listModes() { return { modes: [{ id: "auto-review" }, { id: "full-access" }] }; } },
     agents: { ref: () => agent },
     projects: { async list() { return { projects: [{ projectId: "repo", projectDisplayName: "Repo", projectRootPath: "/tmp" }] }; } },
     workspaces: {
@@ -46,7 +46,7 @@ async function pair(t, notify, coordination) {
         return { stdout: "# branch.oid abcdef123456\n# branch.head main\n? change\n" };
       },
       paseo, settings: { paseoPath: process.execPath, nodeTransport: "tcp", nodePort: node.server.address().port,
-        ...(coordination && { coordination }), allowedProjectIds: ["repo"], defaultProvider: "codex", defaultModel: "test" },
+        ...(legacyPolicy && { toolPolicy: legacyPolicy }), ...(coordination && { coordination }), allowedProjectIds: ["repo"], defaultProvider: "codex", defaultModel: "test" },
     });
     await t.waitFor(async () => {
       assert.ok((await server.rpc("mesh.status")).ready);
@@ -121,7 +121,7 @@ test("a host refusal after worktree creation fails both records and retry reuses
 test("Paseo spawn enforces host defaults and wakes the caller with only the settled turn", async t => {
   const { b, agent, wakeups, created, events } = await pair(t);
   assert.deepEqual(created[0], { source: { kind: "worktree", projectId: "repo", action: "branch-off", baseBranch: "main" } });
-  assert.deepEqual(created[1].config, { provider: "codex/test", toolPolicy: { preapproved: [], unmatched: "ask" } });
+  assert.deepEqual(created[1].config, { provider: "codex/test", modeId: "auto-review", toolPolicy: { preapproved: [], unmatched: "deny" } });
   await b.server.hook("agent.turn.after", { agent, turnId: "chosen", outcome: { kind: "completed" } });
   assert.deepEqual(events, [{ direction: "tail", limit: 1, wholeTurns: true }]);
   await t.waitFor(() => assert.deepEqual(wakeups, [["done", { activeTurnBehavior: "queue" }]]));
@@ -174,13 +174,13 @@ test("an immediate permission response waits for the wakeup callback to commit a
     notified.resolve();
     await release.promise;
   });
-  const request = { kind: "tool", id: "immediate", name: "inspect", title: "Review tool", description: "Check" };
+  const request = { kind: "question", id: "immediate", name: "inspect", title: "Review question", description: "Check" };
   const args = { meshTaskId, permissionId: request.id, decision: "allow", reason: "reviewed" };
   const hook = b.server.hook("agent.permission.before", { agent, request });
   let response;
   try {
     await notified.promise;
-    assert.match(wakeups.at(-1)[0], /tool/);
+    assert.match(wakeups.at(-1)[0], /question/);
     response = a.server.rpc("mesh.respond-permission", args);
   } finally { release.resolve(); }
   await hook;
@@ -190,9 +190,9 @@ test("an immediate permission response waits for the wakeup callback to commit a
     [{ requestId: request.id, response: { behavior: "allow" } }]);
 });
 
-test("Paseo permission hooks and the host RPC relay all five kinds and reject replay", async t => {
+test("Paseo permission hooks and the host RPC relay non-tool decisions and reject replay", async t => {
   const { a, b, agent, meshTaskId, wakeups, events } = await pair(t);
-  for (const kind of ["tool", "plan", "question", "mode", "other"]) {
+  for (const kind of ["plan", "question", "mode", "other"]) {
     const request = { kind, id: "id-" + kind, name: "inspect", title: "Review " + kind, description: "Check" };
     await b.server.hook("agent.permission.before", { agent, request });
     await t.waitFor(() => assert.match(wakeups.at(-1)[0], new RegExp(kind)));
@@ -232,7 +232,7 @@ test("all four notification outcomes preserve task access and Git refresh never 
   t.mock.method(console, "warn", message => warnings.push(message));
   const { a, b, agent, meshTaskId, wakeups } = await pair(t, () => outcomes.shift());
   for (let i = 0; i < 4; i++) {
-    const request = { kind: "tool", id: "req-" + i, name: "tool", title: "Private prompt" };
+    const request = { kind: "question", id: "req-" + i, name: "tool", title: "Private prompt" };
     await b.server.hook("agent.permission.before", { agent, request });
     await t.waitFor(() => assert.equal(a.server.alerts.length, i + 1));
     await a.server.rpc("mesh.task-action", { meshTaskId, action: "activity" });
@@ -340,8 +340,8 @@ test("Paseo shows authorized competition, rejects stale decisions and removes re
 });
 
 test("only an unattended connection launches Codex Full Access in projects the worker shared with that caller", async t => {
-  const { a, b, created, execute } = await pair(t);
-  assert.equal(created[1].config.toolPolicy.unmatched, "ask");
+  const { a, b, created, execute } = await pair(t, undefined, undefined, { preapproved: [], unmatched: "ask" });
+  assert.equal(created[1].config.toolPolicy.unmatched, "deny");
   const lead = { local: "a", peerId: "b", service: "paseo" };
   const worker = { local: "b", peerId: "a", service: "paseo" };
   const seeded = (await a.server.rpc("mesh.links", { local: "a" })).links[0].requestId;
@@ -378,7 +378,7 @@ test("only an unattended connection launches Codex Full Access in projects the w
   await b.server.rpc("mesh.trust", { ...access, projects: ["repo"], level: "approval" });
   await assert.rejects(b.server.rpc("mesh.trust", { ...access, projects: ["repo"], level: "unattended" }));
   assert.equal((await spawn("lowered")).isError, false);
-  assert.equal(created.at(-1).config.toolPolicy.unmatched, "ask");
+  assert.equal(created.at(-1).config.toolPolicy.unmatched, "deny");
   await b.server.rpc("mesh.trust", { ...worker, action: "revoke", requestId });
   assert.equal((await spawn("disconnected")).isError, true);
 });
@@ -402,4 +402,40 @@ test("MS05-06: reject provider loss and revoked worktree creation before any nat
   assert.equal((await launch("revoked-tree")).isError, true);
   assert.ok(changed);
   assert.equal(created.length, 2);
+});
+
+test("a required interactive mode cannot start an unattended task", async t => {
+  const { paseo, execute, created } = await pair(t);
+  paseo.providers.listModes = async () => ({ modes: [{ id: "default" }] });
+  const failed = await execute("mesh_spawn_task", { peerId: "b", projectId: "repo", workspaceId: "ws",
+    title: "Interactive", prompt: "Test", idempotencyKey: "interactive" });
+  assert.equal(failed.isError, true);
+  assert.match(failed.text, /unattended/i);
+  assert.equal(created.length, 2);
+});
+
+test("unexpected tool prompts are denied and the task reports a blocker without waiting for a user", async t => {
+  const { a, b, agent, events, meshTaskId } = await pair(t);
+  await b.server.hook("agent.permission.before", { agent, request: { kind: "tool", id: "tool1", name: "shell", title: "Run" } });
+  assert.equal(events.find(e => e.requestId === "tool1")?.response.behavior, "deny");
+  const updates = [];
+  const stop = await a.server.subscribe("mesh.events", snapshot => updates.push(snapshot));
+  t.after(stop);
+  await t.waitFor(() => assert.equal(updates.at(-1).tasks.find(t => t.meshTaskId === meshTaskId).state, "failed"));
+  assert.equal(updates.at(-1).tasks[0].pendingPermission, undefined);
+});
+
+test("automatic execution skips unusable models and creates a worktree with a signed-in alternate", async t => {
+  const { b, paseo, execute, created } = await pair(t);
+  await b.server.update({ nodeTransport: "tcp", nodePort: b.node.server.address().port,
+    allowedProjectIds: ["repo"], defaultProvider: "codex", defaultModel: null });
+  await t.waitFor(async () => assert.ok((await b.server.rpc("mesh.status")).ready));
+  paseo.providers.listModels = async id => ({ models: id === "pi" ? [{ id: "native", isDefault: true }] : [] });
+  for (const available of [true, false]) {
+    paseo.providers.listAvailable = async () => ({ providers: [{ provider: "codex", available }, { provider: "pi", available: true }] });
+    const result = await execute("mesh_spawn_task", { peerId: "b", projectId: "repo", title: "Auto", prompt: "Review",
+      createWorktree: { action: "branch-off", baseBranch: "main" }, idempotencyKey: "automatic-" + available });
+    assert.equal(result.isError, false, result.text);
+    assert.equal(created.at(-1).config.provider, "pi/native");
+  }
 });

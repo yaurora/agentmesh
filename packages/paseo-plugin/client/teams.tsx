@@ -308,6 +308,7 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
       {task.updatedAt && <Text style={muted}>Updated · {new Date(task.updatedAt).toLocaleString()}</Text>}
       {!!task.workReceipts?.length && <Text selectable style={{ ...muted }}>Work receipts · {task.workReceipts.join(", ")}</Text>}
       {task.similarGoal && <Text style={{ color: colors.statusWarning, fontSize: fontSize?.sm ?? 12 }}>A task with the same title is active. Check for duplicate work.</Text>}
+      {task.dispatchBlocker && <Text style={{ ...muted, color: colors.statusWarning }}>{task.dispatchBlocker}</Text>}
       {task.workBlocked && <Text style={{ color: colors.statusWarning, fontSize: fontSize?.sm ?? 12 }}>Ownership conflict · review with the coordinator before replanning.</Text>}
       {!run.schedule && task.baseCommit && <Text selectable style={{ ...muted }}>
         {task.baseCommit} · Writes · {task.writes?.join(", ") || "Entire repository"}

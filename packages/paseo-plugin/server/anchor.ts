@@ -124,7 +124,7 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
   let inFlightNetworkProbe: Promise<void> | undefined;
   const notifiedEscalations = new Set<string>();
   const seenGoalStatuses = new Map<string, AnchorGoalSummary["status"]>();
-  const worktreeRoots = new Map<string, string>();
+  const worktreeRoots = new Map<string, { worktreeRoot: string; projectId: string }>();
 
   const clientIds = new WeakMap<object, number>();
   let nextClientId = 1;
@@ -342,7 +342,7 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
           repoMap: pins.repoMap,
           ...(resumeBundle ? { resumeBundle } : {}),
         });
-        mapBounded(worktreeRoots, attemptId, prepared.worktreeRoot);
+        mapBounded(worktreeRoots, attemptId, { worktreeRoot: prepared.worktreeRoot, projectId: prepared.projectId });
         return {
           cwd: prepared.cwd,
           ...(prepared.workspaceId !== undefined ? { workspaceId: prepared.workspaceId } : {}),
@@ -354,8 +354,8 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
           if (!workspaceId) {
             throw new MeshError("FORBIDDEN", "Anchor worker requires a Paseo workspace.", 403);
           }
-          const worktreeRoot = worktreeRoots.get(attempt.attemptId);
-          if (!worktreeRoot) {
+          const prepared = worktreeRoots.get(attempt.attemptId);
+          if (!prepared) {
             throw new MeshError("FORBIDDEN", "Missing verified Anchor worktree root.", 403);
           }
           const prompt = buildAttemptPrompt({ goal, task, resumedFromMilestone, repairContext, operatorGuidance });
@@ -370,7 +370,7 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
             anchorPublicKey: pins.anchorPublicKey,
             workerPeerId: pins.workerPeerId,
             writeScope: task.writeScope,
-            worktreeRoot,
+            ...prepared,
           });
         } finally {
           worktreeRoots.delete(attempt.attemptId);
@@ -771,6 +771,16 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
   });
 
   const hookRemovers = [
+    server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
+      const wc = workerClient;
+      if (request.kind !== "tool" || !wc?.activeAttempts().some(item => item.agentId === agent.id)) return;
+      runtime.host.capture(paseo);
+      try {
+        await runtime.host.respondPermission(agent.id, request.id, "deny", "Interactive tools cannot run unattended.");
+      } finally {
+        await wc.abandonAttempt(agent.id, "failed").catch(() => console.warn("Anchor worker could not record the refused tool request."));
+      }
+    }),
     server.addHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
       runtime.host.capture(paseo);
       const wc = workerClient;

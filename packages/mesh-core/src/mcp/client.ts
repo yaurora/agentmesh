@@ -2,7 +2,7 @@ import { verifyAnchorEnvelope } from "../anchor/envelope.js";
 import { TaskAccess, type CredentialMode } from "../client/credentials.js";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
-import { httpError, invalidResponse, MeshError } from "../client/errors.js";
+import { httpError, invalidResponse, MeshError, TASK_BLOCKED } from "../client/errors.js";
 import { object } from "./inspection.js";
 
 export async function callMcp(options: RequestOptions, peer: string, service: string, name: string, args: Record<string, unknown>, onDispatch?: () => void,
@@ -84,6 +84,8 @@ async function invokeMcp(options: RequestOptions, peer: string, service: string,
       if (response.result.isError === true && response.result.structuredContent?.code === "WORK_CONFLICT")
         throw new MeshError("WORK_CONFLICT", "Review work ownership with the coordinator before replanning.");
       if ((name === "mesh_spawn_agent" || name === "mesh_restore") && response.result.isError === true && response.result.structuredContent?.code === "SPAWN_REJECTED") {
+        if (response.result.structuredContent.reason === "interactive")
+          throw new MeshError("SPAWN_REJECTED", TASK_BLOCKED + " on " + peer + ". No permitted unattended mode.");
         throw new MeshError("SPAWN_REJECTED", "Agent creation rejected. Check the remote provider and model.");
       }
       invalidResponse();

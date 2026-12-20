@@ -12,7 +12,7 @@ test("routing checks the current worker and shows only its launch request and la
   const workspace = { id: "ws", projectId: "repo", directory: "/tmp", agents: {
     async create({ config }) { assert.equal(config.provider, "pi/requested"); return agent; },
   } };
-  const paseo = { providers: { async listAvailable() { return { providers: [{ provider: "pi", available: true }] }; } },
+  const paseo = { providers: { async listModes() { return { modes: [{ id: "auto-review" }] }; }, async listAvailable() { return { providers: [{ provider: "pi", available: true }] }; } },
     agents: { ref: id => { assert.equal(id, "worker"); return agent; } },
     projects: { async list() { return { projects: [{ projectId: "repo", projectRootPath: "/tmp" }] }; } },
     workspaces: { async create() { return workspace; }, ref: () => workspace } };

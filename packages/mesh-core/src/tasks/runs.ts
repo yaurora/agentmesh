@@ -40,6 +40,7 @@ const job = z.strictObject({
 });
 
 export const teamPlan = z.strictObject({
+  team: z.strictObject({ id: teamId, name: label, leadMemberId: teamId, revision: z.string().min(1).max(128) }).optional(),
   schedule: z.strictObject({
     proposal: z.literal(true).optional(),
     source: label, digest: z.string().regex(/^[a-f0-9]{64}$/), maxParallel: z.int().min(1).max(16),

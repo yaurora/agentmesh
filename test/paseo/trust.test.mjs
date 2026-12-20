@@ -84,6 +84,12 @@ test("one connect asks the other owner, who accepts with Git-matched projects pr
   await assert.rejects(b.act("approve", requestId));
 });
 
+test("connecting without a project grant offers no Git matches", async t => {
+  const { a, b } = await pair(t);
+  await a.act("connect", undefined, { level: "approval", projects: [] });
+  assert.deepEqual((await b.link()).suggested, []);
+});
+
 test("a decline notifies the requester and pauses repeat requests without blaming the mesh", async t => {
   const { a, b } = await pair(t);
   const { requestId } = await a.act("connect", undefined, { level: "approval" });

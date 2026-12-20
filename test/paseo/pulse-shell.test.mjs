@@ -98,7 +98,7 @@ test("Pulse Mesh shell renders decisions, themed text, and desktop/mobile naviga
     assert.doesNotMatch(ui.text(), /Cockpit/);
     assertTextStyles(ui);
     await ui.overview();
-    assert.match(ui.text(), /Project overview/);
+    assert.match(ui.text(), /Projects/);
     assert.doesNotMatch(ui.text(), /Off-host backup|100%/i);
     assertTextStyles(ui);
   }

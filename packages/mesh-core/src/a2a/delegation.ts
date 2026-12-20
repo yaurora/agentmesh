@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { AgentMeshClient } from "../client/discovery.js";
-import { MeshError } from "../client/errors.js";
+import { MeshError, TASK_BLOCKED } from "../client/errors.js";
 import type { TaskCoordinator } from "../tasks/coordinator.js";
 import type { MeshTaskRecord } from "../tasks/store.js";
 import type { A2ARequest, A2AUpdate } from "./client.js";
@@ -9,7 +9,8 @@ export class A2AClient {
   readonly #shutdown = new AbortController();
   readonly #active = new Set<string>();
 
-  constructor(private readonly client: AgentMeshClient, private readonly tasks: TaskCoordinator) {}
+  constructor(private readonly client: AgentMeshClient, private readonly tasks: TaskCoordinator,
+    private readonly policy: { unattended?: boolean } = {}) {}
 
   dispose() {
     this.#shutdown.abort();
@@ -64,11 +65,25 @@ export class A2AClient {
       }
       throw error;
     }
-    void this.#watch(row, updates);
+    if (row.state === "failed") await updates.return();
+    else void this.#watch(row, updates);
     return { meshTaskId, peerId: input.peerId, protocol: "a2a", remoteTaskId: row.remoteTaskId };
   }
 
   async #record(row: MeshTaskRecord, update: A2AUpdate) {
+    const request = update.pendingPermission;
+    if (this.policy.unattended && update.state === "input_required" && request && typeof request === "object" &&
+        "kind" in request && request.kind === "tool" && "permissionId" in request && typeof request.permissionId === "string") {
+      const reason = TASK_BLOCKED + ". The executor requested interactive tool approval.";
+      const reply = this.client.delegateA2A({
+        taskId: update.remoteTaskId, peerId: row.calleePeerId, serviceName: row.calleeServiceName,
+        permissionId: request.permissionId, decision: "deny", reason,
+      }, this.#shutdown.signal);
+      const delivered = await reply.next().then(result => !result.done, () => false);
+      await reply.return().catch(() => undefined);
+      update = { remoteTaskId: update.remoteTaskId, state: "failed",
+        lastSummary: delivered ? reason : reason + " Remote denial unconfirmed." };
+    }
     await this.tasks.callback(row.calleePeerId, {
       ...update, meshTaskId: row.meshTaskId, seq: ++row.lastSeq,
       lastSummary: update.lastSummary || "A2A task " + update.state,
@@ -83,6 +98,7 @@ export class A2AClient {
         if (this.tasks.store.get(row.meshTaskId)?.state === "canceled") return;
         if (update.state !== row.state || update.lastSummary || update.state === "input_required") {
           await this.#record(row, update);
+          if (row.state === "failed") return;
         }
       }
     } catch (error) {

@@ -15,14 +15,14 @@ test("recommendations inspect the remote host's permitted runtime without dispat
     connections: [{ local: "builder", peerId: "lead", projects: ["repo"], phase: "accepted" }],
     settings: { ...options(worker), defaultProvider: "pi", recovery: [grant("lead"), grant("other")] },
     paseo: {
-      providers: { async listAvailable() { return { providers: [
+      providers: { async listModes(id) { return { modes: [{ id: id === "pi" ? "auto" : "default" }] }; }, async listAvailable() { return { providers: [
         { provider: "pi", available: true }, { provider: "codex", available: true },
       ] }; } },
       config: { async get() { return { config: {} }; } },
       projects: { async list() { return { projects: [{ projectId: "repo", projectRootPath: "/private", projectDisplayName: "Hidden name" }] }; } },
     },
   });
-  const host = await serverHost(t, lead.dataDir, { connections: [{ local: "lead", peerId: "builder" }], settings: { ...options(lead), recovery: [grant("builder")] }, paseo: {
+  const host = await serverHost(t, lead.dataDir, { connections: [{ local: "lead", peerId: "builder" }], settings: { ...options(lead), projectBindings: [{ id: "repo", teamId: "reviewers" }], recovery: [grant("builder")] }, paseo: {
     agents: { ref: id => ({ refresh: async () => ({ agent: { id, workspaceId: "workspace" } }) }) },
   } });
   for (const server of [host, provider]) await t.waitFor(async () => assert.ok((await server.rpc("mesh.status")).ready));
@@ -31,6 +31,10 @@ test("recommendations inspect the remote host's permitted runtime without dispat
   assert.ok(!(await host.open({}, { disabledTools: [name] })).tools.some(t => t.name === name));
   const tool = (await host.open()).tools.find(t => t.name === name);
   assert.ok(tool);
+  const before = await host.execute(tool, { projectId: "repo" });
+  assert.deepEqual(before.structuredContent.workers, []);
+  await host.rpc("mesh.project-access", { local: "lead", projectId: "repo",
+    edits: [{ peerId: "builder", before: "none", after: "run" }] });
   const result = await host.execute(tool, { projectId: "repo" });
   assert.equal(result.isError, false, result.text);
   assert.equal(result.structuredContent.excluded.length, 0);
@@ -48,10 +52,19 @@ test("recommendations inspect the remote host's permitted runtime without dispat
   const create = row => host.rpc("mesh.create-run", { title: "Delivery", lead: "local-agent", assignments: [row] });
   await assert.rejects(create({ ...assignment, projectId: "private" }));
   await assert.rejects(create({ ...assignment, provider: "codex" }));
+  const team = await host.rpc("mesh.teams.save", { id: "reviewers", slug: "reviewers", name: "Reviewers",
+    leadMemberId: "nova", members: [{ id: "nova", name: "Nova", role: "Reviewer", providerChoices: [{ provider: "pi" }] }] });
+  const roster = { teamId: team.id, revision: team.revision, memberId: "nova" };
+  await assert.rejects(create({ ...assignment, roster: { ...roster, revision: "stale" } }));
+  const pinned = await create({ ...assignment, provider: undefined, roster });
   const scope = { baseCommit: "a".repeat(40), writes: ["src/auth"], contracts: ["contract:auth"] };
   const { id } = await create({ ...assignment, ...scope });
   const status = (await host.open()).tools.find(t => t.name === "mesh_run_status");
   const run = (await host.execute(status, { runId: id })).structuredContent;
+  const selected = (await host.execute(status, { runId: pinned.id })).structuredContent;
+  assert.equal(selected.members[0].provider, "pi");
+  assert.equal(selected.members[0].rosterId, "nova");
+  assert.equal(selected.team.name, "Reviewers");
   assert.equal(run.tasks[0].state, "ready");
   for (const [key, value] of Object.entries(scope)) assert.deepEqual(run.tasks[0][key], value);
   assert.equal(run.tasks[0].attempts.length, 0);

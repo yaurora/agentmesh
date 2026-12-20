@@ -14,7 +14,8 @@ export function placementTool(runtime: ReturnType<typeof registerBridge>) {
       const client = runtime.client;
       try {
         if (!client) throw new MeshError("UNREADY", "Check mesh bridge readiness.");
-        const result = await recommendWorkers(client, input);
+        const result = await recommendWorkers(client, input, (_, peer) =>
+          runtime.machines?.blocksDispatch(peer, input.projectId) === false);
         if (client !== runtime.client) throw new MeshError("UNREADY", "Mesh host changed. Request fresh recommendations.");
         const excluded = result.excluded.map(entry => {
           if (entry.reason !== "FORBIDDEN" && entry.reason !== "UNAUTHORIZED") return entry;
@@ -87,7 +88,8 @@ export function registerWorkerInspection(server: PluginServerContext, runtime: R
     const { client } = runtime;
     if (!client) throw new Error("Wait for discovery.");
     const result = await recommendWorkers(client, { ...input, runtime: "paseo", minFreeSlots: 1 },
-      (local, peerId, service) => runtime.links?.isCurrent({ local, peerId, service }) === true);
+      (local, peerId, service) => runtime.machines?.blocksDispatch(peerId, input.projectId) === false &&
+        (runtime.links?.relationship(peerId) === undefined || runtime.links?.isCurrent({ local, peerId, service }) === true));
     if (client !== runtime.client) throw new Error("Refresh after host change.");
     return matchWorkersRpc.output.parse(result);
   });

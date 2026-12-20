@@ -12,7 +12,7 @@ import type { HostRuntimeAdapter } from "../adapter/host-runtime.js";
 import type { AgentMeshClient } from "../client/discovery.js";
 import { inspect, object, tools } from "./inspection.js";
 import { taskTools, type TaskCoordinator } from "../tasks/coordinator.js";
-import { MeshError } from "../client/errors.js";
+import { MeshError, NO_UNATTENDED_MODE } from "../client/errors.js";
 import { handleA2A } from "../a2a/server.js";
 import { bridgeToken } from "./token.js";
 
@@ -185,8 +185,12 @@ async function handle(req: IncomingMessage, res: ServerResponse, config: Inspect
       if (error instanceof MeshError && error.code === "CONFLICT")
         return reply({ error: { code: -32009, message: "Dispatch key conflict." } }, 409);
       if (error instanceof MeshError && (error.code === "SPAWN_REJECTED" || error.code === "WORK_CONFLICT")) {
-        return reply({ result: { isError: true, structuredContent: { code: error.code },
-          content: [{ type: "text", text: error.code === "WORK_CONFLICT" ? "Review work ownership with the coordinator." : "Agent creation rejected. Check the host provider and model." }] } });
+        let refusal = "Agent creation rejected. Check the host provider and model.";
+        if (error.code === "WORK_CONFLICT") refusal = "Review work ownership with the coordinator.";
+        else if (error.message === NO_UNATTENDED_MODE) refusal = NO_UNATTENDED_MODE;
+        return reply({ result: { isError: true, structuredContent: { code: error.code,
+          ...(error.message === NO_UNATTENDED_MODE && { reason: "interactive" }) },
+          content: [{ type: "text", text: refusal }] } });
       }
       return reply({ error: { code: -32000, message: "Task operation failed. Check peer and host readiness." } }, 503);
     }

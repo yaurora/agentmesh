@@ -11,7 +11,7 @@ query.notifyManager.setScheduler(queueMicrotask);
 const task = {
   meshTaskId: "task1", state: "input_required", projectId: "repo", peerId: "builder", protocol: "mcp",
   direction: "outbound", agentId: "agent1", workspaceId: "workspace1", git: { branch: "topic", dirty: true },
-  pendingPermission: { kind: "tool", permissionId: "pending", toolName: "review", title: "Check changes" },
+  pendingPermission: { kind: "question", permissionId: "pending", toolName: "review", title: "Check changes" },
 };
 const colors = { surface0: "#111", surface1: "#222", surface2: "#333", foreground: "#eee",
   foregroundMuted: "#aaa", accent: "#abc", statusDanger: "#f88", statusWarning: "#fc7", statusSuccess: "#7ec", border: "#444" };
@@ -123,6 +123,11 @@ test("workspace tasks display Git and each permission kind, send scoped decision
       assert.match(text(view), /topic/);
       assert.match(text(view), new RegExp(kind, "i"));
       const button = view.root.findAllByType("Pressable").find(n => n.props.accessibilityLabel === "Allow");
+      if (kind === "tool") {
+        assert.equal(button, undefined);
+        assert.match(text(view), /Task blocked/);
+        continue;
+      }
       await act(async () => button.props.onPress());
       assert.deepEqual(ui.calls.at(-1), ["mesh.respond-permission", { meshTaskId: "task1", permissionId: "pending", decision: "allow" }]);
     }

@@ -18,6 +18,8 @@ Usage and cost come from the executing machine's reports for each attempt. The r
 
 An owner cannot answer concurrent tool prompts across machines. Before placement and again at launch or resume, require a verified non-interactive mode within the project grant, receiver policy and any member constraints. An interactive-only or unknown executor is ineligible. If none qualifies, block that task and explain the constraint. Refuse unexpected prompts without leaving a pending human tool request. This does not grant unrestricted access or replace approval for protected external effects.
 
+**Implementation note.** In the Paseo adapter a signed-in executor qualifies only when its mode list identifies a reviewed automatic mode. A pinned provider cannot be replaced with a different executor. Automatic selection without a pin treats the legacy default as a preference among signed-in providers on that worker. It skips providers without a reviewed mode or a usable default model, records selection of a different provider, and never sends the task to another machine. Saved legacy settings are read for compatibility. Ordinary Mesh launches deny unmatched tools even when the former configuration says to ask. Legacy-only Full Access still requires a separately authorized pair, matching project and explicit mode availability. The member library stores provider choices independently of machine permissions.
+
 ## Consequences
 
 - Launches no longer depend on per-provider gateway integration. The Codex routing patch is removed; the peer-binding patch is still required.

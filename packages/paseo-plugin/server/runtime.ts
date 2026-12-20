@@ -6,7 +6,7 @@ import { messageLimit } from "../shared/events";
 import { offer } from "../shared/pairing";
 import { launchRequest, workerReport } from "../shared/routing";
 import {
-  assertClassAExecution, MeshError, selectLaunchMode, verifyLeaseToken,
+  assertClassAExecution, MeshError, NO_UNATTENDED_MODE, unattendedMode, verifyLeaseToken,
   type LeaseToken, type TaskHost, type HostWorkspace, type Worktree, type GitStatus,
 } from "@agentmesh/core";
 import { createPaseoClient, type PaseoApi, type PaseoClient } from "@getpaseo/client";
@@ -112,6 +112,8 @@ async function connect(port: number | null, path: string | null) {
   }
 }
 
+const legacyFullAccess = { provider: "codex", mode: "full-access" } as const;
+
 export class PaseoRuntimeAdapter implements TaskHost {
   readonly runtimeName = "paseo";
   #shared?: PaseoApi;
@@ -147,13 +149,14 @@ export class PaseoRuntimeAdapter implements TaskHost {
     return this.#owned;
   }
 
+  machines: import("@agentmesh/core").MeshMachines | undefined;
   links: import("@agentmesh/core").PeerLinks | undefined;
   policy = meshSettings.schema.parse({});
 
   /** Unattended launches need Codex and a tool policy that does not deny unmatched requests. */
   get unattendedEligible() {
     const { defaultProvider, toolPolicy } = this.policy;
-    return defaultProvider === "codex" && toolPolicy.unmatched !== "deny";
+    return defaultProvider === legacyFullAccess.provider && toolPolicy.unmatched !== "deny";
   }
 
   meshProjects() {
@@ -173,10 +176,13 @@ export class PaseoRuntimeAdapter implements TaskHost {
     return offer.parse({ serverId, transport: "paseo-relay", connection: relay.url });
   }
 
-  async createWorkspace(request: Worktree & { projectId: string }, requireAccess?: () => void) {
+  async createWorkspace(request: Worktree & { projectId: string }, requireAccess?: () => void, requestedProvider?: string) {
     const api = await this.#api();
-    if (requireAccess && !await this.acceptsProvider(this.policy.defaultProvider).catch(() => false))
-      throw new MeshError("SPAWN_REJECTED", "Check the worker provider before creating a worktree.");
+    if (requireAccess) {
+      const available = await api.providers.listAvailable().catch(() => undefined);
+      if (!available?.providers.some(p => p.available && (!requestedProvider || p.provider === requestedProvider)))
+        throw new MeshError("SPAWN_REJECTED", "Check the worker provider before creating a worktree.");
+    }
     requireAccess?.();
     const workspace = await api.workspaces.create({ source: { kind: "worktree", ...request } });
     if (workspace.projectId !== request.projectId) throw new Error("Check new workspace project.");
@@ -188,7 +194,7 @@ export class PaseoRuntimeAdapter implements TaskHost {
 
   async createAnchorWorktree(input: { projectId: string; baseCommit: string; attemptId: string }) {
     const { projectId, baseCommit, attemptId } = input;
-    if (!this.policy.allowedProjectIds.includes(projectId) || !/^[\w-]{1,128}$/.test(attemptId) ||
+    if (this.machines?.localAccess(projectId) !== "run" || !this.policy.allowedProjectIds.includes(projectId) || !/^[\w-]{1,128}$/.test(attemptId) ||
         !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(baseCommit)) {
       throw new MeshError("FORBIDDEN", "Anchor worktree project, base commit, or attempt ID is forbidden.", 403);
     }
@@ -273,42 +279,53 @@ export class PaseoRuntimeAdapter implements TaskHost {
       !agent.activeTurn && !agent.nextTurnPending && !agent.pendingPermissions.length;
   }
 
+  async #executor(api: PaseoApi, requested?: string, full = false) {
+    const { defaultProvider, defaultModel, toolPolicy } = this.policy;
+    const available = await api.providers.listAvailable().catch(() => undefined);
+    const candidates = available?.providers.filter(row => row.available &&
+      (!requested || requested === row.provider) && (!full || row.provider === legacyFullAccess.provider)) ?? [];
+    if (!candidates.length) throw new MeshError("SPAWN_REJECTED", requested || full
+      ? "Required provider is signed out or unavailable on this machine." : "No signed-in provider is available on this machine.");
+    let missingModel = false;
+    candidates.sort((a, b) => Number(b.provider === defaultProvider) - Number(a.provider === defaultProvider));
+    for (const { provider } of candidates) {
+      const modes = (await api.providers.listModes?.(provider).catch(() => undefined))?.modes?.map(m => m.id) ?? [];
+      const mode = full ? modes.find(m => m === legacyFullAccess.mode) : unattendedMode({ allowUnattended: false }, modes)?.modeId;
+      if (!mode) continue;
+      const model = (provider === defaultProvider ? defaultModel : undefined) ??
+        (await api.providers.listModels(provider).catch(() => undefined))?.models?.find(row => row.isDefault && row.isSelectable !== false)?.id;
+      if (!model) {
+        missingModel = true;
+        continue;
+      }
+      if (!requested && provider !== defaultProvider) console.info({ component: "agentmesh", event: "automatic-executor", provider });
+      const config = { provider: provider + "/" + model, ...(full ? { modeId: legacyFullAccess.mode } :
+        { modeId: mode, toolPolicy: { preapproved: toolPolicy.preapproved, unmatched: "deny" as const } }) };
+      return { provider, model, config };
+    }
+    if (missingModel) throw new MeshError("SPAWN_REJECTED", "No selectable default model on this machine.");
+    throw new MeshError("SPAWN_REJECTED", NO_UNATTENDED_MODE);
+  }
+
   async acceptsProvider(provider: string) {
-    if (this.policy.defaultProvider !== provider) return false;
     const api = await this.#api();
     return (await api.providers.listAvailable()).providers.some(p => p.provider === provider && p.available);
   }
 
   async spawnAgent(request: Parameters<TaskHost["spawnAgent"]>[0], requireAccess?: () => void) {
-    const { workspaceId, origin, ...options } = request;
+    const { workspaceId, origin, requestedProvider, ...options } = request;
     const links = this.links;
     const api = await this.#api();
-    const { defaultProvider, defaultModel, toolPolicy } = this.policy;
-    // ADR-0010: re-check provider readiness directly on the executing machine; never substitute or fall back locally.
-    const avail = await api.providers?.listAvailable?.().catch(() => undefined);
-    if (!avail?.providers.some(p => p.provider === defaultProvider && p.available))
-      throw new MeshError("SPAWN_REJECTED", `Provider ${defaultProvider} is signed out or unavailable on this machine.`);
-    const model = defaultModel ?? (await api.providers.listModels(defaultProvider)).models?.find(row => row.isDefault && row.isSelectable !== false)?.id;
-    if (!model) throw new MeshError("SPAWN_REJECTED", "Configure an inbound model.");
-    const full = this.unattendedEligible && await links?.allowsUnattended(origin, origin.project)
+    const full = !this.machines?.list(origin.local).some(m => m.peerId === origin.peerId) && (!requestedProvider || requestedProvider === legacyFullAccess.provider) && this.unattendedEligible &&
+      await links?.allowsUnattended(origin, origin.project)
         .catch(() => { throw new MeshError("SPAWN_REJECTED", "Verify the trusted peer and unattended project grant."); });
-    const modes = (await api.providers?.listModes?.(defaultProvider).catch(() => undefined))?.modes?.map(m => m.id) ?? [];
-    if (full && !modes.includes("full-access"))
-      throw new MeshError("SPAWN_REJECTED", "Codex Full Access is unavailable on this worker.");
+    const { provider: defaultProvider, model, config } = await this.#executor(api, requestedProvider, !!full);
     if (!links || links !== this.links || (full && !links.canLaunch(origin, origin.project, full))) throw new MeshError("SPAWN_REJECTED", "Worker settings changed.");
-    const resolvedMode = full
-      ? { modeId: "full-access", source: "member" as const }
-      : modes.length ? selectLaunchMode({ allowUnattended: false }, modes) : undefined;
-    const modeConfig = full
-      ? { modeId: "full-access" }
-      : resolvedMode && resolvedMode.source === "reviewed-auto"
-        ? { modeId: resolvedMode.modeId, toolPolicy }
-        : { toolPolicy };
     try { requireAccess?.(); } catch {
       throw new MeshError("SPAWN_REJECTED", "Worker identity or project access changed.");
     }
     const agent = await api.workspaces.ref(workspaceId).agents.create({
-      ...options, config: { provider: defaultProvider + "/" + model, ...modeConfig },
+      ...options, config,
     });
     const provider = agent.current?.()?.provider;
     const launch = launchRequest.safeParse({ provider: defaultProvider, model });
@@ -316,22 +333,8 @@ export class PaseoRuntimeAdapter implements TaskHost {
       ...(launch.success && { launchRequest: launch.data }) };
   }
 
-  async #resolveAnchorProviderModel(api: PaseoApi) {
-    const { defaultProvider, defaultModel, toolPolicy } = this.policy;
-    // ADR-0010: verify provider readiness directly on the executing machine; never substitute locally.
-    const avail = typeof api.providers?.listAvailable === "function"
-      ? await api.providers.listAvailable().catch(() => undefined)
-      : undefined;
-    if (!avail || !avail.providers.some(p => p.provider === defaultProvider && p.available)) {
-      throw new MeshError("SPAWN_REJECTED", `Provider ${defaultProvider} is signed out or unavailable on this machine.`);
-    }
-    const model = defaultModel ?? (await api.providers.listModels(defaultProvider)).models?.find(row => row.isDefault && row.isSelectable !== false)?.id;
-    if (!model) throw new MeshError("SPAWN_REJECTED", "Configure a worker model.");
-    return { provider: defaultProvider + "/" + model, toolPolicy };
-  }
-
   async spawnAnchorAgent(input: {
-    workspaceId: string; cwd: string; title: string; prompt: string; effectClass: "A" | "B";
+    projectId: string; workspaceId: string; cwd: string; title: string; prompt: string; effectClass: "A" | "B";
     leaseToken: LeaseToken; anchorPeerId: string; anchorPublicKey: string; workerPeerId: string;
     writeScope: readonly string[]; worktreeRoot: string;
   }) {
@@ -367,18 +370,20 @@ export class PaseoRuntimeAdapter implements TaskHost {
       throw new MeshError("FORBIDDEN", "Unsupported task effect class.", 403);
     }
     const api = await this.#api();
-    const { provider, toolPolicy } = await this.#resolveAnchorProviderModel(api);
+    const { config } = await this.#executor(api);
+    if (this.machines?.localAccess(input.projectId) !== "run")
+      throw new MeshError("FORBIDDEN", "Local project execution was revoked.", 403);
     const agent = await api.workspaces.ref(input.workspaceId).agents.create({
       title: input.title,
       prompt: input.prompt,
       ...(env ? { env } : {}),
-      config: { provider, toolPolicy },
+      config,
     });
     return { agentId: agent.id };
   }
 
   async spawnAnchorVerifierAgent(input: {
-    workspaceId: string; cwd: string; title: string; prompt: string;
+    projectId: string; workspaceId: string; cwd: string; title: string; prompt: string;
     leaseToken: LeaseToken; anchorPeerId: string; anchorPublicKey: string;
     workerPeerId: string; worktreeRoot: string;
   }) {
@@ -406,12 +411,14 @@ export class PaseoRuntimeAdapter implements TaskHost {
       throw new MeshError("FORBIDDEN", "Verifier execution environment is not scrubbed.", 403);
     }
     const api = await this.#api();
-    const { provider } = await this.#resolveAnchorProviderModel(api);
+    const { config } = await this.#executor(api);
+    if (this.machines?.localAccess(input.projectId) !== "run")
+      throw new MeshError("FORBIDDEN", "Local project execution was revoked.", 403);
     const agent = await api.workspaces.ref(input.workspaceId).agents.create({
       title: input.title,
       prompt: input.prompt,
       env,
-      config: { provider, toolPolicy: { preapproved: [], unmatched: "deny" } },
+      config: { ...config, toolPolicy: { preapproved: [], unmatched: "deny" } },
     });
     return { agentId: agent.id };
   }
@@ -552,6 +559,10 @@ export class PaseoRuntimeAdapter implements TaskHost {
     const [projects, available, { config }] = await Promise.all([
       this.listProjects(), api.providers.listAvailable(), api.config.get(),
     ]);
+    const eligible = await Promise.all(available.providers.filter(row => row.available).map(async row => {
+      const modes = (await api.providers.listModes?.(row.provider).catch(() => undefined))?.modes?.map(m => m.id) ?? [];
+      return unattendedMode({ allowUnattended: false }, modes) ? [{ id: row.provider }] : [];
+    }));
     const bases: Record<string, string> = {};
     if (includeBases) await Promise.all(projects.filter(project => this.meshProjects().includes(project.projectId)).map(async project => {
       if (!project.rootPath || !isAbsolute(project.rootPath)) return;
@@ -562,8 +573,7 @@ export class PaseoRuntimeAdapter implements TaskHost {
     }));
     return {
       runtime: this.runtimeName, version: "0.0.0",
-      placement: { ...(includeBases && { bases }), tools: Object.keys(bases).length ? ["git"] : [], providers: available.providers.filter(row => row.available && row.provider === this.policy.defaultProvider)
-        .map(row => ({ id: row.provider })) },
+      placement: { ...(includeBases && { bases }), tools: Object.keys(bases).length ? ["git"] : [], providers: eligible.flat() },
       providers: available.providers.filter(row => row.available).map(row => row.provider),
       profiles: (config.agentProfiles ?? []).map(({ id }) => ({ id })),
       allowlistedProjects: projects, supportsNativePairing: this.policy.pairing.mode !== "off",

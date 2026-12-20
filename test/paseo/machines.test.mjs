@@ -13,7 +13,7 @@ const studio = { peerId: "builder", labels: { host: "Studio", os: "linux" }, ser
 const relationship = patch => ({ peerId: "builder", name: "Studio", service: "paseo", projects: [], level: "approval", suggested: [],
   state: "connected", phase: "none", history: [], at: Date.now(), validFor: 30000, ...patch });
 
-async function render(t, invoke, compact = false) {
+async function render(t, invoke, compact = false, settings) {
   const client = new query.QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   const add = () => () => {};
   let screen;
@@ -24,6 +24,9 @@ async function render(t, invoke, compact = false) {
       Modal: Object.assign(() => null, { Content: "ModalContent" }), useToast: () => ({}) },
     "@getpaseo/plugin/client": {
       useSubscription: () => ({ status: "live" }),
+      usePaseo: () => ({ projects: { list: async () => ({ projects: [
+        { projectId: "repo", projectRootPath: "/repo", projectDisplayName: "Checkout" }] }) } }),
+      useSettings: () => settings ?? ({ status: "ready", revision: "1", values: { allowedProjectIds: ["repo"], projectBindings: [] } }),
       useRpc: contract => async input => {
         const args = contract.input.parse(input);
         if (contract.name === "mesh.paseo-hosts") return contract.output.parse({ observedAt: Date.now(), total: 0, hosts: [] });
@@ -61,8 +64,8 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
     if (name === "mesh.links") return { links: link ? [link] : [], projects: [{ id: "repo", name: "Checkout" }], projectsUnavailable: false, unattended: true };
     if (name === "mesh.trust") {
       assert.deepEqual([input.peerId, input.local], ["builder", "lead"]);
-      assert.deepEqual([input.action, input.level, input.projects], ["connect", "unattended", ["repo"]]);
-      return link = relationship({ phase: "outgoing", requestId, level: "unattended", projects: ["repo"] });
+      assert.deepEqual([input.action, input.level, input.projects], ["connect", "approval", []]);
+      return link = relationship({ phase: "outgoing", requestId, level: "approval", projects: [] });
     }
     if (name === "mesh.status") return { ready: true, localPeerId: "lead" };
     if (name === "mesh.paired") return { peerIds: [] };
@@ -109,19 +112,15 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   assert.equal(lines().length, 0);
   assert.match(visible(), /Available/);
   await press("Connect");
-  assert.match(visible(), /Ask before each task/);
-  assert.match(visible(), /Codex Full Access/);
-  await press("Run tasks without asking");
-  await press("Checkout");
-  assert.equal(find("Checkout").props.accessibilityState.checked, true);
+  assert.doesNotMatch(visible(), /Ask before each task|Codex Full Access|Checkout/);
   await press("Send request");
   assert.match(visible(), /Waiting for Studio to accept your request/);
   assert.equal(inspections, 0);
   link = { ...link, phase: "mutual", state: "trusted" };
   await ui.refreshLinks();
   assert.equal(lines()[0].props.accessibilityLabel, "Inspect connection · Studio · Connected");
-  assert.match(visible(), /Connected · Run tasks without asking/);
-  assert.match(visible(), /Shared with Studio · Checkout/);
+  assert.match(visible(), /Connected · Restricted access/);
+  assert.match(visible(), /Nothing shared yet/);
   assert.match(visible(), /Delegate a task to Studio/);
   assert.match(visible(), /Project · Private checkout/);
   assert.match(visible(), /continue on another machine/);
@@ -155,7 +154,7 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   assert.match(visible(), /Offline/);
 });
 
-test("an incoming request is one tap from Overview, preselects matching repositories and accepts in one step", async t => {
+test("an incoming request is one tap from Overview, accepts without granting any projects", async t => {
   let link = relationship({ phase: "incoming", requestId, level: "unattended", suggested: ["repo"] });
   const accepted = [];
   const ui = await render(t, async (name, input) => {
@@ -178,19 +177,16 @@ test("an incoming request is one tap from Overview, preselects matching reposito
     assert.match(visible(), /Studio wants to connect/);
   }, { timeout: 1000 });
   await press("Review");
-  assert.match(visible(), /Run tasks without asking/);
-  assert.match(visible(), /will still ask before each task/);
-  assert.match(visible(), /Same repository/);
-  assert.equal(find("Checkout").props.accessibilityState.checked, true);
-  assert.equal(find("Docs").props.accessibilityState.checked, false);
+  assert.match(visible(), /Legacy Full Access/);
+  assert.doesNotMatch(visible(), /Same repository|Checkout|Docs/);
   await press("Accept");
-  assert.deepEqual(accepted, [{ local: "lead", peerId: "builder", service: "paseo", action: "approve", requestId, projects: ["repo"] }]);
+  assert.deepEqual(accepted, [{ local: "lead", peerId: "builder", service: "paseo", action: "approve", requestId, projects: [] }]);
   await ui.refreshLinks();
-  assert.match(visible(), /Shared with Studio · Checkout/);
-  assert.ok(find("Change shared projects"));
+  assert.match(visible(), /Nothing shared yet/);
+  assert.ok(!find("Change shared projects"));
 });
 
-test("connected node summarizes assignments until editing, filters grants and updates only that node", async t => {
+test("connected node links to project access and edits only its skills", async t => {
   const updates = [];
   let projectsUnavailable = false;
   const member = { local: "lead", peerId: "builder", name: "Studio", service: "paseo", introducedAt: 1,
@@ -206,38 +202,110 @@ test("connected node summarizes assignments until editing, filters grants and up
     return {};
   });
   await ui.press("Machines");
-  await t.waitFor(() => assert.match(ui.visible(), /Approved projects/));
+  await t.waitFor(() => assert.match(ui.visible(), /Linked projects/));
   assert.match(ui.visible(), /Checkout/);
   assert.doesNotMatch(ui.visible(), /Mobile|Private|Plan a task|qa/);
   assert.match(ui.visible(), /legacy · Unavailable/);
-  await ui.press("Edit assignments");
-  await ui.press("Mobile");
+  await ui.press("Edit skills");
+  assert.doesNotMatch(ui.visible(), /Mobile|Run tasks in/);
   await ui.press("Cancel");
   assert.deepEqual(updates, []);
-  await ui.press("Edit assignments");
+  await ui.press("Edit skills");
   assert.doesNotMatch(ui.visible(), /Private/);
-  await ui.press("Mobile");
-  await ui.press("Run tasks in Checkout");
+  assert.doesNotMatch(ui.visible(), /Mobile|Run tasks in/);
+
   await ui.press("legacy · Unavailable");
   await ui.press("qa");
   assert.deepEqual(updates, []);
-  await ui.press("Save changes");
+  await ui.press("Save skills");
   assert.deepEqual(updates, [
-    { local: "lead", peerId: "builder", projects: ["repo","app"], executionProjects: ["repo"], skills: ["api","qa"] },
+    { local: "lead", peerId: "builder", skills: ["api","qa"] },
   ]);
-  await ui.press("Edit assignments");
-  assert.equal(ui.find("Save changes").props.disabled, true);
+  await ui.press("Edit skills");
+  assert.equal(ui.find("Save skills").props.disabled, true);
   await ui.press("qa");
   member.skills = ["qa"];
   await ui.refreshLinks();
-  assert.equal(ui.find("Save changes").props.disabled, true);
+  assert.equal(ui.find("Save skills").props.disabled, true);
   assert.match(ui.visible(), /Assignments changed/);
   await ui.press("Cancel");
   projectsUnavailable = true;
   await ui.refreshLinks();
-  await ui.press("Edit assignments");
+  await ui.press("Edit skills");
   assert.doesNotMatch(ui.visible(), /Checkout|Mobile|Assignments changed/);
   await ui.press("api");
-  await ui.press("Save changes");
+  await ui.press("Save skills");
   assert.deepEqual(updates[1], { local: "lead", peerId: "builder", skills: ["qa","api"] });
+});
+
+for (const compact of [true, false]) test("project overview on " + (compact ? "compact" : "wide") + " controls read and execution separately", async t => {
+  const saves = [];
+  const ui = await render(t, async (name, input) => {
+    if (name === "mesh.peers") return { ready: true, localPeerId: "lead", peers: [studio] };
+    if (name === "mesh.manifest") return { peerId: "lead", os: "darwin", arch: "arm64", hardware: [],
+      providers: [{ id: "codex", ready: true, models: [], modes: ["auto-review"] }], tools: [], skills: [],
+      repositories: [], load: { active: 0, max: 1 }, allowClone: false, updatedAt: Date.now() };
+    if (name === "mesh.links") return { links: [], localAccess: { repo: "none" }, members: [
+      { local: "lead", peerId: "builder", name: "Studio", service: "paseo", introducedAt: 1, introducedBy: "registry", projects: [] },
+    ], approved: ["repo"], projects: [{ id: "repo", name: "Checkout" }], projectsUnavailable: false, unattended: false };
+    if (name === "mesh.repository") return { projectId: "repo", path: "/repo", name: "Checkout", branch: "main" };
+    if (name === "mesh.worker") return { peerId: "builder", runtime: "paseo", supportsNativePairing: false,
+      allowlistedProjects: [], placement: { providers: [{ id: "codex" }] } };
+    if (name === "mesh.project-access") { saves.push(input); return { ok: true }; }
+    return {};
+  }, compact);
+  await ui.press("Open project · Checkout");
+  assert.match(ui.visible(), /Repository.*main/);
+  await ui.press("Edit access");
+  assert.ok(ui.find("Run tasks · Studio").props.disabled);
+  await ui.press("Read repository · Laptop");
+  await ui.press("Run tasks · Laptop");
+  await ui.press("Read repository · Studio");
+  await ui.press("Run tasks · Studio");
+  await ui.press("Save access");
+  assert.deepEqual(saves, [{ local: "lead", projectId: "repo", edits: [{ peerId: "lead", before: "none", after: "run" }, { peerId: "builder", before: "none", after: "run" }] }]);
+});
+
+test("Browse binds a Paseo project without sending a grant or changing the existing team", async t => {
+  const saves = [];
+  const settings = { status: "ready", revision: "rev", values: { allowedProjectIds: ["old"], projectBindings: [{ id: "old", teamId: "team" }] },
+    save: async (values, revision) => { saves.push({ values, revision }); settings.values = values; return true; } };
+  const grants = [];
+  const ui = await render(t, async (name, input) => {
+    if (name === "mesh.peers") return { ready: true, localPeerId: "lead", peers: [] };
+    if (name === "mesh.links") return { links: [], members: [], approved: settings.values.allowedProjectIds,
+      projects: [{ id: "repo", name: "Checkout" }], projectsUnavailable: false, unattended: false };
+    if (name === "mesh.project-access") grants.push(input);
+    if (name === "mesh.bind-project") assert.deepEqual(input, { action: "link", path: "/repo" });
+    if (["mesh.repository", "mesh.bind-project"].includes(name)) return { projectId: "repo", path: "/repo", name: "Checkout", branch: "main" };
+    return {};
+  }, true, settings);
+  await ui.press("Add project");
+  await ui.press("Browse");
+  await ui.press("Checkout");
+  await ui.press("Link repository");
+  assert.match(ui.visible(), /No machine access/);
+  assert.deepEqual(grants, []);
+  assert.deepEqual(saves, [{ revision: "rev", values: { allowedProjectIds: ["old", "repo"],
+    projectBindings: [{ id: "old", teamId: "team" }, { id: "repo" }] } }]);
+});
+
+test("Project access shows inherited read grants and reports stale saves", async t => {
+  const saves = [];
+  const ui = await render(t, async (name, input) => {
+    if (name === "mesh.peers") return { ready: true, localPeerId: "lead", peers: [studio] };
+    if (name === "mesh.links") return { links: [relationship({ state: "trusted", projects: ["repo"] })],
+      members: [{ local: "lead", peerId: "builder", name: "Studio", service: "paseo", introducedAt: 1, introducedBy: "registry" }],
+      approved: ["repo"], projects: [{ id: "repo", name: "Checkout" }], projectsUnavailable: false, unattended: false };
+    if (name === "mesh.repository") return { projectId: "repo", path: "/repo", name: "Checkout" };
+    if (name === "mesh.project-access") { saves.push(input); throw new Error("Project access changed."); }
+    return {};
+  }, false);
+  await ui.press("Open project · Checkout");
+  await ui.press("Edit access");
+  assert.ok(ui.find("Read repository · Studio").props.accessibilityState.checked);
+  await ui.press("Read repository · Studio");
+  await ui.press("Save access");
+  assert.deepEqual(saves[0].edits, [{ peerId: "builder", before: "read", after: "none" }]);
+  assert.match(ui.visible(), /Access changed/);
 });

@@ -31,7 +31,7 @@ test("a local operator inspects the verified team revision before a manual verdi
   const workspace = { id: "ws", projectId: "alpha", directory: "/tmp", agents: { async create() { return agent; } } };
   const paseo = {
     agents: { ref: () => agent },
-    providers: { async listAvailable() { return { providers: [{ provider: "codex", available: true }] }; } },
+    providers: { async listModes() { return { modes: [{ id: "auto-review" }] }; }, async listAvailable() { return { providers: [{ provider: "codex", available: true }] }; } },
     projects: { async list() { return { projects: [{ projectId: "alpha", projectRootPath: "/tmp" }] }; } },
     workspaces: { async create() { return workspace; }, ref: () => workspace },
   };

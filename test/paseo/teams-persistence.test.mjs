@@ -259,9 +259,14 @@ test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 
   await press("New profile");
   await type("Name", "Nova");
   await type("Role", "Backend");
+  await act(async () => root.root.findByProps({ label: "Preferred executor" }).props.onValueChange("pi"));
   await press("Save profile");
   assert.deepEqual(JSON.parse(JSON.stringify(library.values.profiles)), [{ id: library.values.profiles[0].id, name: "Nova", role: "Backend",
-    avatar: "User", requiredSkills: [], requiredTools: [], instructions: "" }]);
+    avatar: "User", providerChoices: [{ provider: "pi" }], requiredSkills: [], requiredTools: [], instructions: "" }]);
+  await press("Edit profile · Nova");
+  await act(async () => root.root.findByProps({ label: "Preferred executor" }).props.onValueChange("claude"));
+  await press("Save profile");
+  assert.deepEqual(library.values.profiles[0].providerChoices.map(p => p.provider), ["claude", "pi"]);
   await press("Edit profile · Nova");
   await type("Name", "Old name");
   await press("Member library");

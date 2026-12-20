@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { arch, platform } from "node:os";
 import { isAbsolute } from "node:path";
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
-import { capabilityManifestSchema, normalizeRepositoryId } from "@agentmesh/core";
+import { unattendedMode, capabilityManifestSchema, normalizeRepositoryId } from "@agentmesh/core";
 import {
   configureMachineRpc, acceptIntroRpc, introduceMachineRpc, machinesRpc, manifestRpc, removeMachineRpc, requestIntroRpc,
   paseoDisplayName, paseoHostLimit, paseoHostsRpc,
@@ -53,8 +53,11 @@ export function registerMachines(server: PluginServerContext, runtime: Runtime) 
       const modesRes = row.available ? await paseo.providers?.listModes?.(row.provider).catch(() => ({ modes: [] })) : { modes: [] };
       const models = (modelsRes?.models ?? []).filter(m => m.isSelectable !== false).map(m => m.id).slice(0, 64);
       const defaultModel = (modelsRes?.models ?? []).find(m => m.isDefault && m.isSelectable !== false)?.id;
-      const modes = (modesRes?.modes ?? []).map(m => m.id).slice(0, 16);
-      return { id: row.provider, ready: row.available === true, models, modes, ...(defaultModel ? { defaultModel } : {}) };
+      const available = (modesRes?.modes ?? []).map(m => m.id);
+      const automatic = unattendedMode({ allowUnattended: false }, available);
+      const modes = available.slice(0, 16);
+      if (automatic && !modes.includes(automatic.modeId)) modes[15] = automatic.modeId;
+      return { id: row.provider, ready: row.available === true && !!automatic, models, modes, ...(defaultModel ? { defaultModel } : {}) };
     }));
     const active = runtime.tasks?.store.list().filter(t => ["submitted", "working", "input_required"].includes(t.state)).length ?? 0;
     return capabilityManifestSchema.parse({

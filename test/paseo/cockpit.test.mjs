@@ -132,7 +132,7 @@ async function mount(t, { compact = false, snapshot = {}, state = {}, notificati
     else tree = create(view);
   });
   await render();
-  assert.deepEqual(calls, settings ? [["identity", {}]] : []);
+  assert.deepEqual(calls, []);
   const send = value => act(async () => subscriptions.get("mesh.anchor.events")(value));
   if (!settings) await send(payload);
   const all = type => tree.root.findAllByType(type);

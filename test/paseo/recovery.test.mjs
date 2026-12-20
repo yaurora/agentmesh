@@ -141,7 +141,7 @@ async function recoverWorker(t, mode) {
     const paseo = {
       agents: { ref: id => agents.find(item => item.id === id) ?? { async send() {} } },
       config: { async get() { return { config: {} }; } },
-      providers: { async listAvailable() { return { providers: [{ provider: "codex", available: true }] }; } },
+      providers: { async listModes() { return { modes: [{ id: "auto-review" }] }; }, async listAvailable() { return { providers: [{ provider: "codex", available: true }] }; } },
       projects: { async list() { return { projects: [{ projectId: "alpha", projectDisplayName: "Alpha", projectRootPath: directory }] }; } },
       workspaces: {
         async create() {

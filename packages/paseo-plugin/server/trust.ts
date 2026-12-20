@@ -57,7 +57,7 @@ async function projectFingerprints(projects: Project[], local: string, peer: str
 
 const messages: Partial<Record<LinkChange["event"], (name: string, link: LinkChange["row"]) => [string, string]>> = {
   Received: (name, link) => [name + " wants to connect",
-    link.level === "unattended" ? "Agents on both machines could run tasks without asking. Review the request." : "Each task would need approval. Review the request."],
+    link.level === "unattended" ? "Agents on both machines could run tasks without asking. Review the request." : "Connecting shares no projects. Review the request."],
   Confirmed: name => ["Connected to " + name, "You can now delegate tasks to " + name + "."],
   Declined: name => [name + " declined your request", "You can ask again later."],
   Revoked: name => [name + " disconnected", "Tasks can no longer move between your machines."],
@@ -82,14 +82,18 @@ export function registerTrust(server: PluginServerContext, runtime: Runtime) {
   server.handle(linksRpc, async ({ local }, { paseo }) => {
     const links = runtime.links;
     if (!links) throw new Error("Wait for the mesh bridge.");
-    const rows = links.list(local);
+    const rows = links.list(local).map(row => row.state === "trusted" && runtime.machines
+      ? { ...row, projects: [...runtime.machines.projectsFor(row.peerId)] } : row);
     const list = await projects(paseo).catch(() => undefined);
     return {
       members: runtime.machines?.list(local) ?? [], removed: runtime.machines?.removed(local).map(r => r.peerId) ?? [],
+      localAccess: Object.fromEntries((runtime.values?.allowedProjectIds ?? []).map(id =>
+        [id, runtime.machines?.localAccess(id) ?? "none"])),
       approved: runtime.values?.allowedProjectIds ?? [],
       links: await suggestions(local, rows, list ?? []),
       projects: (list ?? []).map(project => ({ id: project.projectId, name: project.name || project.projectId })),
       projectsUnavailable: !list,
+      // Older clients require this field when parsing the links response.
       unattended: runtime.host.unattendedEligible,
     };
   });
@@ -99,12 +103,12 @@ export function registerTrust(server: PluginServerContext, runtime: Runtime) {
     if (!links) throw new Error("Wait for the mesh bridge.");
     if (input.projects && !["connect", "request", "approve", "access"].includes(input.action)) throw new Error("Projects apply only when connecting.");
     const offering = input.action === "connect" || input.action === "request";
-    // Matching repositories only preselect projects for the other owner, so a connection request does not depend on them.
-    const list = input.projects?.length ? await projects(paseo) : offering ? await projects(paseo).catch(() => []) : [];
+    // Only legacy clients explicitly offering projects need matching fingerprints.
+    const list = input.projects?.length ? await projects(paseo) : [];
     if (input.projects?.some(id => !list.some(project => project.projectId === id))) throw new Error("Choose projects on this machine.");
     if (offering && !input.level) throw new Error("Choose how much to trust this machine.");
     const offer = offering
-      ? [...new Set([...(await projectFingerprints(list, input.local, input.peerId)).values()].flat())].slice(0, 128) : undefined;
+      ? [...new Set([...(await projectFingerprints(list.filter(p => input.projects?.includes(p.projectId)), input.local, input.peerId)).values()].flat())].slice(0, 128) : undefined;
     const result = await links.act({ ...input, ...(offer && { fingerprints: offer }) });
     if (links !== runtime.links) throw new Error("Refresh the active mesh host.");
     return { ...result, suggested: [] };

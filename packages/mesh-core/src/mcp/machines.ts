@@ -41,7 +41,9 @@ const tombstoneSchema = removedRecordSchema.extend({
   retiredRequestId: z.uuid().optional(),
 });
 
+type Grant = "none" | "read" | "run";
 const persistedSchema = z.strictObject({
+  localGrants: z.record(z.string(), z.enum(["none", "read", "run"])).default({}),
   machines: z.array(machineRecordSchema).max(256),
   removed: z.array(tombstoneSchema).max(512),
 });
@@ -75,6 +77,7 @@ export type MeshMachineRecord = z.infer<typeof machineRecordSchema>;
 export type RemovedMachineRecord = z.infer<typeof removedRecordSchema>;
 export type IntroMethod = z.infer<typeof methodSchema>;
 type Membership = {
+  localGrants: Map<string, Grant>;
   machines: Map<string, MeshMachineRecord>;
   tombstones: Map<string, z.infer<typeof tombstoneSchema>>;
 };
@@ -91,6 +94,7 @@ export interface IntroNotification {
 
 export interface MeshMachinesOptions {
   legacyLinks?: PeerLinks | undefined;
+  scopedProjects?: readonly string[];
   getLocalProjects?: (() => readonly string[]) | undefined;
   getLocalServerId?: (() => string | undefined) | undefined;
 }
@@ -108,6 +112,7 @@ function deny(message = "Peer is not an admitted mesh machine."): never {
  * Exchanges only verified peer/server identities over mTLS challenges — never credentials.
  */
 export class MeshMachines implements PeerAccess {
+  private localGrants: Membership["localGrants"] = new Map();
   private machines: Membership["machines"] = new Map();
   private tombstones: Membership["tombstones"] = new Map();
   private readonly pendingNotifications = new Map<string, IntroNotification>();
@@ -132,6 +137,7 @@ export class MeshMachines implements PeerAccess {
       if (process.platform === "win32") await checkOwnerOnly([store.path], "verify");
       else if (stat.uid !== process.geteuid!() || (stat.mode & 0o777) !== 0o600) deny("Restrict mesh-machines.json to the owner.");
       const data = persistedSchema.parse(JSON.parse(await readFile(store.path, "utf8")));
+      store.localGrants = new Map(Object.entries(data.localGrants));
       for (const m of data.machines) {
         if (store.machines.has(key(m.local, m.peerId))) deny();
         store.machines.set(key(m.local, m.peerId), m);
@@ -193,9 +199,10 @@ export class MeshMachines implements PeerAccess {
   private persist(mutate: (draft: Membership) => void) {
     const next = this.writes.then(async () => {
       if (this.stopped) deny("Mesh machine store is closed.");
-      const draft = { machines: new Map(this.machines), tombstones: new Map(this.tombstones) };
+      const draft = { localGrants: new Map(this.localGrants), machines: new Map(this.machines), tombstones: new Map(this.tombstones) };
       mutate(draft);
       const payload = persistedSchema.parse({
+        localGrants: Object.fromEntries(draft.localGrants),
         machines: [...draft.machines.values()],
         removed: [...draft.tombstones.values()],
       });
@@ -208,6 +215,7 @@ export class MeshMachines implements PeerAccess {
       } finally {
         await rm(temp, { force: true });
       }
+      this.localGrants = draft.localGrants;
       this.machines = draft.machines;
       this.tombstones = draft.tombstones;
       for (const [id, removal] of this.tombstones) {
@@ -268,6 +276,60 @@ export class MeshMachines implements PeerAccess {
     });
   }
 
+  localAccess(project: string): Grant {
+    const local = this.localPeer();
+    if (!local || !this.options.getLocalProjects?.().includes(project)) return "none";
+    // Existing Anchor installations keep their configured scope until explicitly restricted.
+    return this.localGrants.get(key(local, project)) ?? (this.options.scopedProjects?.includes(project) ? "none" : "run");
+  }
+
+  /** Apply just this project's changes in one store write. Never replay an old grant after revocation. */
+  async setProjectAccess(local: string, project: string, edits: readonly {
+    peerId: string; before: Grant; after: Grant;
+  }[]) {
+    const legacy = this.options.legacyLinks;
+    const shares: Array<{ peerId: string; service: string; requestId: string; projects: string[] }> = [];
+    await this.persist(({ machines, localGrants }) => {
+      const peers = this.requireLocal(local);
+      if (!this.options.getLocalProjects?.().includes(project)) deny("Choose a bound project.");
+      for (const { peerId, before, after } of edits) {
+        if (peerId === local) {
+          if (before !== this.localAccess(project)) deny("Local access changed.");
+          localGrants.set(key(local, project), after);
+          continue;
+        }
+        const link = legacy?.relationship(peerId);
+        const machine = machines.get(key(local, peerId)) ?? (link?.admitted && link.requestId && this.admits(peerId) ? {
+          local, peerId, service: link.service, name: this.peerLabel(local, peerId), introducedAt: Date.now(),
+          introducedBy: "migrated" as const, projects: this.projectsFor(peerId), executionProjects: this.projectsFor(peerId),
+        } : undefined);
+        if (!machine) deny("Machine membership changed.");
+        const projects = machine.projects ?? this.projectsFor(peerId);
+        const runs = machine.executionProjects ?? [];
+        const current = runs.includes(project) ? "run" : projects.includes(project) ? "read" : "none";
+        if (before !== current) deny("Project access changed. Refresh before editing.");
+        const expanding = before === "none" || after === "run";
+        if (expanding && (!this.admits(peerId) ||
+            !peers.some(p => p.peerId === peerId && p.services.some(s => s.name === machine.service)))) {
+          deny("Reconnect this machine before granting access.");
+        }
+        const update = (ids: readonly string[], allow: boolean) =>
+          allow ? [...new Set([...ids, project])] : ids.filter(id => id !== project);
+        if (link?.admitted && link.requestId && after !== "none" && !link.projects.includes(project)) {
+          shares.push({ peerId, service: link.service, requestId: link.requestId, projects: [...link.projects, project] });
+        }
+        machines.set(key(local, peerId), { ...machine, projects: update(projects, after !== "none"),
+          executionProjects: update(runs, after === "run") });
+      }
+    });
+    // The receiver gate is installed first. A legacy grant on its own would also permit execution.
+    // If the legacy write fails, the local change remains durable. Reopen before retrying.
+    for (const share of shares) {
+      if (!legacy) deny("Legacy connection unavailable.");
+      await legacy.act({ ...share, local, action: "access" });
+    }
+  }
+
   private blocked(local: string, peerId: string) {
     const removal = this.tombstones.get(key(local, peerId));
     return !!removal && !(removal.cleared && removal.readmitted);
@@ -290,11 +352,12 @@ export class MeshMachines implements PeerAccess {
     const link = this.options.legacyLinks?.relationship(peerId);
     if (machine?.disconnected || link === null || (link && (!link.admitted ||
         (machine && link.service !== machine.service)))) return denied;
-    if (!machine) return link ? { admitted: true, projects: link.projects } : denied;
+    const inherited = link ? link.projects.filter(id => !this.options.scopedProjects?.includes(id)) : [];
+    if (!machine) return link ? { admitted: true, projects: inherited } : denied;
     const retired = this.tombstones.get(id)?.retiredRequestId;
     const legacy = link && link.requestId !== retired ? link.projects : undefined;
     // A live legacy share is its own explicit allowlist. Never consult the union of other shares for it.
-    if (!machine.projects) return { admitted: true, projects: legacy ?? [] };
+    if (!machine.projects) return { admitted: true, projects: legacy ? inherited : [] };
     const allowed = legacy ?? this.options.getLocalProjects?.() ?? [];
     return { admitted: true, projects: machine.projects.filter(id => allowed.includes(id)) };
   }
@@ -311,6 +374,7 @@ export class MeshMachines implements PeerAccess {
   canExecute(peerId: string, projectId: string) {
     const local = this.localPeer();
     if (!local || !this.projectsFor(peerId).includes(projectId)) return false;
+    if (this.options.getLocalProjects?.().includes(projectId) && this.localAccess(projectId) !== "run") return false;
     const machine = this.machines.get(key(local, peerId));
     // Legacy-only pairs retain their explicit ADR-0006 trust level. An introduced
     // installation always needs a separate local grant, including after re-entry.
@@ -322,7 +386,9 @@ export class MeshMachines implements PeerAccess {
     if (!local) return true;
     const decision = this.decision(peerId);
     // A legacy outbound target can have a different project ID from the local share.
-    return !decision.admitted || (!!this.machines.get(key(local, peerId))?.projects && !decision.projects.includes(projectId));
+    const machine = this.machines.get(key(local, peerId));
+    if (!machine) return !decision.admitted || !!this.options.scopedProjects?.includes(projectId);
+    return !decision.admitted || !decision.projects.includes(projectId) || !machine.executionProjects?.includes(projectId);
   }
 
   /** Refresh deletion evidence over the existing authenticated introduction channel before replay. */

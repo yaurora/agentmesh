@@ -1,6 +1,6 @@
 import { placementFacts } from "../delivery/placement.js";
 import type { InspectionConfig } from "./bridge.js";
-import { admitsCaller, callerProjects } from "./access.js";
+import { admitsCaller, callerProjects, executionProjects } from "./access.js";
 
 export const tools = [
   ["mesh_node_info", "Inspect host capabilities and allowed projects."],
@@ -69,6 +69,8 @@ export async function inspect(config: InspectionConfig, params: Record<string, u
   }
   return result({
     ...(placement && { placement }),
+    ...(caller && config.machines && { executionProjects: projects.map(p => p.projectId)
+      .filter(id => executionProjects(config, caller).includes(id)) }),
     ...(access && { handoffs: access.handoffs }),
     peerId: status.localPeerId, runtime: info.runtime, version: info.version,
     providers: info.providers, profiles: info.profiles.map(({ id }) => ({ id })),

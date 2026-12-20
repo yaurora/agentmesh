@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { defineSettings } from "@getpaseo/plugin";
 import { useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
+import { Icon, SettingsSelect, TextInput } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { z } from "zod";
-import { persistentMemberSchema, type PersistentMember, type PersistentTeam, teamsSaveRpc } from "../shared/teams";
+import { executorLabels, persistentMemberSchema, type PersistentMember, type PersistentTeam, teamsSaveRpc } from "../shared/teams";
 import { terminalTaskStates, type Run } from "../shared/events";
 import { PulseButton } from "./pulse";
 import { generateUuid } from "./cockpit-shared";
@@ -12,7 +12,7 @@ import { LiveSessions, WorkerChat } from "./live-sessions";
 
 // Copy only profile fields. Placement, consent and reporting relationships stay on the team.
 const profile = persistentMemberSchema.pick({ id: true, name: true, avatar: true, role: true, stack: true,
-  instructions: true, requiredTools: true, requiredSkills: true, memoryInstructions: true });
+  providerChoices: true, instructions: true, requiredTools: true, requiredSkills: true, memoryInstructions: true });
 export const library = defineSettings({ id: "member-library", version: 1, scope: "device",
   schema: z.strictObject({ profiles: z.array(profile).max(256).default([]) }) });
 type Props = PluginSurfaceProps & {
@@ -84,8 +84,8 @@ export function Roster(props: Props) {
     if (store.status !== "ready") return fail("Member library unavailable.");
     if (store.revision !== libraryRevision) return fail("The library changed. Reopen the profile to review the latest version.");
     const next = profiles.filter(m => m.id !== draft.id);
-    const { id, name, avatar, role, stack, instructions, requiredTools, requiredSkills, memoryInstructions } = result.data;
-    const reusable = profile.parse({ id, name, avatar, role, stack, instructions, requiredTools, requiredSkills, memoryInstructions });
+    const { id, name, avatar, role, stack, instructions, requiredTools, requiredSkills, providerChoices, memoryInstructions } = result.data;
+    const reusable = profile.parse({ id, name, avatar, role, stack, instructions, requiredTools, requiredSkills, providerChoices, memoryInstructions });
     if (!await store.save({ profiles: [...next, reusable] }, store.revision))
       return fail("Could not save the profile. Reload the library.");
     edit(undefined);
@@ -135,6 +135,7 @@ export function Roster(props: Props) {
           </View>
         </View>
         {member.id !== lead.id && <Text style={label}>Reports to · {team.members.find(m => m.id === member.reportsTo)?.name ?? lead.name}</Text>}
+        <Text style={label}>Preferred executor · {member.providerChoices.map(p => p.provider).join(", ") || "Automatic"}</Text>
         <Text style={label}>Machine · {member.placement.kind === "auto" ? "Automatic" : member.placement.machines.map(id => props.machineNames?.get(id) ?? id).join(", ")}</Text>
         <Text style={label}>Technology · {member.stack || "Generalist"}</Text>
         <Text style={label}>Skills · {member.requiredSkills.join(", ") || "None required"}</Text>
@@ -231,6 +232,17 @@ export function Roster(props: Props) {
       {field("Skills", draft.requiredSkills.join(","), value => edit({ ...draft, requiredSkills: value ? value.split(",").map(s => s.trim()) : [] }))}
       {field("Tools", draft.requiredTools.join(","), value => edit({ ...draft, requiredTools: value ? value.split(",").map(s => s.trim()) : [] }))}
       </View>
+      <SettingsSelect label="Preferred executor" value={draft.providerChoices[0]?.provider ?? ""}
+        options={[{ label: "Automatic", value: "" },
+          ...[...new Set([...Object.keys(executorLabels), ...draft.providerChoices.map(p => p.provider)])]
+            .map(value => ({ label: executorLabels[value] ?? value, value }))]}
+        onValueChange={provider => {
+          const selected = draft.providerChoices.find(choice => choice.provider === provider);
+          const rest = draft.providerChoices.filter(choice => choice !== selected);
+          edit({ ...draft, providerChoices: provider ? [selected ?? { provider }, ...rest] : [] });
+        }} />
+      {draft.providerChoices.length > 1 && <Text style={label}>Other choices in order · {draft.providerChoices.slice(1).map(p => p.provider).join(", ")}</Text>}
+      <Text style={label}>Only executors that can run unattended are eligible.</Text>
       {field("Role prompt", draft.instructions, instructions => edit({ ...draft, instructions }), true)}
       {field("Memory instructions", draft.memoryInstructions ?? "", memoryInstructions => edit({ ...draft, memoryInstructions }), true)}
       {mode === "Org chart" && <View style={row}>

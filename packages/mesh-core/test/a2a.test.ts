@@ -482,3 +482,29 @@ test("MS06-06: a confirmed A2A refusal remains a refusal on keyed replay", async
     assert.equal(store.list()[0]?.state, "failed");
   } finally { outbound.dispose(); tasks.stop(); }
 });
+
+test("unattended A2A delegation denies a tool request and terminates without a pending human decision", async t => {
+  const decisions: string[] = [];
+  const node = await external(t, async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { id, params } = JSON.parse(body);
+    const decision = params.message?.metadata?.decision;
+    if (decision) decisions.push(decision);
+    const task = { id: "existing", status: decision ? { state: "TASK_STATE_FAILED" } : {
+      state: "TASK_STATE_INPUT_REQUIRED", message: { parts: [{ text: "Approve?" }],
+        metadata: { permission: { kind: "tool", permissionId: "ask", toolName: "edit" } } },
+    } };
+    res.end(JSON.stringify({ jsonrpc: "2.0", id, result: { task } }));
+  });
+  const store = await MeshTaskStore.open(node.dataDir);
+  const host = new MemoryHost();
+  const tasks = new TaskCoordinator({ store, host, client: node.client, allowedProjectIds: [], serviceName: "coding" });
+  const outbound = new A2AClient(node.client, tasks, { unattended: true });
+  t.after(() => { outbound.dispose(); tasks.stop(); });
+  const { meshTaskId } = await outbound.call(input, "local-agent");
+  assert.deepEqual(decisions, ["deny"]);
+  assert.equal(store.get(meshTaskId)?.state, "failed");
+  assert.equal(store.get(meshTaskId)?.pendingPermission, undefined);
+  assert.match(store.get(meshTaskId)?.lastSummary ?? "", /Task blocked/);
+});

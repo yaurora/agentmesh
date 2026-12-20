@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Text, View } from "react-native";
-import { usePaseo, useRpc, useSettings, useSubscription, type PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { usePaseo, useRpc, useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import {
   ScrollView, SettingsAction, SettingsCard, SettingsInput, SettingsRow, SettingsSection,
   SettingsSelect, SettingsSwitch, copyText, useToast,
@@ -11,7 +11,6 @@ import {
   meshSettings, pluginUpdateRpc, rolesRpc, type MeshSettings,
 } from "../shared/settings";
 import { anchorIdentityRpc } from "../shared/anchor";
-import { events } from "../shared/events";
 import { peersRpc } from "../shared/discovery";
 import { CoordinationRules, MultiChoice, RecoveryRules, options, withSaved, type Option } from "./choices";
 
@@ -289,31 +288,22 @@ function Editor({ host, layout, theme, showDiagnostics }: SettingsProps) {
   const [error, setError] = useState("");
   const [repoMapInvalid, setRepoMapInvalid] = useState(false);
   const [advanced, expand] = useState(!!showDiagnostics);
-  const [agentOpen, showAgent] = useState(false);
+  const [about, showAbout] = useState(false);
   const [integrations, showIntegrations] = useState(false);
   const [recovery, showRecovery] = useState(false);
   const [source, chooseSource] = useState("");
   const [reset, remount] = useState(0);
   const text = { color: theme.colors.foreground, padding: 16 };
-  const [requestedTools, suggest] = useState<string[]>([]);
-  useSubscription(events, {}, ({ tasks }) => suggest(tasks.flatMap(task =>
-    task.direction === "inbound" && task.pendingPermission?.kind === "tool" &&
-    /^[\w.-]+(:[\w.-]+)?$/.test(task.pendingPermission.toolName) ? [task.pendingPermission.toolName] : [])));
   const api = usePaseo();
   const discover = useRpc(peersRpc);
   const verify = useRpc(rolesRpc);
-  const provider = draft?.values.defaultProvider ?? (settings.status === "ready" ? settings.values.defaultProvider : "");
   const key = ["agentmesh", host.id, "settings"];
-  const projects = useQuery({ queryKey: [...key, "projects"], queryFn: async () =>
+  const projects = useQuery({ queryKey: [...key, "projects"], enabled: advanced, queryFn: async () =>
     (await api.projects.list()).projects.map(p => ({ label: p.projectCustomName ?? p.projectDisplayName, value: p.projectId })), retry: false });
-  const providers = useQuery({ queryKey: [...key, "providers"], queryFn: async () =>
-    options((await api.providers.listAvailable()).providers.filter(row => row.available).map(row => row.provider)), retry: false });
-  const models = useQuery({ queryKey: [...key, "models", provider], enabled: !!provider, retry: false,
-    queryFn: async () => options((await api.providers.listModels(provider)).models?.filter(m => m.isSelectable !== false).map(m => m.id) ?? []) });
   const discovery = useQuery({ queryKey: [...key, "peers"], queryFn: () => discover({}), retry: false,
     enabled: !!(draft?.values.coordination || (settings.status === "ready" && settings.values.coordination)) || recovery || (settings.status === "ready" && (draft?.values ?? settings.values).pairing.mode !== "off") });
   const identity = useQuery({
-    queryKey: [...key, "anchor-identity"],
+    queryKey: [...key, "anchor-identity"], enabled: advanced,
     queryFn: () => readIdentity({}),
     retry: false,
   });
@@ -340,7 +330,6 @@ function Editor({ host, layout, theme, showDiagnostics }: SettingsProps) {
     edit({ revision, values: { ...values, ...patch } });
   };
   const pairing = values.pairing;
-  const policy = values.toolPolicy;
   const stale = revision !== settings.revision;
   const parsed = meshSettings.schema.safeParse(values);
   const issues = parsed.error?.issues ?? [];
@@ -376,41 +365,25 @@ function Editor({ host, layout, theme, showDiagnostics }: SettingsProps) {
     if (!parsed.success) return "Review the highlighted settings before saving.";
     return error || null;
   };
-  const toolNames = policy.preapproved.map(ref => ref.kind === "tool" ? ref.name : ref.server + ":" + ref.tool);
-  return <ScrollView contentContainerStyle={{ padding: layout.compact ? 12 : 24, gap: 16, width: "100%", maxWidth: 880, alignSelf: "center" }}>
+  return <ScrollView contentContainerStyle={{ padding: layout.compact ? 12 : 24, gap: 16, width: "100%", maxWidth: 748, alignSelf: "center" }}>
     <View style={{ gap: 4 }}>
       <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.xl ?? 20, fontWeight: "600" }}>Settings</Text>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 13 }}>Defaults for work on this machine.</Text>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 13 }}>Agent Mesh on this machine</Text>
     </View>
     <SettingsCard>
-        <SettingsAction label="Agent" hint={[provider, values.defaultModel].filter(Boolean).join(" · ") || "Use machine default"}
-          actionLabel={agentOpen ? "Done" : "Edit agent"} onPress={() => showAgent(!agentOpen)} />
-        {agentOpen && <>
-        <SettingsSelect label="Agent provider" value={provider} options={withSaved(providers.data ?? [], [provider])}
-          error={providers.isError ? "Could not load available providers." : null}
-          onValueChange={defaultProvider => { if (provider !== defaultProvider) change({ defaultProvider, defaultModel: null }); }} />
-        <SettingsSelect label="Model" value={values.defaultModel ?? ""} disabled={models.isPending}
-          options={[{ label: "Provider default", value: "" }, ...withSaved(models.data ?? [], [values.defaultModel ?? ""])]}
-          error={models.isError ? "Could not load models for this provider." : null}
-          onValueChange={model => change({ defaultModel: model || null })} />
-        </>}
-        <SettingsSelect label="Tool requests" value={policy.unmatched} options={[
-          { value: "ask", label: "Ask for approval" }, { value: "deny", label: "Deny" }]}
-          onValueChange={unmatched => change({ toolPolicy: { ...policy, unmatched } })} />
-        <SettingsSwitch label="Notifications" hint="Send updates about tasks, approvals and machine requests."
-          value={values.notifications !== false} onValueChange={notifications => change({ notifications })} />
+      <SettingsSwitch label="Notifications" hint="Blocked tasks and results"
+        value={values.notifications !== false} onValueChange={notifications => change({ notifications })} />
+      <SettingsAction label="Advanced" hint="Network and recovery"
+        actionLabel={advanced ? "Hide" : "Show"} onPress={() => expand(!advanced)} />
+      <SettingsAction label="About Agent Mesh" hint="Version and updates"
+        actionLabel={about ? "Hide" : "Show"} onPress={() => showAbout(!about)} />
     </SettingsCard>
-    <SettingsCard>
-      <SettingsAction label="Advanced settings" actionLabel={advanced ? "Hide advanced" : "Advanced"} onPress={() => expand(!advanced)} />
-    </SettingsCard>
+    {about && <PluginUpdates />}
     {advanced && <>
+    {projects.isError && <SettingsAction label="Projects unavailable" actionLabel="Retry" onPress={() => void projects.refetch()} />}
     <Diagnostics key={settings.revision} hostId={host.id} />
-    <PluginUpdates />
     <SettingsSection title="Remote access" key={"access-" + revision + reset}>
       <SettingsCard>
-        {projects.isError && <SettingsAction label="Projects unavailable" actionLabel="Retry" onPress={() => void projects.refetch()} />}
-        <MultiChoice label="Projects for team results" hint="Team runs on this machine can review and combine results for these projects. To let another machine run tasks here, select it in Machines and choose Share projects."
-          items={projects.data ?? []} selected={values.allowedProjectIds} onChange={allowedProjectIds => change({ allowedProjectIds })} />
         <SettingsSelect label="Native Paseo access" hint="Optional access to the host beyond individual tasks."
           value={pairing.mode} options={[{ label: "Off", value: "off" }, { label: "Approved machines", value: "manual-approval" },
             { label: "Trusted Tailscale roles", value: "tailscale-trusted-roles" }]}
@@ -435,30 +408,6 @@ function Editor({ host, layout, theme, showDiagnostics }: SettingsProps) {
               onChange={trustedRoles => change({ pairing: { ...pairing, trustedRoles } })} />
           </>}
         </>}
-      </SettingsCard>
-    </SettingsSection>
-    <SettingsSection title="Launch and tool permissions">
-      <SettingsCard>
-        <SettingsRow label="Launch mode precedence"
-          hint="Reviewed automatic modes (Codex Auto-review, Claude Auto) run first, then provider default. Full Access requires explicit team-member consent." />
-        <MultiChoice label="Preapproved tools" hint="Add a tool name or server:tool to allow it without asking."
-          items={options([...toolNames, ...requestedTools])} custom={/^[\w.-]+(:[\w.-]+)?$/} selected={toolNames}
-          onChange={names => change({ toolPolicy: { ...policy, preapproved: names.map(name => {
-            const [server, tool] = name.split(":");
-            return tool ? { kind: "mcp", server: server!, tool } : { kind: "tool", name };
-          }) } })} />
-      </SettingsCard>
-    </SettingsSection>
-    <SettingsSection title="Repositories, worktrees & file exchange">
-      <SettingsCard>
-        <SettingsSwitch label="Allow cloning missing repositories"
-          hint="Clone assigned team repositories on demand using this machine's own Git credentials."
-          value={values.allowCloneMissingRepos}
-          onValueChange={allowCloneMissingRepos => change({ allowCloneMissingRepos })} />
-        <SettingsSwitch label="Push task commits to shared remote"
-          hint="Off by default: code returns as verified Git bundles over the mesh."
-          value={values.pushToSharedRemote}
-          onValueChange={pushToSharedRemote => change({ pushToSharedRemote })} />
       </SettingsCard>
     </SettingsSection>
     <SettingsSection title="Delivery Anchor" key={"anchor-" + revision + reset}>

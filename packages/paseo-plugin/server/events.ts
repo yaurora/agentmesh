@@ -1,3 +1,4 @@
+import { projectTeams } from "./teams";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { MeshTaskRecord } from "@agentmesh/core";
@@ -104,15 +105,37 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
       const key = row.peerId + ":" + row.service;
       const info = checked.get(key) ?? await worker(row.peerId, row.service);
       checked.set(key, info);
-      if (!info.allowlistedProjects.some(project => project.projectId === row.projectId) ||
-          (row.provider && !info.placement?.providers.some(p => p.id === row.provider))) {
-        throw new Error("Check the remote project and permitted provider.");
+      if (runtime.machines?.blocksDispatch(row.peerId, row.projectId) !== false ||
+          !info.allowlistedProjects.some(project => project.projectId === row.projectId) ||
+          (info.executionProjects && !info.executionProjects.includes(row.projectId)) ||
+          !info.placement?.providers.length || (row.provider && !info.placement.providers.some(p => p.id === row.provider))) {
+        throw new Error("Check project execution access and the unattended executor on " + row.peerId + ".");
       }
     }
+    const roster = assignments.find(row => row.roster)?.roster;
+    const team = roster && projectTeams(await runtime.ensureTeamState()).teams.find(t => t.id === roster.teamId);
+    const members = assignments.map(({ role, peerId, provider, service, roster, projectId }, i) => {
+      const worker = { id: "worker-" + i, role, peerId, provider, service };
+      if (!roster) return worker;
+      const member = team?.members.find(m => m.id === roster.memberId);
+      if (!member || !team || team.revision !== roster.revision || team.id !== roster.teamId ||
+          !runtime.values?.projectBindings.some(p => p.id === projectId && p.teamId === team.id) ||
+          (member.placement.kind === "pinned" && !member.placement.machines.includes(peerId))) {
+        throw new Error("Review the current project team and member placement.");
+      }
+      const eligible = checked.get(peerId + ":" + service)?.placement?.providers ?? [];
+      const choice = member.providerChoices.find(p => (!provider || provider === p.provider) &&
+        eligible.some(e => e.id === p.provider));
+      if (member.providerChoices.length && !choice)
+        throw new Error("No allowed unattended executor for " + member.name + " on " + peerId + ".");
+      if (choice?.model || choice?.effort || member.launchModePolicy.modeId)
+        throw new Error("This worker cannot confirm the member's required model, effort or mode.");
+      return { ...worker, provider: choice?.provider ?? provider, rosterId: member.id };
+    });
     if (tasks !== runtime.tasks) throw new Error("Refresh the mesh connection.");
     const run = await tasks.plan(lead, {
-      title,
-      members: assignments.map(({ role, peerId, provider, service }, i) => ({ id: "worker-" + i, role, peerId, provider, service })),
+      title, members,
+      ...(team && { team: { id: team.id, name: team.name, revision: team.revision, leadMemberId: team.leadMemberId } }),
       tasks: assignments.map(({ title, projectId, requires, parentId, baseCommit, writes, contracts, workReceipts }, i) => ({
         id: "task-" + i, title, projectId, requires, parentId, baseCommit, writes, contracts, workReceipts, memberId: "worker-" + i,
       })),

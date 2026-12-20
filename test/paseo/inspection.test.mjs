@@ -13,13 +13,13 @@ test("mesh host settings default to no projects and accept only non-secret local
   assert.equal(definition.version, 3);
   assert.deepEqual(definition.schema.parse({}), {
     nodeTransport: "auto", nodePort: 8080, nodeDataDir: null,
-    bridgePort: 6780, paseoPort: null, allowedProjectIds: [], recovery: [],
+    bridgePort: 6780, paseoPort: null, allowedProjectIds: [], projectBindings: [], recovery: [],
     exposeRawMeshMcp: false,
     allowCloneMissingRepos: false, pushToSharedRemote: false,
     pairing: { mode: "off", approvedPeerIds: [], trustedRoles: [], tailscaleUrl: null, relay: false },
     nodePath: null, paseoPath: null, nodeConfigPath: null,
     mcpServiceName: "paseo", a2aServiceName: "paseo-a2a", defaultProvider: "codex", defaultModel: null,
-    toolPolicy: { preapproved: [], unmatched: "ask" },
+    toolPolicy: { preapproved: [], unmatched: "deny" },
   });
   for (const invalid of [
     { bridgePort: 0 }, { nodePort: 65536 }, { paseoPort: "example.org" }, { token: "private" },
@@ -39,7 +39,7 @@ function api(name) {
       return { entries: [{ id: "ws1", projectId: filter.projectId, name: "workspace", projectRootPath: "/private" }],
         pageInfo: { hasMore: false } };
     } },
-    providers: { async listAvailable() { return { providers: [{ provider: "codex", available: true }] }; } },
+    providers: { async listModes() { return { modes: [{ id: "auto-review" }] }; }, async listAvailable() { return { providers: [{ provider: "codex", available: true }] }; } },
     config: { async get() { return { config: { agentProfiles: [{ id: "review", env: { TOKEN: "secret" } }] } }; } },
     async dispose() { assert.fail("Plugin must never dispose the shared host API"); },
   };

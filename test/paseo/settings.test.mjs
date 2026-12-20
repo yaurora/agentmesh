@@ -144,7 +144,7 @@ test("compact and wide settings keep drafts on conflicts, reset invalid values, 
     if (tree) tree.update(view);
     else tree = create(view);
   });
-  const action = label => tree.root.findAllByType("SettingsAction").find(item => item.props.actionLabel === label);
+  const action = label => tree.root.findAllByType("SettingsAction").find(item => item.props.actionLabel === label || item.props.label === label);
   assert.equal(screen.id, "mesh-settings");
   await render(true);
   assert.match(JSON.stringify(tree.toJSON()), /Loading/);
@@ -157,7 +157,9 @@ test("compact and wide settings keep drafts on conflicts, reset invalid values, 
   const checkUpdate = () => act(async () => action("Check for updates").props.onPress());
   assert.equal(checks, 0);
   assert.equal(action("Check for updates"), undefined);
-  await act(() => action("Advanced").props.onPress());
+  assert.ok(!action("Edit agent"));
+  assert.equal(action("Set up coordination"), undefined);
+  await act(() => action("About Agent Mesh").props.onPress());
   await checkUpdate();
   assert.equal(checks, 1);
   const screenText = () => JSON.stringify(tree.toJSON());
@@ -165,15 +167,13 @@ test("compact and wide settings keep drafts on conflicts, reset invalid values, 
   assert.match(screenText(), /Offered.*bbbbbbbbbbbb/);
   assert.match(screenText(), /Running.*0\.1\.0.*cccccccccccc/);
   assert.match(screenText(), /Settings → Plugins/);
-  await act(() => action("Hide advanced").props.onPress());
+  await act(() => action("About Agent Mesh").props.onPress());
   const input = () => tree.root.findAllByType("SettingsInput").find(item => item.props.label === "Bridge port");
   assert.equal(input(), undefined);
   assert.equal(action("Set up coordination"), undefined);
   assert.ok(tree.root.findAllByType("SettingsSwitch").some(item => item.props.label === "Notifications"));
   assert.ok(!action("Save"));
-  assert.deepEqual(tree.root.findAllByType("SettingsSelect").map(item => item.props.label), ["Tool requests"]);
-  await act(() => action("Edit agent").props.onPress());
-  assert.ok(tree.root.findAllByType("SettingsSelect").some(item => item.props.label === "Model"));
+  assert.equal(tree.root.findAllByType("SettingsSelect").length, 0);
   await act(() => action("Advanced").props.onPress());
   await act(() => action("Set up coordination").props.onPress());
   assert.ok(action("Save").props.disabled);
@@ -187,20 +187,14 @@ test("compact and wide settings keep drafts on conflicts, reset invalid values, 
   state = { ...state, revision: "2" };
   await render(false);
   online = false;
+  await act(() => action("About Agent Mesh").props.onPress());
   await checkUpdate();
   assert.match(screenText(), /Update status unknown/);
   assert.doesNotMatch(screenText(), /bbbbbbbbbbbb/);
   assert.equal(input().props.initialValue, "7890");
   assert.match(JSON.stringify(tree.toJSON()), /changed/);
   await act(async () => action("Copy YAML").props.onPress());
-  await act(() => action("Choose").props.onPress());
-  const project = tree.root.findAllByType("SettingsSwitch").find(item => item.props.label === "Checkout");
-  assert.ok(project);
-  await act(() => project.props.onValueChange(true));
-  const select = label => tree.root.findAllByType("SettingsSelect").find(item => item.props.label === label);
-  await act(() => select("Model").props.onValueChange("codex-model"));
-  await act(() => select("Agent provider").props.onValueChange("pi"));
-  assert.equal(select("Model").props.value, "");
+  assert.doesNotMatch(screenText(), /Projects for team results|Tool requests|Preapproved tools|Push task commits|Agent provider/);
   assert.deepEqual(actions.slice(0, 3), ["reset", [7890, "1"], "services: []"]);
 });
 
@@ -248,7 +242,7 @@ test("Diagnostics requires a repair gesture and treats only absent optional A2A 
     tree = create(h(query.QueryClientProvider, { client }, h(screen.Component,
       { host: { id: "local" }, layout: { compact: false }, theme: { colors: {} } })));
   });
-  const action = label => tree.root.findAllByType("SettingsAction").find(x => x.props.actionLabel === label);
+  const action = label => tree.root.findAllByType("SettingsAction").find(x => x.props.actionLabel === label || x.props.label === label);
   const row = label => tree.root.findAllByType("SettingsRow").find(x => x.props.label === label)?.props;
   await act(() => action("Advanced").props.onPress());
   await act(async () => action("Run checks").props.onPress());

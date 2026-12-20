@@ -35,7 +35,7 @@ Hands verified peer and provider placement (`MS05`) to [06 — Project, Team, Pl
 
 ### Local implementation boundary · 2026-12-20
 
-After inspection, re-evaluate current discovery and eligibility. At the receiver, repeat the identity, project and execution checks before creating a workspace and again at native launch after provider lookup. Unknown provider availability blocks launch. A definite refusal before launch releases preparation capacity. An uncertain launch retains it.
+After inspection, re-evaluate current discovery and eligibility. An owner choosing a member in a project assignment must be using the current team revision. Choosing a preferred executor moves it to the front of the ordered list and preserves all other choices and model constraints. Automatic clears the preference list. Filter by member placement and allowed executors before committing the run. Reject a member-specific override that cannot be checked by the worker. At the receiver, repeat the identity, project and execution checks before creating a workspace and again at native launch after provider lookup. Unknown provider availability blocks launch. A definite refusal before launch releases preparation capacity. An uncertain launch retains it.
 
 ## Acceptance Cases
 

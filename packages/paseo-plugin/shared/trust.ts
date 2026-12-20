@@ -1,6 +1,7 @@
 import { meshMachineSchema } from "./machines";
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { grant } from "./projects";
 
 const local = z.string().regex(/^[\w-]{1,128}$/);
 const service = z.string().regex(/^[\w-][\w.-]{0,127}$/);
@@ -17,6 +18,7 @@ const project = z.object({ id: local, name: z.string() });
 export const linksRpc = defineRpc({
   name: "mesh.links", input: z.strictObject({ local }),
   output: z.object({ members: z.array(meshMachineSchema).optional(), removed: z.array(local).optional(),
+    localAccess: z.record(local, grant).optional(),
     approved: z.array(z.string()).optional(), links: z.array(link), projects: z.array(project), projectsUnavailable: z.boolean(), unattended: z.boolean() }),
 });
 export const trustRpc = defineRpc({

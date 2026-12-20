@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   PeerLinks, MeshMachines, TeamStateReplica, ArtifactStore, MeshError,
   type IntroNotification, type LinkChange, A2AClient, AgentMeshClient,
@@ -72,7 +73,7 @@ export function registerBridge(server: PluginServerContext) {
     const stopped = links?.stop();
     const stoppedMachines = machines?.stop();
     links = host.links = undefined;
-    machines = undefined;
+    machines = host.machines = undefined;
     teamState = undefined;
     for (const listener of listeners) listener();
     client?.stop();
@@ -202,6 +203,7 @@ export function registerBridge(server: PluginServerContext) {
       const scope = () => [...new Set([...settingsProjects, ...nextLinks.sharedProjects()])];
       const nextMachines = await MeshMachines.open(client, state.values.mcpServiceName, dataDir, {
         legacyLinks: nextLinks,
+        scopedProjects: state.values.projectBindings.filter(p => !p.existingScope).map(p => p.id),
         getLocalProjects: () => settingsProjects,
       });
       if (current !== generation) return;
@@ -222,7 +224,7 @@ export function registerBridge(server: PluginServerContext) {
       const coordinator = new TaskCoordinator({ client, host, store, get allowedProjectIds() { return scope(); }, access: nextMachines,
         coordination: state.values.coordination, recovery: state.values.recovery, serviceName: state.values.mcpServiceName });
       links = host.links = nextLinks;
-      machines = nextMachines;
+      machines = host.machines = nextMachines;
       const next = managed ? undefined : await startInspectionBridge({
         links, machines, teamState, artifacts, access: nextMachines,
         client, host, tasks: coordinator, dataDir, port: bridgePort, get allowedProjectIds() { return scope(); }, pairing: state.values.pairing,
@@ -269,7 +271,7 @@ export function registerBridge(server: PluginServerContext) {
         }
       });
       tasks = coordinator;
-      const outbound = new A2AClient(client, tasks);
+      const outbound = new A2AClient(client, tasks, { unattended: true });
       a2a = outbound;
       tasks.start(() => outbound.reconcile());
       for (const listener of listeners) listener();
@@ -279,21 +281,26 @@ export function registerBridge(server: PluginServerContext) {
       }
     }).catch(async () => {
       if (current !== generation) return;
-      links = host.links = undefined;
+      const detached = detachActive();
       failure = stage;
       install?.abort();
       const failed = managed;
       managed = undefined;
-      client?.stop();
-      client = undefined;
       notifyState();
       console.error({ component: "agentmesh", code: stage });
-      await failed?.stop();
+      await Promise.all([detached, failed?.stop()]);
     });
     return pending.then(() => restored);
   }
 
-  const unsubscribe = settings.subscribe(async state => { await update(state); });
+  const unsubscribe = settings.subscribe(async state => {
+    if (!failure && state.status === "ready" && values && values.notifications !== state.values.notifications &&
+      isDeepStrictEqual({ ...values, notifications: state.values.notifications }, state.values)) {
+      values = state.values;
+      return;
+    }
+    await update(state);
+  });
   const settingsLoaded = settings.read().then(state => {
     if (!generation) void update(state);
   }).catch(() => {

@@ -64,6 +64,10 @@ test("introduction admits a machine but only receiver grants expose projects", a
   assert.equal(b.machines.admits("alpha"), true);
   const caps = await a.client.callMcp("beta", "paseo", "mesh_node_info", {}) as any;
   assert.equal(caps.runtime, "memory");
+  const inspect = async () => await b.client.callMcp("alpha", "paseo", "mesh_node_info", {}) as any;
+  assert.deepEqual((await inspect()).executionProjects, []);
+  await a.machines.setProjectAccess("alpha", "alpha", [{ peerId: "beta", before: "read", after: "run" }]);
+  assert.deepEqual((await inspect()).executionProjects, ["alpha"]);
 });
 
 test("notification fallback denies a peer that only claims a server ID until explicitly accepted locally", async t => {
@@ -206,6 +210,8 @@ test("disconnection survives automatic introduction and scoped assignments canno
   await assert.rejects(a.machines.configure({ ...peer, skills: ["unavailable"] }));
   await a.machines.configure({ ...peer, projects: ["alpha"] });
   assert.deepEqual(a.machines.projectsFor("beta"), ["alpha"]);
+  assert.equal(a.machines.blocksDispatch("beta", "alpha"), true);
+  await a.machines.configure({ ...peer, executionProjects: ["alpha"] });
   assert.equal(a.machines.blocksDispatch("beta", "alpha"), false);
   assert.equal(a.machines.blocksDispatch("beta", "other"), true);
   await a.machines.configure({ ...peer, disconnected: true });
@@ -338,4 +344,56 @@ test("MS03-04: read access cannot start work, and restoring a share never restor
   await a.machines.configure({ ...peer, projects: ["alpha"] });
   await assert.rejects(launch("revoked"), { code: "FORBIDDEN" });
   assert.equal(a.host.spawns.length, 1);
+});
+
+test("project access edits preserve other grants and refuse stale saves", async t => {
+  const { a } = await meshPair(t);
+  const peer = { local: "alpha", peerId: "beta" };
+  await a.machines.introduce(peer);
+  await a.machines.configure({ ...peer, projects: ["beta"], executionProjects: ["beta"] });
+  const save = (before: "none" | "read" | "run", after: "none" | "read" | "run") =>
+    a.machines.setProjectAccess("alpha", "alpha", [{ peerId: "beta", before, after }]);
+  await save("none", "read");
+  assert.ok(a.machines.blocksDispatch("beta", "alpha"));
+  await save("read", "run");
+  assert.ok(a.machines.canExecute("beta", "alpha"));
+  await save("run", "none");
+  await assert.rejects(save("read", "run"));
+  assert.deepEqual(a.machines.projectsFor("beta"), ["beta"]);
+  assert.ok(a.machines.canExecute("beta", "beta"));
+});
+
+test("new bindings grant no local execution and the receiver can veto a sender", async t => {
+  const { a } = await meshPair(t);
+  await a.machines.stop();
+  const machines = await MeshMachines.open(a.client, "paseo", a.dir, { scopedProjects: ["alpha"], getLocalProjects: () => ["alpha"] });
+  t.after(() => machines.stop());
+  await machines.introduce({ local: "alpha", peerId: "beta" });
+  assert.equal(machines.localAccess("alpha"), "none");
+  await machines.setProjectAccess("alpha", "alpha", [{ peerId: "beta", before: "none", after: "run" }]);
+  assert.equal(machines.canExecute("beta", "alpha"), false);
+  assert.equal(machines.blocksDispatch("beta", "alpha"), false);
+  await machines.setProjectAccess("alpha", "alpha", [{ peerId: "alpha", before: "none", after: "run" }]);
+  assert.equal(machines.canExecute("beta", "alpha"), true);
+  await machines.setProjectAccess("alpha", "alpha", [{ peerId: "alpha", before: "run", after: "read" }]);
+  assert.equal(machines.canExecute("beta", "alpha"), false);
+});
+
+test("legacy pairing cannot grant access to a newly bound project", async t => {
+  const { a } = await meshPair(t);
+  await a.machines.stop();
+  const legacyLinks = await legacyShare(a, ["legacy", "alpha"]);
+  t.after(() => legacyLinks.stop());
+  const machines = await MeshMachines.open(a.client, "paseo", a.dir, {
+    legacyLinks, scopedProjects: ["alpha"], getLocalProjects: () => ["legacy", "alpha"],
+  });
+  t.after(() => machines.stop());
+  assert.ok(machines.blocksDispatch("beta", "alpha"));
+  assert.deepEqual(machines.projectsFor("beta"), ["legacy"]);
+  await machines.setProjectAccess("alpha", "alpha", [{ peerId: "alpha", before: "none", after: "run" }]);
+  assert.equal(machines.canExecute("beta", "alpha"), false);
+  await machines.setProjectAccess("alpha", "alpha", [{ peerId: "beta", before: "none", after: "run" }]);
+  assert.equal(machines.blocksDispatch("beta", "alpha"), false);
+  assert.equal(machines.canExecute("beta", "alpha"), true);
+  assert.equal(machines.canExecute("beta", "legacy"), true);
 });

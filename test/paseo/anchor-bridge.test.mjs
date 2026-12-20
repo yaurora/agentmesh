@@ -105,7 +105,7 @@ async function fixture(t, prepareCockpit) {
       },
     },
     projects: { async list() { return { projects: [{ projectId: "proj-1", projectRootPath: repo }] }; } },
-    providers: { async listAvailable() { return { providers: [{ provider: "codex", available: true }] }; } },
+    providers: { async listModes() { return { modes: [{ id: "auto-review" }] }; }, async listAvailable() { return { providers: [{ provider: "codex", available: true }] }; } },
     workspaces: {
       async create({ source }) {
         assert.equal(source.projectId, "proj-1");
@@ -572,7 +572,7 @@ for (const scenario of ["valid", "invalid JSON", "non-boolean", "dirty", "timeou
     const agent = f.starts.at(-1);
     assert.notEqual(agent.cwd, candidate.agent.cwd);
     assert.deepEqual(agent.checkout, { branch: "", status: "", head: candidate.head });
-    assert.deepEqual(candidate.agent.config.toolPolicy, executionPolicy);
+    assert.deepEqual(candidate.agent.config.toolPolicy, { ...executionPolicy, unmatched: "deny" });
     assert.deepEqual(agent.config.toolPolicy, { preapproved: [], unmatched: "deny" });
     assert.equal(agent.env.GIT_ALLOW_PROTOCOL, "");
     assert.equal(agent.env.GH_TOKEN, "");

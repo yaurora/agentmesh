@@ -1,9 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { MeshError } from "../client/errors.js";
+import { MeshError, NO_UNATTENDED_MODE } from "../client/errors.js";
 import {
-  type CapabilityManifest, type LaunchModePolicy, repositoryIdSchema, selectLaunchMode,
+  type CapabilityManifest, type LaunchModePolicy, repositoryIdSchema, unattendedMode,
 } from "./manifest.js";
 
 const slugSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
@@ -117,19 +117,21 @@ export function resolveMemberSettings(
 
   if (member.providerChoices.length) {
     const matched = member.providerChoices.find(choice => {
-      const cap = manifest.providers.find(p => p.id === choice.provider && p.ready);
+      const cap = manifest.providers.find(p => p.id === choice.provider && p.ready && unattendedMode(member.launchModePolicy, p.modes));
       if (!cap) return false;
       return !choice.model || cap.models.includes(choice.model);
     });
     if (!matched) {
-      throw new MeshError("SPAWN_REJECTED", `No allowed ready provider for ${member.name} on ${manifest.peerId}.`, 400);
+      throw new MeshError("SPAWN_REJECTED", `No allowed unattended provider for ${member.name} on ${manifest.peerId}.`, 400);
     }
     provider = matched.provider;
     providerSource = "member";
     if (matched.model) { model = matched.model; modelSource = "member"; }
     if (matched.effort) { effort = matched.effort; effortSource = "member"; }
   } else {
-    provider = machineDefaults.defaultProvider;
+    const ready = manifest.providers.filter(p => p.ready && unattendedMode(member.launchModePolicy, p.modes));
+    provider = ready.find(p => p.id === machineDefaults.defaultProvider)?.id ?? ready[0]?.id;
+    if (!provider) throw new MeshError("SPAWN_REJECTED", "No unattended provider on " + manifest.peerId);
     providerSource = "machine";
   }
 
@@ -157,7 +159,8 @@ export function resolveMemberSettings(
   }
 
   const modePolicy: LaunchModePolicy = member.launchModePolicy;
-  const mode = selectLaunchMode(modePolicy, cap.modes);
+  const mode = unattendedMode(modePolicy, cap.modes);
+  if (!mode) throw new MeshError("SPAWN_REJECTED", NO_UNATTENDED_MODE);
   return {
     provider, providerSource,
     model, modelSource,
@@ -221,18 +224,18 @@ function evaluateHost(
   let model: string | undefined;
   if (member.providerChoices.length) {
     const match = member.providerChoices.find(c => {
-      const p = manifest.providers.find(x => x.id === c.provider && x.ready);
+      const p = manifest.providers.find(x => x.id === c.provider && x.ready && unattendedMode(member.launchModePolicy, x.modes));
       return !!p && (!c.model || p.models.includes(c.model));
     });
-    if (!match) reasons.push("No allowed ready provider/model");
+    if (!match) reasons.push("No allowed unattended provider/model");
     else {
       provider = match.provider;
       const cap = manifest.providers.find(x => x.id === match.provider)!;
       model = match.model ?? cap.defaultModel ?? cap.models[0] ?? "default";
     }
   } else {
-    const ready = manifest.providers.find(p => p.ready);
-    if (!ready) reasons.push("No ready provider on machine");
+    const ready = manifest.providers.find(p => p.ready && unattendedMode(member.launchModePolicy, p.modes));
+    if (!ready) reasons.push("No ready unattended provider on machine");
     else {
       provider = ready.id;
       model = ready.defaultModel ?? ready.models[0] ?? "default";
@@ -350,6 +353,8 @@ export function recheckDispatch(
   if (!cap || !cap.ready) {
     throw new MeshError("SPAWN_REJECTED", `Provider "${request.provider}" is signed out or not ready on ${liveManifest.peerId}.`, 503);
   }
+  if (!unattendedMode(member.launchModePolicy, cap.modes))
+    throw new MeshError("SPAWN_REJECTED", NO_UNATTENDED_MODE);
   if (!cap.models.includes(request.model)) {
     throw new MeshError("SPAWN_REJECTED", `Model "${request.model}" is unavailable for "${request.provider}" on ${liveManifest.peerId}.`, 400);
   }

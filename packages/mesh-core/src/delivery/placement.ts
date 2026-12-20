@@ -27,6 +27,7 @@ export const placementRequest = z.strictObject({
 export type PlacementRequest = z.infer<typeof placementRequest>;
 const info = z.object({
   peerId: id, runtime: id, providers: z.array(id).max(256),
+  executionProjects: z.array(id).optional(),
   allowlistedProjects: z.array(z.object({ projectId: id })), placement: placementFacts.optional(),
 });
 
@@ -58,6 +59,7 @@ export async function recommendWorkers(client: AgentMeshClient, request: Placeme
       const host = data.data;
       if (input.runtime && host.runtime !== input.runtime) return reject("Runtime unavailable");
       if (!host.allowlistedProjects.some(project => project.projectId === input.projectId)) return reject("Project unavailable");
+      if (host.executionProjects && !host.executionProjects.includes(input.projectId)) return reject("Execution disabled on this machine");
       const facts = host.placement;
       if (input.baseCommit && facts?.bases?.[input.projectId] !== input.baseCommit) return reject("Unverified base");
       if (input.tools?.some(tool => !facts?.tools?.includes(tool))) return reject("Required tool unavailable");

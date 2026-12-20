@@ -189,3 +189,13 @@ test("project instructions narrow-only merge, unknown member diagnostics, memory
   assert.equal(imported.team.members.length, 2);
   assert.deepEqual(imported.projectInstructions.members["Implementer"]?.ownedFolders, ["src/api"]);
 });
+
+test("an interactive-only executor cannot be placed, resolved or resumed", () => {
+  const manifest = { ...studioManifest, providers: studioManifest.providers.map(p => ({ ...p, modes: ["default"] })) };
+  const repositoryId = "github.com/acme/checkout-api";
+  const plan = rankMemberPlacement({ member: backendMember, repositoryId, taskId: "t1", existingSessions: [],
+    machineOrder: ["studio"], manifests: [manifest] });
+  assert.equal(plan.eligible.length, 0);
+  assert.throws(() => resolveMemberSettings(backendMember, manifest, { defaultProvider: "codex" }), /unattended/);
+  assert.throws(() => recheckDispatch(backendMember, { provider: "codex", model: "gpt-5.3-codex", repositoryId }, manifest), /unattended/);
+});

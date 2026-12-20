@@ -1,3 +1,6 @@
+export const NO_UNATTENDED_MODE = "No permitted unattended mode on this machine.";
+export const TASK_BLOCKED = "Task blocked";
+
 export type MeshErrorCode =
   | "CONFLICT" | "KEY_MISMATCH" | "EPOCH_FENCED" | "INCOMPATIBLE_VERSION" | "IDENTITY_MISMATCH"
   | "PERMISSIONS" | "INVALID_TOKEN" | "UNREACHABLE" | "UNREADY"

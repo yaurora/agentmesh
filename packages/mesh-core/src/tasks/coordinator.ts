@@ -11,7 +11,7 @@ import { audit } from "./audit.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { HostRuntimeAdapter, HostWorkspace } from "../adapter/host-runtime.js";
 import type { AgentMeshClient } from "../client/discovery.js";
-import { invalidResponse, MeshError } from "../client/errors.js";
+import { invalidResponse, MeshError, TASK_BLOCKED } from "../client/errors.js";
 import { object } from "../mcp/inspection.js";
 import { callerProjects, executionProjects, type PeerAccess } from "../mcp/access.js";
 import { MeshTaskStore, states, type MeshTaskRecord, type GitStatus, type PendingPermission } from "./store.js";
@@ -52,7 +52,7 @@ export interface TaskHost extends HostRuntimeAdapter {
   }>;
   cancelAgent(agentId: string, options: { archive: boolean }): Promise<void>;
   deliverWakeup(agentId: string, summary: string): Promise<void>;
-  createWorkspace(request: Worktree & { projectId: string }, requireAccess?: () => void): Promise<HostWorkspace>;
+  createWorkspace(request: Worktree & { projectId: string }, requireAccess?: () => void, requestedProvider?: string): Promise<HostWorkspace>;
   // The host must verify the old session failed and the new local session is
   // currently eligible in this workspace. An agent title is never evidence.
   authorizeLead?(role: { runId: string; previous: string; next: string; workspaceId: string | null }): Promise<boolean>;
@@ -63,7 +63,7 @@ export interface TaskHost extends HostRuntimeAdapter {
   }): Promise<unknown>;
   verifyBase?(workspace: HostWorkspace, base: string): Promise<boolean>;
   acceptsProvider?(provider: string): Promise<boolean>;
-  spawnAgent(request: { origin: { local: string; peerId: string; service: string; project: string }; workspaceId: string; title: string; prompt: string; idempotencyKey: string }, requireAccess?: () => void): Promise<{
+  spawnAgent(request: { requestedProvider?: string; origin: { local: string; peerId: string; service: string; project: string }; workspaceId: string; title: string; prompt: string; idempotencyKey: string }, requireAccess?: () => void): Promise<{
     agentId: string; workspaceId: string; provider?: string; launchRequest?: MeshTaskRecord["launchRequest"];
   }>;
 }
@@ -410,8 +410,12 @@ export class TaskCoordinator {
         }));
         const combined = combinations.find(item => item.consumers.includes(task.id));
         const dispatchBase = run.schedule ? heads.size > 1 ? combined?.head : [...heads][0] ?? task.baseCommit : undefined;
-        const dispatchBlocker = !run.schedule || row ? undefined : waiting.length ? "Waiting for accepted prerequisite checks"
-          : !dispatchBase ? "Waiting for one verified combined revision" : undefined;
+        let dispatchBlocker: string | undefined;
+        if (row?.state === "failed" && row.lastSummary?.startsWith(TASK_BLOCKED)) dispatchBlocker = row.lastSummary;
+        else if (run.schedule && !row) {
+          if (waiting.length) dispatchBlocker = "Waiting for accepted prerequisite checks";
+          else if (!dispatchBase) dispatchBlocker = "Waiting for one verified combined revision";
+        }
         return {
           ...task, ...outputs.get(task.id), dispatchBase, dispatchBlocker, waiting, similarGoal, workBlocked: row?.workBlocked, state: row?.workBlocked || dispatchBlocker ? "blocked" : row?.state ?? (waiting.length ? "blocked" : "ready"),
           assignmentRevision: row?.assignment?.revision, protocol: row?.protocol, projectId: row?.projectId ?? task.projectId,
@@ -446,7 +450,7 @@ export class TaskCoordinator {
       const notes = task.checkpoint?.availability === "portable" && task.meshTaskId
         ? (await this.inspectCheckpoint(task.meshTaskId)).brief : undefined;
       const decision = task.pendingEffect ? "Reconcile operation" : task.state === "input_required" ? "Operator input required"
-        : task.stale || task.state === "failed" ? "Review interrupted attempt" : task.workBlocked ? "Review ownership" : undefined;
+        : task.dispatchBlocker ?? (task.stale || task.state === "failed" ? "Review interrupted attempt" : task.workBlocked ? "Review ownership" : undefined);
       return { id: task.id, title: task.title, role: member.role, peer: task.currentPeer ?? member.peerId,
         attempt: task.meshTaskId, state: task.state, acceptedHead: task.acceptedHead, waiting: task.waiting,
         questions: notes?.questions ?? [], decision, nextAction: notes?.nextAction ?? decision ??
@@ -700,6 +704,9 @@ export class TaskCoordinator {
           if (!spawnDispatched || (error instanceof MeshError &&
               (error.status === 401 || error.status === 403 || error.code === "SPAWN_REJECTED"))) {
             if (error instanceof MeshError && error.code === "WORK_CONFLICT") row.workBlocked = true;
+            if (error instanceof MeshError && error.code === "SPAWN_REJECTED") row.lastSummary = error.message;
+            else if (error instanceof MeshError && error.status === 403)
+              row.lastSummary = TASK_BLOCKED + " on " + calleePeerId + ". Check project access and execution permission.";
             await this.store.put({ ...row, state: "failed", updatedAt: new Date().toISOString() });
           }
           throw error;
@@ -1193,7 +1200,7 @@ export class TaskCoordinator {
           if (task.requestedProvider && !await host.acceptsProvider?.(task.requestedProvider)) denied();
           requireAccess();
           const workspace = args.createWorktree !== undefined
-            ? await host.createWorkspace({ projectId, ...worktree(args.createWorktree) }, requireAccess)
+            ? await host.createWorkspace({ projectId, ...worktree(args.createWorktree) }, requireAccess, task.requestedProvider)
             : (await host.listWorkspaces({ projectId })).find(w => w.workspaceId === args.workspaceId);
           if (!workspace || workspace.projectId !== projectId) denied();
           task.localWorkspaceId = identifier(workspace.workspaceId);
@@ -1225,6 +1232,7 @@ export class TaskCoordinator {
         throw error;
       }
       const agent = await host.spawnAgent({
+        ...(task.requestedProvider && { requestedProvider: task.requestedProvider }),
         origin: { local: calleePeerId, peerId: callerPeerId, service: task.callerServiceName!, project: projectId },
         workspaceId: task.localWorkspaceId, prompt, title,
         idempotencyKey: meshTaskId,

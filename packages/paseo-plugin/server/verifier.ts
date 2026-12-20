@@ -354,6 +354,7 @@ export function createAnchorVerifierHost(deps: {
             anchorPeerId: deps.anchorPeerId,
             anchorPublicKey: deps.anchorPublicKey,
             workerPeerId: deps.workerPeerId,
+            projectId: entry.projectId,
             worktreeRoot: entry.worktreeRoot,
           });
           activeAgents.set(attempt.attemptId, agentId);

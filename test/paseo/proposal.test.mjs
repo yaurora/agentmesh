@@ -27,7 +27,7 @@ async function team(t) {
         return { stdout: "# branch.oid " + baseCommit + "\n# branch.head main\n" };
       },
       paseo: {
-        providers: { async listAvailable() { return { providers: [{ provider: "codex", available: true }] }; } },
+        providers: { async listModes() { return { modes: [{ id: "auto-review" }] }; }, async listAvailable() { return { providers: [{ provider: "codex", available: true }] }; } },
         config: { async get() { return { config: {} }; } },
         projects: { async list() { return { projects: [{ projectId: "checkout", projectRootPath: "/tmp", projectDisplayName: "Checkout" }] }; } },
         workspaces: { async create() { created.push("worktree-" + id); return workspace; }, ref: () => workspace,
