@@ -50,7 +50,7 @@ test("directory reads are scoped to the caller, redact unsafe labels and disting
 for (const compact of [true, false]) {
   test(`Paseo hosts stay read-only when the Mesh hub is unavailable (${compact ? "compact" : "wide"})`, async t => {
     const operator = { hosts: { list: async () => ({ hosts: [
-      registration, { ...registration, registrationId: "hst_second", label: "QA", status: "offline" },
+      registration, { ...registration, registrationId: "hst_second", serverId: "srv_qa", label: "QA", status: "offline" },
     ] }) } };
     const server = await serverHost(t, undefined, { paseo: operator });
     const host = clientHost(t, (name, input) => name === "mesh.peers"
@@ -110,7 +110,7 @@ test("a local-only Mesh and online Paseo host can coexist without offering a rou
 
 test("large directories identify the source and disclose the display limit", async t => {
   const hosts = Array.from({ length: 129 }, (_, i) => ({
-    ...registration, registrationId: "hst_" + i, label: "Machine " + i,
+    ...registration, registrationId: "hst_" + i, serverId: "srv_" + i, label: "Machine " + i,
   }));
   const server = await serverHost(t, undefined, { paseo: { hosts: { list: async () => ({ hosts }) } } });
   const host = clientHost(t, server.rpc);

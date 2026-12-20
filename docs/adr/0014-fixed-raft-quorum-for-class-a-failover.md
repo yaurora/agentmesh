@@ -1,6 +1,6 @@
 # ADR-0014 — Fixed Raft quorum for MS08 Class A failover
 
-**Accepted · 2026-12-20 · Approved architecture decision for MS08 Class A failover only. Local implementation and process tests only. No physical deployment or three-host evidence.**
+**Superseded by [ADR-0016](0016-paseo-native-mesh-and-agent-teams.md) · 2026-12-20 (no etcd, no managed-etcd voters).** *(Originally accepted 2026-12-20 for MS08 Class A failover only; historical body preserved unchanged below.)*
 
 Amends [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md) by settling its MS08 Class A consensus decision and realizes [ADR-0005](0005-exclusive-coordinator-succession.md) for the owner's fixed multi-host quorum. Leaves [ADR-0007](0007-distributed-team-state.md) (Plane 3 multi-writer team state) and [ADR-0013](0013-mesh-product-boundary.md) (distributed-execution product boundary) unchanged.
 
