@@ -655,7 +655,13 @@ export function registerAnchor(server: PluginServerContext, runtime: ReturnType<
 
   server.handle(anchorGoalStateRpc, async ({ goalId }, { paseo }) => {
     const client = await requireCockpitRpc(paseo);
-    return client.getGoalState({ goalId });
+    const state = await client.getGoalState({ goalId });
+    const parsed = anchorGoalStateRpc.output.safeParse(state);
+    if (!parsed.success || parsed.data.goal.goalId !== goalId) {
+      throw new MeshError("INVALID_RESPONSE", "Anchor returned an invalid goal state.", 400);
+    }
+    const { recovery, ...rest } = parsed.data;
+    return recovery ? { ...rest, recovery } : rest;
   });
 
   server.handle(anchorResolveEscalationRpc, async (input, { paseo }) => {

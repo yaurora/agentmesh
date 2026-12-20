@@ -21,6 +21,8 @@ const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)
   "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false", ...args,
 ], { cwd, env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } })).stdout.trim();
 
+type LeaseTiming = { leaseTtlMs?: number; leaseGraceMs?: number };
+
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "amw-"));
   const dataDir = join(root, "anchor");
@@ -128,9 +130,9 @@ async function fixture(t: TestContext) {
   await git(source, "commit", "-m", "base");
   const baseCommit = await git(source, "rev-parse", "HEAD");
   const repoId = "example.org/org/repo";
-  async function plan(path = "src", effectClass: "A" | "B" = "A") {
+  async function plan(path = "src", effectClass: "A" | "B" = "A", timing: LeaseTiming = {}) {
     const goal = await op.rpc.submitGoal({ repoId, baseCommit, objective: "o".repeat(320) + "secret",
-      acceptanceCriteria: ["green"], guardrails: { allowedEffectClasses: [effectClass] } });
+      acceptanceCriteria: ["green"], guardrails: { allowedEffectClasses: [effectClass], ...timing } });
     const taskId = randomUUID();
     await op.rpc.planTasks({ goalId: goal.goalId, tasks: [
       { taskId, effectClass, writeScope: [path], dependsOn: [], requirements: {} },
@@ -566,9 +568,9 @@ test("a first milestone exceeding the expanded-content cap reports milestone_ove
   await worker.abandonAttempt(first.agentId, "closed", { flushMilestone: false });
 });
 
-async function handoffFixture(t: TestContext) {
+export async function handoffFixture(t: TestContext, timing: LeaseTiming = {}) {
   const f = await fixture(t);
-  const ids = await f.plan();
+  const ids = await f.plan("src", "A", timing);
   const offline = new Set<string>();
   let failure: "expiry" | "quorum" | undefined;
   let receiverClockOffset = 0;
@@ -613,6 +615,7 @@ async function managed(t: TestContext, selfReceive = false) {
 test("managed Class A replicates each milestone via signed blobs and keeps confirmed lineage on reopen", async t => {
   const f = await managed(t);
   assert.equal(await f.handoff.latest(), null);
+  assert.equal((await f.op.rpc.getGoalState({ goalId: f.config.goalId })).recovery, undefined);
   const one = await f.push("one");
   const receipt = (await f.handoff.latest())!;
   assert.equal(receipt.headSha, one.headSha);
@@ -956,4 +959,213 @@ test("MS04-02: route loss inside the lease renews the original worker without re
   assert.equal(active[0]?.agentId, first.agentId);
   assert.ok(active[0]!.leaseExpiresAt > first.leaseExpiresAt);
   assert.deepEqual(stopped, []);
+});
+
+function raftFixture() {
+  const voters = ["one", "two", "three"].map((domain, i) => ({ domain, memberId: String(i + 1) }));
+  const rows = new Map<string, { value: string; revision: string }>();
+  let generation = 0;
+  const register = {
+    clusterId: "test-cluster", voters, available: true, loseReply: false, rejectGrant: false, protected: false, guards: [] as unknown[],
+    async read(key: string) {
+      if (!this.available) throw new MeshError("UNREADY", "No quorum", 503);
+      return rows.get(key) ?? null;
+    },
+    async compareAndSet(key: string, revision: string | null, value: string, guard?: { protectMs: number } | { requireExpired: true }) {
+      this.guards.push(guard);
+      if (this.rejectGrant && guard && "protectMs" in guard) throw new MeshError("UNREADY", "Grant unavailable", 503);
+      if (this.protected && guard && "requireExpired" in guard) {
+        this.protected = false;
+        throw new MeshError("UNREADY", "Lease still live", 425);
+      }
+      if (!this.available) throw new MeshError("UNREADY", "No quorum", 503);
+      if ((rows.get(key)?.revision ?? null) !== revision) throw new MeshError("EPOCH_FENCED", "Stale", 409);
+      const next = "opaque-" + ++generation;
+      rows.set(key, { value, revision: next });
+      if (this.loseReply) throw new MeshError("UNREADY", "Reply lost", 503);
+      return next;
+    },
+  };
+  return register;
+}
+
+async function raftSetup(t: TestContext, timing: LeaseTiming = {}) {
+  const { f, config: { voters, available, ...config } } = await handoffFixture(t, timing);
+  config.anchor.domain = config.producer.domain = "one";
+  config.successor.domain = config.receiver.domain = "two";
+  return { f, config, register: raftFixture() };
+}
+
+test("Raft binds one task to a fixed three-domain membership without local fallback", async t => {
+  const { f, config, register } = await raftSetup(t);
+  const { voters } = register;
+  for (const bad of [voters.slice(1), [...voters, voters[0]!], [voters[0]!, voters[0]!, voters[2]!],
+    [voters[0]!, { ...voters[1]!, memberId: voters[0]!.memberId }, voters[2]!]]) {
+    await assert.rejects(ClassAHandoff.provisionRaft(config, { ...register, voters: bad }));
+  }
+  await assert.rejects(ClassAHandoff.provisionRaft({ ...config, receiver: { ...config.receiver, domain: "one" } }, register));
+  await assert.rejects(ClassAHandoff.provisionRaft({ ...config, receiver: { ...config.receiver, domain: "other" } }, register));
+  const h = await ClassAHandoff.provisionRaft(config, register);
+  await h.manage(f.anchor);
+  await assert.rejects(ClassAHandoff.provisionRaft(config, register), { code: "EPOCH_FENCED" });
+  await ClassAHandoff.openRaft({ ...config, dataDir: join(f.root, "independent") }, { ...register, voters: [...voters].reverse() });
+  await assert.rejects(ClassAHandoff.openRaft(config, { ...register, clusterId: "other" }));
+  await assert.rejects(ClassAHandoff.openRaft(config, { ...register, voters: voters.map(v => ({ ...v, memberId: v.memberId + "0" })) }));
+  register.available = false;
+  await assert.rejects(f.a.rpc.claimWork(), { code: "UNREADY" });
+  await assert.rejects(ClassAHandoff.openRaft(config, register), { code: "UNREADY" });
+});
+
+
+async function raftManaged(t: TestContext) {
+  const { f, config, register } = await raftSetup(t);
+  const handoff = await ClassAHandoff.provisionRaft(config, register);
+  await handoff.manage(f.anchor);
+  const remote = { ...config, dataDir: join(f.root, "remote") };
+  const survivor = await ClassAHandoff.openRaft(remote, register);
+  const status = async () => (await f.op.rpc.getGoalState({ goalId: config.goalId })).recovery;
+  const replication = handoff.replication({
+    identity: f.a.options.identity,
+    context: async () => ({ taskSummary: "Isolated change", decisions: [], checks: [], nextStep: "Continue", artifacts: [] }),
+    async deliver(offer) {
+      assert.deepEqual(await status(), { taskId: config.taskId, authority: "raft-2-of-3", checkpoint: "unconfirmed" });
+      const { attemptId, leaseId, epoch } = first.attempt;
+      await assert.rejects(f.a.rpc.completeAttempt({ attemptId, leaseId, epoch, outcome: "completed", verified: true }),
+        { code: "CONFLICT" });
+      await survivor.receiveCheckpoint(offer, { receiverIdentity: f.op.options.identity, operator: f.op.rpc });
+    },
+  });
+  const { worker, first } = await f.worker(f.a, { replication, maxConcurrentAttempts: 1 });
+  await edit(first.cwd, "one");
+  const m = (await worker.onTurnSettled(first.agentId))!;
+  assert.deepEqual(await status(), { taskId: config.taskId, authority: "raft-2-of-3", checkpoint: "recoverable" });
+  const { graceUntil } = await survivor.deadline();
+  const runs: number[] = [];
+  const poll = {
+    workDir: join(f.root, "private"), identity: f.b.options.identity,
+    signal: new AbortController().signal, maxAttempts: 3, intervalMs: 1,
+    ready: async () => ({ network: true, eligible: true, pendingEffects: false }),
+    async run({ cwd, epoch }: { cwd: string; epoch: number }) {
+      runs.push(epoch);
+      assert.equal(await git(cwd, "rev-parse", "HEAD"), m.headSha);
+      await edit(cwd, "two");
+      await git(cwd, "add", ".");
+      await git(cwd, "commit", "-m", "continued");
+    },
+  };
+  return { f, remote, register, survivor, poll, graceUntil, runs, status, worker, first, m };
+}
+
+test("Raft polling restores separate receiver bytes once after grace, fences the original and survives reopen", async t => {
+  const { f, remote, register, survivor, poll, graceUntil, runs, status } = await raftManaged(t);
+  f.advance(graceUntil - f.now() - 1);
+  await assert.rejects(survivor.pollSuccessor(poll), { code: "UNREADY" });
+  assert.deepEqual(runs, []);
+  assert.deepEqual(register.guards.filter(Boolean), [{ protectMs: 135_000 }]);
+  const other = await ClassAHandoff.openRaft(remote, register);
+  f.advance(1);
+  await assert.rejects(f.a.rpc.claimWork(), { code: "EPOCH_FENCED" });
+  const results = await Promise.allSettled([survivor.pollSuccessor(poll), other.pollSuccessor(poll)]);
+  assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
+  assert.deepEqual(runs, [2]);
+  await assert.rejects(status(), { code: "EPOCH_FENCED" });
+  await assert.rejects((await ClassAHandoff.openRaft(remote, register)).pollSuccessor(poll), { code: "EPOCH_FENCED" });
+});
+
+test("Raft polling bounds unavailable reads, honors cancellation and never retries an uncertain decision", async t => {
+  const { f, register, survivor, remote, poll, graceUntil, runs } = await raftManaged(t);
+  await f.anchor.close();
+  f.advance(graceUntil - f.now());
+  register.available = false;
+  await assert.rejects(survivor.pollSuccessor(poll), { code: "UNREADY" });
+  register.available = true;
+  await assert.rejects(survivor.pollSuccessor({ ...poll, signal: AbortSignal.abort() }));
+  const stopping = new AbortController();
+  await assert.rejects(survivor.pollSuccessor({ ...poll, signal: stopping.signal, timeoutMs: 5_000,
+    ready: () => {
+      stopping.abort();
+      return new Promise(() => {});
+    },
+  }), { name: "AbortError" });
+  await assert.rejects(survivor.pollSuccessor({ ...poll, timeoutMs: 5 }), { code: "UNREADY" });
+  register.protected = true;
+  register.loseReply = true;
+  await assert.rejects(survivor.pollSuccessor(poll), { code: "UNREADY" });
+  assert.deepEqual(register.guards.slice(-2), [{ requireExpired: true }, { requireExpired: true }]);
+  register.loseReply = false;
+  await assert.rejects((await ClassAHandoff.openRaft(remote, register)).pollSuccessor(poll), { code: "EPOCH_FENCED" });
+  assert.deepEqual(runs, []);
+  assert.deepEqual(await readdir(poll.workDir), []);
+});
+
+test("Raft renewals refresh the server clock only on an actual lease extension", async t => {
+  const { f, register, config } = await raftSetup(t, { leaseTtlMs: 30_000, leaseGraceMs: 1_000 });
+  const h = await ClassAHandoff.provisionRaft(config, register);
+  await h.manage(f.anchor);
+  const { worker } = await f.worker(f.a, { maxConcurrentAttempts: 1 });
+  const before = await h.deadline();
+  assert.equal(before.graceUntil, f.now() + 31_000);
+  f.advance(5_000);
+  await worker.tickHeartbeat();
+  assert.equal((await h.deadline()).graceUntil, before.graceUntil + 5_000);
+  assert.deepEqual(register.guards.filter(Boolean), [{ protectMs: 31_000 }, { protectMs: 31_000 }]);
+});
+
+
+test("Raft producer completion needs a confirmed receipt, queues verification and disables takeover", async t => {
+  const { f, remote, register, survivor, poll, graceUntil, runs, worker, first, m, status } = await raftManaged(t);
+  const revision = (await survivor.latest())!.revision;
+  const result = await worker.completeAttempt(first.agentId, { outcome: "completed", verified: true, checksPassed: true });
+  assert.equal(result.task.state, "verifying");
+  assert.equal(result.task.candidateHeadSha, m.headSha);
+  assert.equal(result.task.acceptedRef, undefined);
+  assert.equal(result.task.acceptedHeadSha, undefined);
+  assert.equal(result.goalStatus, "active");
+  assert.equal(await survivor.previousReceiptRevision(), revision);
+  assert.equal(await survivor.latest(), null);
+  assert.equal((await status())?.checkpoint, "recoverable");
+  f.advance(graceUntil - f.now());
+  await assert.rejects(survivor.deadline(), { code: "UNREADY" });
+  await assert.rejects((await ClassAHandoff.openRaft(remote, register)).pollSuccessor(poll), { code: "EPOCH_FENCED" });
+  assert.deepEqual(runs, []);
+});
+
+
+test("Raft pending reservation lost before mutation can only be cleared by the bound issuer", async t => {
+  const { f, config, register } = await raftSetup(t);
+  const issuer = await ClassAHandoff.provisionRaft(config, register);
+  await issuer.manage(f.anchor);
+  register.loseReply = true;
+  await assert.rejects(f.a.rpc.claimWork(), { code: "UNREADY" });
+  register.loseReply = false;
+  const count = register.guards.length;
+  const survivor = await ClassAHandoff.openRaft({ ...config, dataDir: join(f.root, "remote") }, register);
+  await assert.rejects(survivor.latest(), { code: "UNREADY" });
+  assert.equal(register.guards.length, count);
+  const state = await f.op.rpc.getGoalState({ goalId: config.goalId });
+  assert.equal(state.attempts.length, 0);
+  assert.equal(register.guards.length, count + 1);
+  register.loseReply = true;
+  await assert.rejects(f.a.rpc.claimWork(), { code: "UNREADY" });
+  register.loseReply = false;
+  await f.anchor.close();
+  const reopened = await DeliveryAnchor.open({ anchorPeerId: "anchor", dataDir: f.dataDir,
+    operators: new Map([["op", config.receiver.publicKey]]), handoff: await ClassAHandoff.openRaft(config, register) });
+  try { assert.equal(await survivor.latest(), null); }
+  finally { await reopened.stop(); }
+});
+
+test("Raft pending stays blocked if the grant changed the protected ledger before CAS failed", async t => {
+  const { f, config, register } = await raftSetup(t);
+  await (await ClassAHandoff.provisionRaft(config, register)).manage(f.anchor);
+  register.rejectGrant = true;
+  await assert.rejects(f.a.rpc.claimWork(), { code: "UNREADY" });
+  register.rejectGrant = false;
+  const count = register.guards.length;
+  await assert.rejects(f.a.rpc.claimWork(), { code: "UNREADY" });
+  await f.anchor.close();
+  const handoff = await ClassAHandoff.openRaft(config, register);
+  await assert.rejects(DeliveryAnchor.open({ anchorPeerId: "anchor", dataDir: f.dataDir,
+    operators: new Map([["op", config.receiver.publicKey]]), handoff }), { code: "UNREADY" });
+  assert.equal(register.guards.length, count);
 });

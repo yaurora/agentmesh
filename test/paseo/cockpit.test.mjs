@@ -75,7 +75,7 @@ async function mount(t, { compact = false, snapshot = {}, state = {}, notificati
     "mesh.repair-node": { state: "unavailable" },
     identity: { peerId: "local", publicKey, anchorConfigured: true, anchorPeerId: "anchor", role: "cockpit" },
   };
-  let Screen, Settings, notify, tree, route;
+  let Screen, Settings, notify, tree, route, goalStateSchema;
   let status = "live";
   const noop = () => () => {};
   const api = {
@@ -105,6 +105,7 @@ async function mount(t, { compact = false, snapshot = {}, state = {}, notificati
         const name = contract.name.replace(/^mesh\.anchor\./, "");
         calls.push([name, input]);
         contract.input.parse(input);
+        if (name === "goal-state") goalStateSchema = contract.output;
         if (name === "goal-state" && goalReady) await goalReady;
         return contract.output.parse(name === "goal-evidence" ? await evidence(input) : replies[name]);
       },
@@ -148,6 +149,7 @@ async function mount(t, { compact = false, snapshot = {}, state = {}, notificati
   });
   return {
     all, button, press, fill, calls, copies, route,
+    parseGoalState: state => goalStateSchema.parse(state),
     async close() { await act(async () => tree.unmount()); tree = undefined; client.clear(); },
     text: () => all("Text").map(node => node.children.join("")).join(" "),
     inputs: name => calls.filter(([rpc]) => rpc === name).map(([, input]) => input),
@@ -532,3 +534,55 @@ test("MS10-04/06: reopened Cockpit reads the same checkpoint and inbox without c
     await ui.close();
   }
 });
+
+for (const compact of [false, true]) {
+  const layout = compact ? "compact iOS" : "wide desktop";
+  test("MS10: goal-state rejects recovery evidence for another task before rendering · " + layout, async t => {
+    const ui = await mount(t, { compact });
+    await ui.press("Delivery details");
+    const state = { goal, tasks: [task], attempts: [], escalations: [], verdicts: [] };
+    const recovery = { taskId, authority: "raft-2-of-3", checkpoint: "recoverable" };
+    assert.deepEqual(ui.parseGoalState({ ...state, recovery }).recovery, recovery);
+    assert.throws(() => ui.parseGoalState({ ...state, recovery: { ...recovery, taskId: crypto.randomUUID() } }),
+      /Recovery status must match a Class A task in this goal/);
+  });
+
+  for (const checkpoint of ["recoverable", "unconfirmed", "absent"]) {
+    test("MS10: task-bound Raft recovery evidence · " + checkpoint + " · " + layout, async t => {
+      const latestMilestone = { attemptId: crypto.randomUUID(), epoch: 3, seq: 4, headSha: head,
+        baseSha: baseCommit, bundleDigest: digest, ref: "refs/agentmesh/attempts/g/t/a", pushedAt: 5 };
+      const recovery = {
+        taskId,
+        authority: "raft-2-of-3",
+        checkpoint: checkpoint === "unconfirmed" ? "unconfirmed" : "recoverable",
+      };
+      const ui = await mount(t, { compact, state: {
+        tasks: [{ ...task, latestMilestone }],
+        ...(checkpoint === "absent" ? {} : { recovery }),
+      } });
+      await ui.press("Delivery details");
+      const noReadiness = /Ready for takeover|takeover ready|ready to take over|verified independently/i;
+      assert.match(ui.text(), /Milestone #4/);
+      assert.doesNotMatch(ui.text(), noReadiness);
+      if (checkpoint === "absent") {
+        assert.match(ui.text(), /No movable authority confirmed/);
+        assert.doesNotMatch(ui.text(), /Raft majority confirmed/);
+      } else {
+        assert.match(ui.text(), /Raft majority confirmed/);
+        assert.doesNotMatch(ui.text(), /No movable authority confirmed/);
+      }
+      if (checkpoint !== "recoverable") {
+        assert.match(ui.text(), /Independent restore unconfirmed/);
+        assert.doesNotMatch(ui.text(), /Independent restore confirmed/);
+        return;
+      }
+      assert.match(ui.text(), /Independent restore confirmed/);
+      assert.doesNotMatch(ui.text(), /Independent restore unconfirmed/);
+      await ui.lock("closed");
+      assert.match(ui.text(), /Anchor snapshot[^·]*·[^·]*· Last confirmed/i);
+      assert.match(ui.text(), /Last confirmed snapshot only · Reconnect to reverify recovery authority and checkpoint/);
+      assert.doesNotMatch(ui.text(), /Raft majority confirmed|Independent restore confirmed/i);
+      assert.doesNotMatch(ui.text(), noReadiness);
+    });
+  }
+}

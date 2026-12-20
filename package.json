@@ -12,6 +12,7 @@
     "typecheck": "npm run build && tsc -p packages/paseo-plugin --noEmit && tsc -p test/paseo/hf01 --noEmit",
     "build": "npm run check:boundary && tsc -p packages/mesh-core && tsc -p packages/mesh-anchor",
     "acceptance": "npm run build && node scripts/acceptance.mjs",
+    "test:raft": "npm run build && node --test --test-name-pattern=\"^(MS08 |three mTLS)\" test/raft/*.test.mjs",
     "test": "npm run build && node --test packages/mesh-core/dist/test/*.test.js packages/mesh-anchor/dist/test/*.test.js test/acceptance.test.mjs test/m0.test.mjs test/step1d.test.mjs test/step2d.test.mjs test/paseo/*.test.mjs",
     "package:paseo": "npm run typecheck && node scripts/package-paseo.mjs"
   },

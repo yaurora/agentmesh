@@ -64,7 +64,7 @@ export function GoalInspector({
     );
   }
 
-  const { goal, tasks, attempts, verdicts } = goalState;
+  const { goal, tasks, attempts, verdicts, recovery } = goalState;
   const terminal = !["active", "escalated"].includes(goal.status);
 
   return (
@@ -124,6 +124,8 @@ export function GoalInspector({
           const alternative = workers?.some(w => w.fresh && w.peerId !== current?.workerPeerId &&
             (!task.requirements.pinnedPeerId || w.peerId === task.requirements.pinnedPeerId));
           const active = !["failed", "completed", "canceled"].includes(task.state);
+          const taskRecovery = recovery?.taskId === task.taskId ? recovery : undefined;
+          const checkpointRecoverable = Boolean(task.latestMilestone) && taskRecovery?.checkpoint === "recoverable";
           return (
             <AccentCard key={task.taskId} theme={theme} tone={taskTone(task.state)}>
               <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
@@ -156,6 +158,24 @@ export function GoalInspector({
                   <Text style={styles.muted}>Anchor snapshot · {formatTime(observedAt)}{mutatingLocked ? " · Last confirmed" : ""}</Text>
                   {task.effectClass === "B" ? (
                     <Text style={styles.warning}>External action · Reconcile the original outcome before retrying.</Text>
+                  ) : taskRecovery && mutatingLocked ? (
+                    <>
+                      <Text style={styles.warning}>Last confirmed snapshot only · Reconnect to reverify recovery authority and checkpoint.</Text>
+                      <Text style={styles.muted}>Check the execution route. Keep the original task until its lease is reconciled.</Text>
+                    </>
+                  ) : taskRecovery ? (
+                    <>
+                      <Text style={styles.muted}>Raft majority confirmed · Route and eligible executor still required</Text>
+                      <Text style={styles.muted}>{checkpointRecoverable
+                        ? "Saved on Anchor · Independent restore confirmed"
+                        : task.latestMilestone
+                          ? "Saved on Anchor · Independent restore unconfirmed"
+                          : "No saved milestone · Work since launch is at risk"}</Text>
+                      <Text style={styles.muted}>{route === "detached" || route === "degraded"
+                        ? "Check the execution route. Keep the original task until its lease is reconciled."
+                        : alternative === false ? "No fresh alternate worker for this placement. Bring an eligible worker online."
+                        : "Keep the Anchor reachable. An eligible replacement and backup route must be verified."}</Text>
+                    </>
                   ) : (
                     <>
                       <Text style={styles.warning}>Whole-host takeover blocked · No movable authority confirmed</Text>

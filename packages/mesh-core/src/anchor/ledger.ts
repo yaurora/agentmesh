@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { MeshError } from "../client/errors.js";
 import { checkOwnerOnly } from "../windows-acl.js";
-import { anchorPeerIdSchema, canonicalJson, DEFAULT_LEASE_GRACE_MS, DEFAULT_LEASE_TTL_MS, sha256Schema } from "./envelope.js";
+import { anchorPeerIdSchema, canonicalJson, DEFAULT_LEASE_GRACE_MS, DEFAULT_LEASE_TTL_MS, payloadDigest, sha256Schema } from "./envelope.js";
 import { ensureOwnerDirectory, readOwnerFile, writeOwnerFile } from "./storage.js";
 
 const id = z.uuid();
@@ -181,6 +181,18 @@ export class FileAnchorStorage implements AnchorStorage {
   async load() {
     await this.queue;
     return structuredClone(this.state);
+  }
+
+  /** @internal Hold the original file lock and write queue through the reservation CAS. */
+  withUnchangedBinding(id: string, digest: string, clear: () => Promise<void>) {
+    return this.enqueue(async () => {
+      if (this.state.handoffId !== id || payloadDigest(this.state) !== digest ||
+          await readOwnerFile(join(this.dir, "managed-authority.json"), sha256Schema) !== id ||
+          payloadDigest(await FileAnchorStorage.snapshot(this.dir)) !== digest) {
+        throw new MeshError("UNREADY", "Cannot confirm the reserved ledger is unchanged.", 503);
+      }
+      await clear();
+    });
   }
 
   private enqueue<T>(fn: () => Promise<T>) {

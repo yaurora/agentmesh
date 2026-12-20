@@ -51,4 +51,5 @@ export * from "./anchor/effects.js";
 export { checkWriteScope, snapshotWorktreeIfDirty, createMilestoneBundle, restoreMilestoneBundle } from "./anchor/worker-git.js";
 export { createPortableCheckpoint, restorePortableCheckpoint, verifyCheckpointReceipt,
   type PortableCheckpoint, type CheckpointInput, type CheckpointPins, type CheckpointReceipt } from "./anchor/checkpoint.js";
-export { ClassAHandoff, type ClassAHandoffConfig } from "./anchor/handoff.js";
+export type { RaftRegister } from "./anchor/handoff-votes.js";
+export { ClassAHandoff, raftHandoffSchema, type CheckpointOffer, type RaftHandoffConfig, type ClassAHandoffConfig } from "./anchor/handoff.js";

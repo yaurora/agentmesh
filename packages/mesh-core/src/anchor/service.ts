@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ClassAHandoff } from "./handoff.js";
+import type { ClassAHandoff, Recovery } from "./handoff.js";
 import { MeshError } from "../client/errors.js";
 import { DurableDedupStore, MAX_DEDUP_RESULT_BYTES } from "./dedup.js";
 import {
@@ -142,7 +142,10 @@ export class DeliveryAnchor {
     z.int().min(1).max(2_147_483_647).parse(intervalMs);
     if (this.stopped || this.timer) conflict();
     this.timer = setInterval(() => {
-      void this.tickWatchdog().catch(() => { this.watchdogFailed = true; });
+      void this.tickWatchdog().catch(error => {
+        // An intentionally fenced watchdog leaves the authority guard responsible for stale requests.
+        this.watchdogFailed = !(this.handoff && error instanceof MeshError && error.code === "EPOCH_FENCED");
+      });
     }, intervalMs).unref();
   }
 
@@ -192,8 +195,8 @@ export class DeliveryAnchor {
       const reply = (result: { ok: boolean; payload: unknown }) => signAnchorReply(this.identity, {
         requestId, senderPeerId: this.anchorPeerId, targetPeerId: verifiedXPeerId, now: now ?? Date.now(), ...result,
       });
-      const run = async (reserve?: () => Promise<void>) => {
-        if (reads.includes(operation)) return reply({ ok: true, payload: await this.read(request, at) });
+      const run = async (reserve?: () => Promise<void>, recovery?: Recovery) => {
+        if (reads.includes(operation)) return reply({ ok: true, payload: await this.read(request, at, recovery) });
         // Recheck participation even for a retry that could hit the durable reply cache.
         if (operation === "anchor_put_artifact_chunk") {
           const input = putChunkSchema.parse(request.payload);
@@ -204,7 +207,7 @@ export class DeliveryAnchor {
           try {
             await this.storage.appendAudit({ at, event: "mutation", requestId });
             await reserve?.();
-            return { ok: true, payload: await this.mutate(request, at) };
+            return { ok: true, payload: await this.mutate(request, at, recovery) };
           } catch (error) {
             // An uncertain managed write must not clear its durable pending reservation.
             if (reserve && !(error instanceof z.ZodError || (error instanceof MeshError &&
@@ -240,7 +243,7 @@ export class DeliveryAnchor {
     return goalOf(state, goalId);
   }
 
-  private async read({ operation, senderPeerId: peer, payload }: AnchorEnvelope, now: number) {
+  private async read({ operation, senderPeerId: peer, payload }: AnchorEnvelope, now: number, recovery?: Recovery) {
     if (operation === "anchor_list_workers") {
       if (!this.operators.has(peer)) deny();
       empty.parse(payload);
@@ -272,7 +275,8 @@ export class DeliveryAnchor {
     }
     const { goalId } = goalKey.parse(payload);
     const goal = this.participate(state, peer, goalId, now);
-    return { goal, tasks: state.tasks.filter(t => t.goalId === goalId), attempts: state.attempts.filter(a => a.goalId === goalId),
+    const tasks = state.tasks.filter(t => t.goalId === goalId);
+    return { goal, tasks, ...(recovery && tasks.some(t => t.taskId === recovery.taskId) ? { recovery } : {}), attempts: state.attempts.filter(a => a.goalId === goalId),
       escalations: state.escalations.filter(e => e.goalId === goalId), verdicts: state.verdicts.filter(v => v.goalId === goalId) };
   }
 
@@ -285,7 +289,7 @@ export class DeliveryAnchor {
     });
   }
 
-  private async mutate(request: AnchorEnvelope, now: number): Promise<unknown> {
+  private async mutate(request: AnchorEnvelope, now: number, recovery?: Recovery): Promise<unknown> {
     const { operation, payload, senderPeerId: peer } = request;
     if (operation === "anchor_register_worker" || operation === "anchor_readmit_worker") {
       const input = register.parse(payload);
@@ -312,7 +316,7 @@ export class DeliveryAnchor {
       return this.mirror.putChunk(putChunkSchema.parse(payload), now);
     }
     return this.storage.mutate(async state => {
-      const result = await this.transition(state, request, now);
+      const result = await this.transition(state, request, now, recovery);
       if (Buffer.byteLength(canonicalJson({ ok: true, payload: result })) > MAX_DEDUP_RESULT_BYTES) {
         throw new MeshError("INVALID_RESPONSE", "Mutation reply too large.", 413);
       }
@@ -327,7 +331,7 @@ export class DeliveryAnchor {
     task.acceptedHeadSha = expectedHeadSha;
   }
 
-  private async transition(state: LedgerState, request: AnchorEnvelope, now: number): Promise<unknown> {
+  private async transition(state: LedgerState, request: AnchorEnvelope, now: number, recovery?: Recovery): Promise<unknown> {
     const { operation, senderPeerId: peer, payload } = request;
     const check = (key: { epoch: number; leaseId: string; attemptId: string }, role: "execution" | "verification" = "execution") => {
       if ((request.epoch !== undefined && request.epoch !== key.epoch) ||
@@ -417,7 +421,8 @@ export class DeliveryAnchor {
         } else {
           const milestone = task.latestMilestone;
           if (!attempt.latestHeadSha || milestone?.attemptId !== attempt.attemptId) conflict();
-          const needsVerifying = goal.verification?.mode === "independent_required" ||
+          if (this.handoff && (recovery?.taskId !== task.taskId || recovery.checkpoint !== "recoverable")) conflict();
+          const needsVerifying = !!this.handoff || goal.verification?.mode === "independent_required" ||
             input.verified === false || input.checksPassed === false || !(input.verified || input.checksPassed);
           if (needsVerifying || goal.verification?.requireHumanResultReview) {
             task.candidateAttemptId = attempt.attemptId;

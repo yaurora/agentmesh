@@ -9,7 +9,11 @@
 - Show every run's live trajectory, current durability state (`saved`, `synced`, `recoverable`, `verified`, `delivered`), plain-language failure/pause reason, and concrete actionable next step (recovery guidance on runtime, policy, router, lease, or verification blockers).
 - Keep Cockpit strictly free of secret material (tokens, private keys, `.env` secrets, raw internal IPs).
 - Preserve remote delivery progress, inbox items, and pending reviews transparently when Paseo Desktop or Mobile closes and reopens.
-- Communicate honest host-topology expectations across `1`-node, `2`-node, and `3+`-node deployments without overpromising unavailable failover or locking a consensus protocol in UI text.
+- Communicate honest host-topology expectations across `1`-node, `2`-node, and the approved [ADR-0014](../../adr/0014-fixed-raft-quorum-for-class-a-failover.md) fixed 2-of-3 physical Raft cohort (MacBook, Windows, NAS via `etcd v3` over Tailscale mTLS for MS08 Class A only, no deployment or live evidence yet) without overpromising unavailable failover.
+
+### Task-scoped recovery evidence
+
+The signed goal snapshot can carry optional `recovery` evidence for a matching Class A task. A majority read and a confirmed independent restore answer separate questions. Neither establishes route availability or executor eligibility. Reject a foreign task ID. Missing evidence leaves recovery unconfirmed. After disconnection, label the snapshot as historical and withhold live recovery claims until a fresh authorized read. Exercise wide and compact layouts.
 
 ### Phone continuity
 
@@ -38,7 +42,7 @@ When the selected daemon is reachable, distinguish registered host presence, the
 - **Topology honesty (`1`, `2`, `3+` hosts):**
   - *`1` node:* Local task runs with local worktree checks, explicit `saved` state only, and visible warning that no cross-host recovery exists.
   - *`2` nodes:* Supports distinct-peer verification (`09`) and Class A continuity when authoritative storage survives on the unaffected host, while warning truthfully that two-host partitions cannot prove exclusive autonomous takeover if the host holding creator/authority disappears.
-  - *`3+` independent nodes:* Enables cross-domain replication (`07`) and independent surviving-peer takeover when all four takeover prerequisites (`08`) hold, without advertising any fixed consensus protocol or implying unconditional availability when requirements fail.
+  - *`3` fixed voters ([ADR-0014](../../adr/0014-fixed-raft-quorum-for-class-a-failover.md)):* MacBook, Windows desktop, and Linux NAS run `etcd v3` over Tailscale mTLS for MS08 Class A failover only (no phone or extra container voting, not deployed or live-verified yet). Takeover requires `2 of 3` voters plus restore-eligible data and executor, a verified route, and elapsed grace, and one surviving vote blocks.
 - **Zero secret surface:** Sanitized inspection renders digests, lengths, redacted refs, and public peer labels only.
 
 ## Module Handoff

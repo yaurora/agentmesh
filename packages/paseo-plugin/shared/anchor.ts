@@ -376,6 +376,12 @@ export const anchorSubmitGoalRpc = defineRpc({
   }),
 });
 
+export const anchorGoalRecoverySchema = z.strictObject({
+  taskId: uuid,
+  authority: z.literal("raft-2-of-3"),
+  checkpoint: z.enum(["recoverable", "unconfirmed"]),
+});
+
 export const anchorGoalStateRpc = defineRpc({
   name: "mesh.anchor.goal-state",
   input: z.strictObject({ goalId: uuid }),
@@ -385,7 +391,13 @@ export const anchorGoalStateRpc = defineRpc({
     attempts: z.array(anchorAttemptRecordSchema).max(4096),
     escalations: z.array(anchorEscalationRecordSchema).max(1024),
     verdicts: z.array(verificationVerdictSchema).max(4096),
-  }),
+    recovery: anchorGoalRecoverySchema.optional(),
+  }).refine(
+    ({ goal, tasks, recovery }) => !recovery || tasks.some(
+      task => task.taskId === recovery.taskId && task.goalId === goal.goalId && task.effectClass === "A",
+    ),
+    "Recovery status must match a Class A task in this goal.",
+  ),
 });
 
 export const anchorResolveEscalationRpc = defineRpc({
@@ -483,6 +495,7 @@ export type VerificationFailure = z.output<typeof verificationFailureSchema>;
 export type AnchorRole = z.output<typeof anchorRoleSchema>;
 export type AnchorStatus = z.output<typeof anchorStatusSchema>;
 export type AnchorGoalRecord = z.output<typeof anchorGoalRecordSchema>;
+export type AnchorGoalRecovery = z.output<typeof anchorGoalRecoverySchema>;
 export type AnchorTaskRecord = z.output<typeof anchorTaskRecordSchema>;
 export type AnchorAttemptRecord = z.output<typeof anchorAttemptRecordSchema>;
 export type AnchorEscalationRecord = z.output<typeof anchorEscalationRecordSchema>;

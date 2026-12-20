@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { z } from "zod";
 import { Pressable, Text, View } from "react-native";
 import { TextInput } from "@getpaseo/plugin/client/ui";
 import { StatusPill, toneColor, type Theme, type Tone } from "./pulse";
@@ -7,20 +8,14 @@ import type {
   AnchorEscalationRecord,
   AnchorGoalRecord,
   AnchorTaskRecord,
-  VerificationVerdict,
+  anchorGoalStateRpc,
 } from "../shared/anchor";
 
 export { UUID_RE, isUuid } from "./uuid";
 export const SHA256_RE = /^[a-f0-9]{64}$/;
 export const COMMIT_RE = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
-export type GoalStateData = {
-  goal: AnchorGoalRecord;
-  tasks: AnchorTaskRecord[];
-  attempts: AnchorAttemptRecord[];
-  escalations: AnchorEscalationRecord[];
-  verdicts: VerificationVerdict[];
-};
+export type GoalStateData = z.output<typeof anchorGoalStateRpc.output>;
 
 export function shortSha(sha?: string): string {
   return sha ? sha.slice(0, 10) : "—";

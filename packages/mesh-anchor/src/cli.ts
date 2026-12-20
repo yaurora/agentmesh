@@ -3,7 +3,8 @@ import { lstat, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { ensureOwnerDirectory, FileAnchorStorage, InstallationIdentity, readOwnerFile, startAnchorServer, writeOwnerBytes } from "@agentmesh/core";
+import { ClassAHandoff, DeliveryAnchor, ensureOwnerDirectory, FileAnchorStorage, InstallationIdentity, readOwnerFile, startAnchorServer, writeOwnerBytes } from "@agentmesh/core";
+import { readRaftBinding } from "./raft-binding.js";
 import { configSchema, deploymentTemplates, generateAnchorNodeConfig } from "./config.js";
 
 export async function runCli(argv: string[], output: (line: string) => void = console.log, signal?: AbortSignal) {
@@ -12,8 +13,8 @@ export async function runCli(argv: string[], output: (line: string) => void = co
     "data-dir": { type: "string" }, "peer-id": { type: "string" }, port: { type: "string" },
     operator: { type: "string", multiple: true },
   } });
-  if (!values["data-dir"] || !["init-config", "start", "status"].includes(command ?? "")) {
-    throw new Error("Expected init-config, start or status and --data-dir.");
+  if (!values["data-dir"] || !["init-config", "start", "status", "bind-raft"].includes(command ?? "")) {
+    throw new Error("Expected init-config, bind-raft, start or status and --data-dir.");
   }
   const dataDir = resolve(values["data-dir"]);
   const path = join(dataDir, "anchor.json");
@@ -37,14 +38,28 @@ export async function runCli(argv: string[], output: (line: string) => void = co
   if (values.port || values.operator || values["peer-id"]) throw new Error("Configuration options apply only to init-config.");
   const config = await readOwnerFile(path, configSchema, 65536);
   if (!config) throw new Error("Initialize the anchor first.");
+  const binding = await readRaftBinding(dataDir);
+  const settings = { ...config, operators: new Map(config.operators), dataDir };
+  if (command === "bind-raft") {
+    if (!binding) throw new Error("Missing owner-only raft.json.");
+    const anchor = await DeliveryAnchor.open(settings);
+    try {
+      const handoff = await ClassAHandoff.provisionRaft(binding.assignment, binding.register);
+      await handoff.manage(anchor);
+      output(JSON.stringify({ bound: true, authority: "raft-2-of-3", taskId: binding.assignment.taskId }));
+    } finally { await anchor.stop(); }
+    return;
+  }
   if (command === "status") {
     const state = await FileAnchorStorage.snapshot(dataDir);
     const lock = await lstat(join(dataDir, "anchor.lock")).catch(error => { if (error.code !== "ENOENT") throw error; });
     output(JSON.stringify({ anchorPeerId: config.anchorPeerId, port: config.port, locked: !!lock,
+      authority: state.handoffId ? "managed" : binding ? "binding-required" : "local",
       goals: state.goals.length, tasks: state.tasks.length, runningAttempts: state.attempts.filter(a => a.status === "running").length }));
     return;
   }
-  const server = await startAnchorServer({ ...config, operators: new Map(config.operators), dataDir });
+  const handoff = binding && await ClassAHandoff.openRaft(binding.assignment, binding.register);
+  const server = await startAnchorServer({ ...settings, ...(handoff ? { handoff } : {}) });
   let finish!: () => void;
   const stopped = new Promise<void>(resolve => { finish = resolve; });
   process.once("SIGINT", finish);
@@ -63,7 +78,7 @@ export async function runCli(argv: string[], output: (line: string) => void = co
 
 if (process.argv[1] && await realpath(process.argv[1]).catch(() => "") === fileURLToPath(import.meta.url)) {
   runCli(process.argv.slice(2)).catch(() => {
-    console.error("Anchor command failed. Check configuration, owner permissions and exclusive lock.");
+    console.error("Anchor command failed. Check configuration, owner permissions, exclusive lock and any Raft binding.");
     process.exitCode = 1;
   });
 }

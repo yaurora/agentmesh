@@ -109,3 +109,20 @@ test("CLI refuses accessible data directories, permissive configuration and syml
     await symlink(config + ".owner", config);
     await assert.rejects(status(), denied);
   });
+
+test("MS08 invalid Raft pins block startup before serving the local ledger", async t => {
+  const root = await mkdtemp(join(tmpdir(), "anchor-raft-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, "anchor");
+  const op = await InstallationIdentity.open(join(root, "op"));
+  const args = ["--data-dir", dir];
+  await runCli(["init-config", ...args, "--peer-id", "anchor", "--operator", "op=" + op.publicKey], () => {});
+  const { writeOwnerFile } = await import("@agentmesh/core");
+  await writeOwnerFile(join(dir, "raft.json"), { voters: [] });
+  const output: string[] = [];
+  const write = (line: string) => output.push(line);
+  for (const command of ["start", "bind-raft", "status"]) {
+    await assert.rejects(runCli([command, ...args], write, AbortSignal.abort()), { code: "INVALID_RESPONSE" });
+  }
+  assert.deepEqual(output, []);
+});

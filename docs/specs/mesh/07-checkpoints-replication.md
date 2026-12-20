@@ -45,6 +45,10 @@ Hands validated `recoverable` cross-domain Git closures and signed checkpoint re
 
 Before a Class A worker reports completion, compare the current clean Git head with the latest acknowledged milestone for this attempt and epoch. A skipped oversize upload, dirty tree or missing evidence blocks completion. A saved milestone alone cannot establish independent restoration.
 
+### MS08 handoff notification
+
+The [local relay](../../../packages/mesh-anchor/src/raft-relay.ts) sends only a content digest and revision between trusted authority processes. A notice cannot authorize restoration or takeover. The receiver fetches through its own scoped Mesh client, verifies the checkpoint and publishes its signed receipt. Duplicate notices for the last acknowledged revision must not be interpreted as the next checkpoint. An earlier acknowledgement cannot confirm a newer milestone.
+
 ## Acceptance Cases
 
 - **`MS07-01` (`positive` — Multi-chunk `<512 KiB` transfer passes SHA-256 integrity):** Bundle or evidence bundle exceeding `1.5 MiB` splits into `<512 KiB` chunks with no 1-chunk total limit and reassembles identically with SHA-256 verification.

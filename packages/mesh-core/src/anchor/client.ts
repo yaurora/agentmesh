@@ -1,3 +1,4 @@
+import { recoverySchema } from "./handoff.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { AgentMeshClient } from "../client/discovery.js";
@@ -170,6 +171,7 @@ export class AnchorRpcClient {
     return this.call("anchor_get_goal_state", input, z.strictObject({
       goal: goalRecordSchema, tasks: z.array(taskRecordSchema).max(1024),
       attempts: z.array(attemptRecordSchema).max(4096), escalations: z.array(escalationRecordSchema).max(1024),
+      recovery: recoverySchema.optional(),
       verdicts: z.array(verificationVerdictSchema).max(4096).default([]),
     }));
   }
