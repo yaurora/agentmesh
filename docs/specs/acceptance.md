@@ -118,7 +118,7 @@ Use disposable projects and pre-authorized test hosts. Record source and install
 
 ### Paseo-native mesh and agent teams (ADR-0016 — PN-01..PN-04)
 
-[ADR-0016](../adr/0016-paseo-native-mesh-and-agent-teams.md) and [paseo-native-mesh.md](paseo-native-mesh.md#6-acceptance-criteria-matrix-pn-011pn-044) define the Paseo-native specification (`PN-01`..`PN-04`), superseding mandatory Hub/Router startup blocking and `etcd` (`ADR-0014` / `spec/managed-raft` `ADR-0015`). `PN-01` is fixed and locally verified at `637eaa1` (`42` focused pass; `676` full pass / `11` skipped; new `PN-01.2`/`PN-01.3` checks passed at `637eaa1`, not `e814b7c`; `@live` multi-machine pending). `PN-02`..`PN-04` are approved targets (remote Git inspection/clone **blocked** on `0.21.3`). All existing BDD criteria remain unchanged.
+[ADR-0016](../adr/0016-paseo-native-mesh-and-agent-teams.md) and [paseo-native-mesh.md](paseo-native-mesh.md#6-acceptance-criteria-matrix-pn-011pn-044) define the Paseo-native specification (`PN-01`..`PN-04`), superseding mandatory Hub/Router startup blocking and `etcd` (`ADR-0014` / `spec/managed-raft` `ADR-0015`). `PN-01` is fixed and locally verified at `637eaa1` (`42` focused pass; `676` full pass / `11` skipped; new `PN-01.2`/`PN-01.3` checks passed at `637eaa1`, not `e814b7c`; `@live` multi-machine pending). `PN-02`..`PN-04` are approved targets (see [proposed remote Git design](../architecture/owner-workflow.md#proposed-target-scoped-remote-git-design-adr-0016--pn-02) and [loopback hook probe](../architecture/owner-workflow.md#reproducible-evidence)). All existing BDD criteria remain unchanged.
 
 ### Modular target acceptance outside the executable BDD inventory (`MS01`–`MS10`)
 

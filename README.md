@@ -97,6 +97,8 @@ To find advertised egress destinations, use `mesh_discover_peers` with `{"type":
 
 - [End-to-end product specifications](docs/specs/mesh/README.md) — Follow a project from first enrollment to verified delivery. Each module describes its handoff, failure behavior and acceptance checks. These are targets. See the [acceptance index](docs/specs/acceptance.md) for evidence requirements.
 
+- [Remote Git design and SDK evidence](docs/architecture/owner-workflow.md#proposed-target-scoped-remote-git-design-adr-0016--pn-02) — How the selected host would prepare its own checkout and which headless operations still need verification.
+
 - [Implementation gaps at `0d319bc`](docs/architecture/implementation-gaps.md) — Source, harness and release evidence by acceptance criterion.
 
 - [Product acceptance criteria and traceability](docs/specs/acceptance.md) — Existing requirements and stories mapped to [Gherkin scenarios](docs/specs/bdd/) and independent evidence gates.

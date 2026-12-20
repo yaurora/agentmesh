@@ -1,6 +1,6 @@
 # ADR-0016 — Paseo-native mesh discovery, Git-fingerprint repositories, and agent teams
 
-**Accepted · 2026-12-20 · Phase 1 (`PN-01`): fixed and locally verified at `637eaa1` (`42` focused pass; `676` full pass / `11` skipped; new `PN-01.2`/`PN-01.3` checks not at `e814b7c`; `@live` pending). Phases 2–3 (`PN-02`–`PN-04`): target specs (not yet implemented or live-verified; remote Git inspection/clone blocked under Paseo `0.21.3`).**
+**Accepted · 2026-12-20 · Phase 1 (`PN-01`): fixed and locally verified at `637eaa1` (`42` focused pass; `676` full pass / `11` skipped; new `PN-01.2`/`PN-01.3` checks not at `e814b7c`; `@live` pending). Phases 2–3 (`PN-02`–`PN-04`): target specs ([proposed remote Git design](../architecture/owner-workflow.md#proposed-target-scoped-remote-git-design-adr-0016--pn-02), not implemented).**
 
 Supersedes [ADR-0014](0014-fixed-raft-quorum-for-class-a-failover.md) (`etcd v3`) and any managed-etcd voter architecture (such as `ADR-0015` on `spec/managed-raft`), and retires mandatory `google/agentmesh` Hub/Router startup blocking from [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md). Aligns [ADR-0008](0008-persistent-agent-teams.md) and [ADR-0009](0009-app-introduced-machines.md) with Paseo-native trust and discovery while preserving [ADR-0010](0010-machine-native-providers.md) (machine-native providers) and [ADR-0013](0013-mesh-product-boundary.md) (distributed execution scope).
 
@@ -32,11 +32,11 @@ This decision supersedes [ADR-0014](0014-fixed-raft-quorum-for-class-a-failover.
 
 Primary discovery, live remote capability inspection, and remote execution run natively on Paseo Connected Hosts (`paseo.hosts.list()` / `paseo.hosts.observe()` + `paseo.hosts.client(serverId)`) plus the Paseo App multi-host registry, with lightweight Ed25519 peer sync only when needed. No Hub, no `etcd`, and no fallback to terminals, prompts, or undocumented RPCs. Daemon-observed status, `enabled`, and capabilities are never overridden by App foreground visibility; background dispatch always rechecks the originating daemon's direct link.
 
-### 3. Git-Fingerprint Repository Registry (Phase 2 target; remote Git entry blocked on `0.21.3`)
+### 3. Git-Fingerprint Repository Registry (Phase 2 target; App-selected `B` proposed, daemon-`A` → `B` blocked)
 
 - Raw remote URLs MUST pass strict validation (credential-free `https://`, `ssh://`, or SCP-like `[user@]host:path`; reject `http://`, `git://`, `file://`, `ext::`, passwords/tokens, queries, `..`/`%2e%2e`, backslashes, control chars, leading `-`) **before** computing the lowercase `host/owner/repo` fingerprint, saving `cloneUrl`, or invoking Git.
 - Users can add a validated Git URL or reference an existing local Git folder, explicitly authorize `read` and `execute` per node, and view a Node × Directory mapping across machines.
-- Missing repositories on authorized nodes are auto-cloned **to bind only** (never creating a worktree during clone) once a supported target-host execution entry is verified; until then, remote auto-match and remote auto-clone stay explicitly **blocked** (`REMOTE_GIT_ENTRY_UNAVAILABLE`) and show `unknown`, never `missing` or originator-side Git.
+- Missing repositories on authorized nodes are auto-cloned **to bind only** (never creating a worktree during clone) via explicit owner action on [App-selected `B` (`useRpc`/`server.handle`)](../architecture/owner-workflow.md#proposed-target-scoped-remote-git-design-adr-0016--pn-02) (proposed, not implemented; no implicit clone from grant, zero new key tier/Hub/listener/private APIs); headless daemon-`A` → `B` (`hosts.client(B)`) remote auto-match and cold clone remain **blocked** (`REMOTE_GIT_ENTRY_UNAVAILABLE`) and show `unknown`, never `missing`, auto-forwarding, or originator-side Git.
 - Local-only folders without a Git remote are bound as local-only with an editable Git remote field reserved; once filled and validated, the plugin initializes/attaches `origin` (failing closed on conflicting `origin`) and promotes to standard Git-managed sync.
 
 ### 4. Global Member Library, `.agentmesh/team.json`, and `paseo-agent-team`-Style Collaboration (Phase 3 target)
@@ -52,13 +52,13 @@ Design strictly within installed Paseo `0.21.3` capabilities:
 
 1. Plugins cannot export daemon passwords or relay keys to auto-call `paseo.hosts.add()`. App-only hosts aggregate while the Paseo App is open; headless, phone-off cross-host execution requires one-time linking in Paseo Connected Hosts.
 2. Public `PaseoApi` does not expose `invokePluginRpc`.
-3. `paseo.projects.list()` returns `projectDisplayName` / `projectRootPath` / `projectKind` and omits `remote.origin.url`, and `paseo.workspaces.create()` supports `directory` and `worktree` creation only — so remote Git inspection and clone have no supported remote entry in stock `0.21.3`.
+3. `paseo.projects.list()` returns `projectDisplayName` / `projectRootPath` / `projectKind` without `remote.origin.url`, and `paseo.workspaces.create()` supports `directory`/`worktree` only — see the [proposed target-scoped remote Git design](../architecture/owner-workflow.md#proposed-target-scoped-remote-git-design-adr-0016--pn-02) and [loopback hook probe](../architecture/owner-workflow.md#reproducible-evidence).
 4. Public `PaseoAgentCreateOptions` (`@getpaseo/client` `dist/index.d.ts:183–210`) uses top-level `cwd`, `config.provider` as a single `"provider/model"` string (no `config.model` or `config.cwd`), and `config.mcpServers` as a `Record<string, McpServerConfig>` map (never a string array) requiring provider `mcpServers` support.
 
 ## Implementation Scope
 
 - **Phase 1 (`PN-01` — fixed & locally verified at `637eaa1`: `42` focused pass, `676` full pass / `11` skipped; `@live` pending):** non-blocking Paseo-native node discovery and live remote capability inspection with restrictive whole-row daemon selection, App-never-overrides-daemon (`"App connected · Background route unavailable"`), unified `inspectCapabilities` with one shared `5_000 ms` total remote deadline, single-call late `remote.dispose()`, and `query.isPaused` fail-closed hide (new `PN-01.2`/`.3` checks passed at `637eaa1`, not `e814b7c`).
-- **Phase 2 (`PN-02` — target, not yet implemented or live-verified; remote Git entry blocked on `0.21.3`):** raw URL validation, Git-fingerprint repository registry, separate `read`/`execute` receiver authorization, Node × Directory mapping, binding-only auto-clone, and local-only remote promotion.
+- **Phase 2 (`PN-02` — target, not yet implemented or live-verified; App-selected `B` proposed, daemon-`A` → `B` blocked on `0.21.3`):** raw URL validation, Git-fingerprint repository registry, separate `read`/`execute` receiver authorization, Node × Directory mapping, binding-only auto-clone, and local-only remote promotion.
 - **Phase 3 (`PN-03`–`PN-04` — target, not yet implemented or live-verified):** reusable global Member Library, `<repo>/.agentmesh/team.json` Git sync, runtime-enforced read-only Planner Agent auto-tailoring, unified idempotent dispatch with target-host MCP resolution and zero silent downgrade, and sync/error boundaries.
 
 ## Consequences
