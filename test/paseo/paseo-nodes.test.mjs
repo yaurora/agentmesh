@@ -30,6 +30,8 @@ test("Paseo nodes isolate routed failures and dispose each opened client without
     host("build", "  Builder  "), host("sleep", "https://192.168.1.7/CANARY", "offline"),
     host("disabled", "Bad\nCANARY", "disabled"), host("error", "Failed", "error"),
     host("reject", "Unreachable"), host("throws", "Unavailable"),
+    { ...host("mismatch", "Changed identity", "online"),
+      error: { code: "server_id_mismatch", message: "CANARY https://192.168.1.8" } },
   ];
   const routed = [], disposed = [], inspected = [];
   const server = await serverHost(t, undefined, { paseo: {
@@ -53,12 +55,16 @@ test("Paseo nodes isolate routed failures and dispose each opened client without
   await t.waitFor(async () => assert.notEqual((await server.rpc("mesh.status")).error?.code, "STARTING"));
   assert.equal((await server.rpc("mesh.peers")).ready, false);
   const snapshot = await server.rpc("mesh.paseo-nodes", { includeCapabilities: true });
-  assert.equal(snapshot.total, 6);
-  assert.equal(snapshot.nodes.length, 7);
+  assert.equal(snapshot.total, 7);
+  assert.equal(snapshot.nodes.length, 8);
   assert.deepEqual(snapshot.nodes[0], snapshot.self);
   assert.equal(snapshot.self.name, "This Paseo host");
   const rows = new Map(snapshot.nodes.map(row => [row.serverId, row]));
   assert.equal(rows.get("build").name, "Builder");
+  assert.equal(rows.get("mismatch").status, "error");
+  assert.equal(rows.get("mismatch").capabilities, undefined);
+  assert.equal(routed.includes("mismatch"), false);
+  assert.doesNotMatch(JSON.stringify(snapshot), /server_id_mismatch/);
   assert.doesNotMatch(JSON.stringify(snapshot), /CANARY|ssh:|https:|192\.168|hidden/);
   for (const [id, provider, count] of [["local", "codex", 2], ["build", "claude", 3]]) {
     const { providers, projectCount } = rows.get(id).capabilities;

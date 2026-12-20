@@ -229,7 +229,7 @@ export function registerPaseoNodes(server: PluginServerContext) {
       const fallbackId = (serverId ?? registrationId ?? "node").slice(0, 6);
       const name = sanitizePaseoHostName(host.label, "Paseo host " + fallbackId);
       const statusResult = paseoNodeStatusSchema.safeParse(host.status);
-      const status = statusResult.success ? statusResult.data : "error";
+      const status = host.error?.code === "server_id_mismatch" || !statusResult.success ? "error" : statusResult.data;
       const enabled = host.enabled === true;
       return {
         serverId,
