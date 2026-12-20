@@ -966,6 +966,7 @@ function raftFixture() {
   const rows = new Map<string, { value: string; revision: string }>();
   let generation = 0;
   const register = {
+    onReceipt: undefined as (() => Promise<void>) | undefined,
     clusterId: "test-cluster", voters, available: true, loseReply: false, rejectGrant: false, protected: false, guards: [] as unknown[],
     async read(key: string) {
       if (!this.available) throw new MeshError("UNREADY", "No quorum", 503);
@@ -973,6 +974,9 @@ function raftFixture() {
     },
     async compareAndSet(key: string, revision: string | null, value: string, guard?: { protectMs: number } | { requireExpired: true }) {
       this.guards.push(guard);
+      const existing = rows.get(key);
+      if (this.onReceipt && existing && JSON.parse(value).vote.receipt?.revision !== JSON.parse(existing.value).vote.receipt?.revision)
+        await this.onReceipt();
       if (this.rejectGrant && guard && "protectMs" in guard) throw new MeshError("UNREADY", "Grant unavailable", 503);
       if (this.protected && guard && "requireExpired" in guard) {
         this.protected = false;
@@ -1168,4 +1172,48 @@ test("Raft pending stays blocked if the grant changed the protected ledger befor
   await assert.rejects(DeliveryAnchor.open({ anchorPeerId: "anchor", dataDir: f.dataDir,
     operators: new Map([["op", config.receiver.publicKey]]), handoff }), { code: "UNREADY" });
   assert.equal(register.guards.length, count);
+});
+
+
+test("Raft receiver retries a stale receipt CAS after a concurrent heartbeat extends the same lease", async t => {
+  const { f, register, worker, first, survivor, graceUntil } = await raftManaged(t);
+  const parent = await survivor.previousReceiptRevision();
+  let writes = 0;
+  register.onReceipt = async () => {
+    if (++writes !== 1) return;
+    f.advance(5_000);
+    const { attemptId, leaseId, epoch } = first.attempt;
+    await f.a.rpc.workerHeartbeat({ attempts: [{ attemptId, leaseId, epoch }] });
+  };
+  await edit(first.cwd, "renewed");
+  const m = (await worker.onTurnSettled(first.agentId))!;
+  assert.equal(writes, 2);
+  assert.equal((await survivor.deadline()).graceUntil, graceUntil + 5_000);
+  const current = await survivor.latest();
+  assert.equal(current?.headSha, m.headSha);
+  assert.equal(current?.parent?.revision, parent);
+});
+
+test("Raft receiver keeps verified bytes and never retries a lost receipt reply", async t => {
+  const { register, worker, first, survivor, remote } = await raftManaged(t);
+  let writes = 0;
+  register.onReceipt = async () => { writes++; register.loseReply = true; };
+  await edit(first.cwd, "lost");
+  await assert.rejects(worker.onTurnSettled(first.agentId), { code: "UNREADY" });
+  assert.equal(writes, 1);
+  const receipt = (await survivor.latest())!;
+  assert.equal(receipt.seq, 2);
+  assert.ok((await stat(join(remote.dataDir, receipt.revision, "portable.json"))).size > 0);
+});
+
+test("Raft receiver refuses a newer revision without a lease extension", async t => {
+  const { f, register, worker, first, survivor } = await raftManaged(t);
+  let writes = 0;
+  register.onReceipt = async () => {
+    if (++writes === 1) await f.a.rpc.workerHeartbeat({ attempts: [] });
+  };
+  await edit(first.cwd, "unrelated");
+  await assert.rejects(worker.onTurnSettled(first.agentId), { code: "EPOCH_FENCED" });
+  assert.equal(writes, 1);
+  assert.equal(await survivor.latest(), null);
 });

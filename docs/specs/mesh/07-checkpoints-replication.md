@@ -47,7 +47,7 @@ Before a Class A worker reports completion, compare the current clean Git head w
 
 ### MS08 handoff notification
 
-The [local relay](../../../packages/mesh-anchor/src/raft-relay.ts) sends only a content digest and revision between trusted authority processes. A notice cannot authorize restoration or takeover. The receiver fetches through its own scoped Mesh client, verifies the checkpoint and publishes its signed receipt. Duplicate notices for the last acknowledged revision must not be interpreted as the next checkpoint. An earlier acknowledgement cannot confirm a newer milestone.
+The [local relay](../../../packages/mesh-anchor/src/raft-relay.ts) sends only a content digest and revision between trusted authority processes. A notice cannot authorize restoration or takeover. The receiver fetches through its own scoped Mesh client, verifies the checkpoint and publishes its signed receipt. Duplicate notices for the last acknowledged revision must not be interpreted as the next checkpoint. An earlier acknowledgement cannot confirm a newer milestone. If a heartbeat extends the same lease during restoration, only a definitive revision conflict permits a bounded receipt retry against the same confirmed parent and unchanged milestone. Preserve verified bytes after a lost acknowledgement. Never retry an ambiguous write blindly.
 
 ## Acceptance Cases
 

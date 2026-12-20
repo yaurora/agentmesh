@@ -31,6 +31,10 @@ export type RaftHandoffConfig = Omit<ClassAHandoffConfig, "voters" | "available"
 export type CheckpointOffer = { revision: string; digest: string };
 class LeaseProtected extends MeshError {}
 
+function staleRevision(error: unknown) {
+  return error instanceof MeshError && error.code === "EPOCH_FENCED" && error.status === 409;
+}
+
 async function interruptible<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
   signal.throwIfAborted();
   let abort!: () => void;
@@ -452,11 +456,27 @@ export class ClassAHandoff {
         if (!written) unavailable();
         if (this.now() >= expires) fenced();
         committing = true;
-        await commit({ ...v, receipt });
+        try { await commit({ ...v, receipt }); }
+        catch (error) {
+          if (!(this.votes instanceof RaftVotes) || !staleRevision(error)) throw error;
+          // Rebase once on a renewed lease. Never overwrite a new milestone, parent or decision.
+          const prior = v.lease;
+          await this.votes.transact(async (fresh, retry) => {
+            const lease = fresh.lease;
+            if (fresh.pending || fresh.closed || fresh.decision || !fresh.ledger || !lease ||
+                fresh.generation <= v.generation || lease.leaseExpiresAt <= prior.leaseExpiresAt ||
+                lease.graceUntil - lease.leaseExpiresAt !== prior.graceUntil - prior.leaseExpiresAt ||
+                this.now() >= Math.min(lease.leaseExpiresAt, lease.budgetUntil) ||
+                payloadDigest(fresh.receipt) !== payloadDigest(v.receipt) ||
+                payloadDigest(lease) !== payloadDigest({ ...prior, leaseExpiresAt: lease.leaseExpiresAt,
+                  graceUntil: lease.graceUntil })) fenced();
+            await retry({ ...fresh, receipt });
+          });
+        }
         return receipt;
       } catch (error) {
         // A lost Raft reply can leave a committed receipt. Keep its verified bytes intact.
-        if (committing && this.votes instanceof RaftVotes && !(error instanceof MeshError && error.code === "EPOCH_FENCED")) throw error;
+        if (committing && this.votes instanceof RaftVotes && !staleRevision(error)) throw error;
         if (written) await unlink(file);
         await rm(restored.cwd, { recursive: true, force: true });
         await rmdir(slot).catch(e => { if (e.code !== "ENOTEMPTY") throw e; });

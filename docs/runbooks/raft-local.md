@@ -10,14 +10,14 @@ The harness uses three process-owned temporary data directories, loopback-only p
 
 - Lose one member and compete for one revision. Exactly one conditional commit succeeds. Reject wrong cluster IDs, a changed voter roster, stale revisions and missing client credentials.
 - Lose two members. Both reads and writes must stop. Restart members with their existing fixture state and verify the winning revision.
-- Advance the successor clock before the independent lease expires. Deny early takeover. Do not clear the decision when the lease key expires.
+- Advance the successor clock before the independent lease expires. Deny early takeover. Compare a renewed lease with an unrenewed control and require the renewed key to block takeover beyond the original expiry. Do not clear the decision when the lease key expires.
 - Transfer signed Git checkpoints through the local Mesh fixture. Stop the Anchor and one voter, remove the producer data and recover into a private checkout. Verify continuity, one Epoch 2 execution and rejection after rejoin. Placement and execution are test callbacks. No model is invoked.
 
 ## Authority process boundary
 
 The standalone Anchor supports an optional owner-only `raft.json` alongside `anchor.json`. Its only top-level fields are `cluster` and `assignment`. The [cluster schema](../../packages/mesh-anchor/src/raft.ts) takes decimal string `clusterId` and three voters with `domain`, decimal string `memberId` and distinct canonical HTTPS origins in `endpoint`. The [assignment schema](../../packages/mesh-core/src/anchor/handoff.ts) pins one pending Class A task, its goal, repository, base, write scope and four distinct peer identities. Each role has a peer ID, public key and physical domain. The producer and Anchor may share a machine. The receiver and successor may share a different one. All domains must belong to the voter set.
 
-The authority reads `raft-ca.crt`, `raft-client.crt` and `raft-client.key` from its private directory. The CLI cannot enable the loopback fixture exception. With the issuer stopped, `bind-raft` takes the existing exclusive ledger lock and binds a pre-authorized pending assignment once. A configured `start` must reopen that exact binding. Missing, conflicting, modified or uncertain state blocks serving. Local `status` reports the binding, never a quorum or a guarantee of restoration. A lost write response is not permission to reprovision.
+The authority reads `raft-ca.crt`, `raft-client.crt` and `raft-client.key` from its private directory. The CLI cannot enable the loopback fixture exception. With the issuer stopped, `bind-raft` takes the existing exclusive ledger lock and binds a pre-authorized pending assignment once. A configured `start` must reopen that exact binding. Missing, conflicting, modified or uncertain state blocks serving. Local `status` reports the binding, never a quorum or a guarantee of restoration. A lost write response is not permission to reprovision. Only the original issuer holding its exclusive lock can clear a pending reservation when its binding and its in-memory and on-disk ledger digests all still match. Any changed or missing ledger stays blocked.
 
 ## Physical gate remains closed
 

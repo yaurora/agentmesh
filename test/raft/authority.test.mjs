@@ -50,3 +50,21 @@ test("MS08 a fast successor clock cannot invalidate the quorum-side lease", { ti
   assert.equal((await store.read("lease")).value, "successor");
   await assert.rejects(take(), { code: "EPOCH_FENCED" });
 });
+
+test("MS08 renewed protection outlives the original lease on real voters", { timeout: 45_000 }, async t => {
+  const cluster = await startCluster();
+  t.after(() => cluster.close());
+  const { clusterId, voters, tls } = cluster;
+  const store = new EtcdRaftRegister({ clusterId, voters }, tls, "loopback-fixture");
+  const initial = await store.compareAndSet("task", null, "first", { protectMs: 2000 });
+  // The control starts after the first grant with the same TTL. Wait for actual cluster expiry.
+  const control = await store.compareAndSet("control", null, "first", { protectMs: 2000 });
+  const renewed = await store.compareAndSet("task", initial, "renewed", { protectMs: 12_000 });
+  const takeover = () => store.compareAndSet("task", renewed, "next", { requireExpired: true });
+  await t.waitFor(() => store.compareAndSet("control", control, "expired", { requireExpired: true }),
+    { interval: 300, timeout: 15_000 });
+  await assert.rejects(takeover(), { code: "UNREADY", status: 425 });
+  assert.equal((await store.read("task")).value, "renewed");
+  await t.waitFor(takeover, { interval: 300, timeout: 18_000 });
+  assert.equal((await store.read("task")).value, "next");
+});
