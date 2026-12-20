@@ -63,12 +63,47 @@ const statusPriority: Record<PaseoNodeStatus, number> = {
   disabled: 0,
 };
 
-function preferSnapshot(next: PaseoNodeCapabilities, prior: PaseoNodeCapabilities | undefined): boolean {
-  if (!prior) return true;
-  const count = next.providers.length;
-  const previousCount = prior.providers.length;
-  if ((count > 0) !== (previousCount > 0)) return count > 0;
-  return next.observedAt > prior.observedAt || (next.observedAt === prior.observedAt && count > previousCount);
+const snapshotKeys = [
+  ...Object.keys(paseoNodeCapabilitiesSchema.shape),
+  ...Object.keys(paseoProviderCapabilitySchema.shape),
+].sort();
+
+function textOrder(a?: string, b?: string): number {
+  if (a === b) return 0;
+  if (!a || !b) return a ? -1 : 1;
+  return a < b ? -1 : 1;
+}
+
+// Select a whole source record. Never pair a registration with another route's availability or snapshot.
+function compareRoutes(a: PaseoNodeEntry, b: PaseoNodeEntry): number {
+  const daemon = a.linkKind === "daemon-linked";
+  const enabled = Number(a.enabled) - Number(b.enabled);
+  const status = statusPriority[a.status] - statusPriority[b.status];
+  const registration = textOrder(a.registrationId, b.registrationId);
+  const host = textOrder(a.hostId, b.hostId);
+  const route = daemon ? enabled || status || registration || host : -status || -enabled || host || registration;
+  if (route) return route;
+
+  const left = a.capabilities;
+  const right = b.capabilities;
+  const l = left?.providers.length ?? 0;
+  const r = right?.providers.length ?? 0;
+  return Number(r > 0) - Number(l > 0) ||
+    (right?.observedAt ?? -1) - (left?.observedAt ?? -1) ||
+    r - l || textOrder(a.name, b.name) ||
+    textOrder(JSON.stringify(left, snapshotKeys), JSON.stringify(right, snapshotKeys));
+}
+
+function selectRoutes(hosts: readonly PaseoNodeEntry[], linkKind: "daemon-linked" | "app-only") {
+  const routes = new Map<string | symbol, PaseoNodeEntry>();
+  for (const host of hosts) {
+    // A registration only identifies repeated unresolved observations within its own source.
+    const key = host.serverId ?? (host.registrationId ? ":" + host.registrationId : Symbol());
+    const candidate = { ...host, linkKind };
+    const prior = routes.get(key);
+    if (!prior || compareRoutes(candidate, prior) < 0) routes.set(key, candidate);
+  }
+  return routes;
 }
 
 export function mergeClientPaseoNodes(input: {
@@ -77,39 +112,26 @@ export function mergeClientPaseoNodes(input: {
   appHosts?: readonly PaseoNodeEntry[];
 }): PaseoNodeEntry[] {
   const self: PaseoNodeEntry = { ...input.self, linkKind: "self", status: "online", enabled: true };
-  const peers: PaseoNodeEntry[] = [];
-  const servers = new Map<string, PaseoNodeEntry>();
-  const registrations = new Map<string, PaseoNodeEntry>();
-  if (self.serverId !== null) servers.set(self.serverId, self);
+  const daemon = selectRoutes(input.daemonHosts, "daemon-linked");
+  const app = selectRoutes(input.appHosts ?? [], "app-only");
+  if (self.serverId !== null) daemon.delete(self.serverId);
 
-  function add(host: PaseoNodeEntry, linkKind: "daemon-linked" | "app-only") {
-    // Registration IDs only deduplicate repeated observations of an unresolved registration.
-    const index = host.serverId === null ? registrations : servers;
-    const key = host.serverId ?? host.registrationId;
-    const prior = key === undefined ? undefined : index.get(key);
-    if (!prior) {
-      const entry = { ...host, linkKind };
-      peers.push(entry);
-      if (key !== undefined) index.set(key, entry);
-      return;
+  const peers = [...daemon.values()];
+  for (const host of app.values()) {
+    const target = host.serverId === null ? undefined :
+      host.serverId === self.serverId ? self : daemon.get(host.serverId);
+    if (!target) {
+      peers.push(host);
+      continue;
     }
-
-    prior.name ||= host.name;
-    if (host.hostId && (linkKind === "app-only" || !prior.hostId)) prior.hostId = host.hostId;
-    if (host.capabilities && preferSnapshot(host.capabilities, prior.capabilities)) prior.capabilities = host.capabilities;
-    if (prior === self) return;
-    if (linkKind === "daemon-linked" && host.registrationId) prior.registrationId ??= host.registrationId;
-    if (statusPriority[host.status] > statusPriority[prior.status]) prior.status = host.status;
-    prior.enabled ||= host.enabled;
+    if (host.hostId) target.hostId = host.hostId;
+    target.name ||= host.name;
   }
-
-  // Daemon records own the link, registration and display name. App records can enrich them.
-  for (const host of input.daemonHosts) add(host, "daemon-linked");
-  for (const host of input.appHosts ?? []) add(host, "app-only");
 
   peers.sort((a, b) => statusPriority[b.status] - statusPriority[a.status] ||
     Number(a.linkKind === "app-only") - Number(b.linkKind === "app-only") ||
     a.name.localeCompare(b.name) ||
-    (a.serverId ?? a.registrationId ?? "").localeCompare(b.serverId ?? b.registrationId ?? ""));
+    (a.serverId ?? a.registrationId ?? "").localeCompare(b.serverId ?? b.registrationId ?? "") ||
+    textOrder(a.serverId ?? undefined, b.serverId ?? undefined) || compareRoutes(a, b));
   return [self, ...peers];
 }

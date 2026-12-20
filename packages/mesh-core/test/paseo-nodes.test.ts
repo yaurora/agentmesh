@@ -22,20 +22,20 @@ test("matching server IDs combine daemon registration with app host, never match
   const app = node("paired", { name: "Alias", hostId: "app", status: "online", enabled: true, linkKind: "app-only" });
   const result = mergePaseoNodes({ self, daemonHosts: [daemon, node("second")], appHosts: [app, node("third")] });
   assert.deepEqual(result.map(row => row.serverId), ["local", "paired", "second", "third"]);
-  assert.deepEqual(result[1], { ...daemon, enabled: true, status: "online", hostId: "app" });
+  assert.deepEqual(result[1], { ...daemon, hostId: "app" });
   assert.equal(result[3]?.linkKind, "app-only");
   assert.equal(daemon.status, "connecting");
   assert.equal(self.enabled, false);
 });
 
-test("self stays first and online while receiving the app host ID and freshest useful capabilities", () => {
+test("self stays pinned and uses only the app host ID even with richer remote snapshots", () => {
   const self = node("local", { status: "disabled", name: "Owner", capabilities: snapshot(10, "a") });
-  const latest = snapshot(20, "b");
+  const latest = snapshot(20, "b", "c");
   const result = mergePaseoNodes({
     self, daemonHosts: [node("local", { registrationId: "extra", capabilities: snapshot(15, "c") })],
     appHosts: [node("local", { hostId: "app", name: "Alias", capabilities: latest })],
   });
-  assert.deepEqual(result, [{ ...self, linkKind: "self", status: "online", enabled: true, hostId: "app", capabilities: latest }]);
+  assert.deepEqual(result, [{ ...self, linkKind: "self", status: "online", enabled: true, hostId: "app" }]);
 });
 
 test("only an empty daemon or self name yields to an app name", () => {
@@ -58,25 +58,71 @@ test("null server IDs do not identify self or other hosts, but repeated registra
   assert.equal(rows.length, 5);
   assert.equal(rows[0]?.linkKind, "self");
   assert.equal(rows[0]?.capabilities, undefined);
-  assert.deepEqual(rows[1], node(null, { registrationId: "one", status: "online", capabilities: snapshot(7) }));
+  assert.deepEqual(rows.find(row => row.linkKind === "daemon-linked" && row.registrationId === "one"),
+    node(null, { registrationId: "one" }));
   assert.equal(rows.at(-1)?.hostId, "app");
 });
 
-test("status precedence and capability freshness are independent of input order", () => {
+test("an online app cannot enable a disabled or offline daemon, replace capabilities, or fill missing ones", () => {
+  const app = node("peer", { registrationId: "foreign", hostId: "app", status: "online", enabled: true,
+    name: "App", capabilities: snapshot(200, "one", "two") });
+  for (const daemon of [
+    node("peer", { registrationId: "d", status: "disabled" }),
+    node("peer", { registrationId: "d", enabled: true, capabilities: snapshot(1, "local") }),
+    node("peer", { registrationId: "d", status: "error", capabilities: { ...snapshot(5), error: "Unavailable" } }),
+  ]) {
+    const rows = mergePaseoNodes({ self: node("local"), daemonHosts: [daemon], appHosts: [app] });
+    assert.deepEqual(rows[1], { ...daemon, hostId: "app" });
+  }
+  assert.equal(mergePaseoNodes({ self: node("peer"), daemonHosts: [app], appHosts: [app] })[0]?.capabilities, undefined);
+});
+
+test("conflicting daemon registrations select one restrictive route regardless of input order", () => {
+  const disabled = node("peer", { status: "disabled", registrationId: "z", name: "Restricted" });
+  const online = node("peer", { enabled: true, status: "online", registrationId: "a", hostId: "other",
+    name: "Available", capabilities: snapshot(50, "provider") });
+  const offline = node("peer", { enabled: true, status: "offline", registrationId: "z", name: "Unavailable" });
+  for (const restricted of [disabled, offline, { ...offline, enabled: false }]) {
+    for (const daemonHosts of [[online, restricted], [restricted, online]]) {
+      assert.deepEqual(mergePaseoNodes({ self: node("self"), daemonHosts })[1], restricted);
+    }
+  }
+});
+
+test("same-source ties select one whole route by registration, host ID, label and stable snapshot", () => {
+  const a = node("peer", { registrationId: "a", hostId: "z", name: "Zeta", capabilities: snapshot(1, "x") });
+  const b = node("peer", { registrationId: "b", hostId: "a", name: "Alpha", capabilities: snapshot(20, "y") });
+  for (const hosts of [[a, b], [b, a]]) {
+    assert.deepEqual(mergePaseoNodes({ self: node("local"), daemonHosts: hosts })[1], a);
+    assert.deepEqual(mergePaseoNodes({ self: node("local"), daemonHosts: [], appHosts: hosts })[1],
+      { ...b, linkKind: "app-only" });
+  }
+  for (const other of [{ ...a, name: "Zulu" }, { ...a, capabilities: snapshot(1, "y") }]) {
+    for (const hosts of [[a, other], [other, a]]) {
+      assert.deepEqual(mergePaseoNodes({ self: node("local"), daemonHosts: hosts })[1], a);
+      assert.deepEqual(mergePaseoNodes({ self: node("local"), daemonHosts: [], appHosts: hosts })[1],
+        { ...a, linkKind: "app-only" });
+    }
+  }
+});
+
+test("same-source status precedence and capability freshness are independent of input order", () => {
   const statuses: PaseoNodeStatus[] = ["online", "connecting", "offline", "error", "disabled"];
   for (const left of statuses) for (const right of statuses) {
-    const rows = mergePaseoNodes({
-      self: node("self"), daemonHosts: [node("peer", { status: left })], appHosts: [node("peer", { status: right })],
-    });
-    assert.equal(rows[1]?.status, statuses[Math.min(statuses.indexOf(left), statuses.indexOf(right))]);
+    const hosts = [node("peer", { status: left }), node("peer", { status: right })];
+    const daemon = mergePaseoNodes({ self: node("self"), daemonHosts: hosts });
+    const app = mergePaseoNodes({ self: node("self"), daemonHosts: [], appHosts: hosts });
+    assert.equal(daemon[1]?.status, statuses[Math.max(statuses.indexOf(left), statuses.indexOf(right))]);
+    assert.equal(app[1]?.status, statuses[Math.min(statuses.indexOf(left), statuses.indexOf(right))]);
   }
   const error = { ...snapshot(99), error: "Unavailable" };
   const rich = snapshot(10, "a", "b");
   for (const [preferred, other] of [[rich, error], [rich, snapshot(10, "a")], [snapshot(11, "b"), rich],
     [error, snapshot(1)]] as const) {
     for (const [left, right] of [[preferred, other], [other, preferred]] as const) {
-      const rows = mergePaseoNodes({ self: node("self"), daemonHosts: [node("x", { capabilities: left })],
-        appHosts: [node("x", { capabilities: right })] });
+      const rows = mergePaseoNodes({ self: node("self"), daemonHosts: [
+        node("x", { capabilities: left }), node("x", { capabilities: right }),
+      ] });
       assert.deepEqual(rows[1]?.capabilities, preferred);
     }
   }

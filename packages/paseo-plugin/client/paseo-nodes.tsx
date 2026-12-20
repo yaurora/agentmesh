@@ -22,6 +22,13 @@ const nodeStatus: Record<PaseoNodeStatus, { label: string; tone: Tone }> = {
   error: { label: "Connection error", tone: "danger" },
 };
 
+function statusBadge(node: PaseoNodeEntry): { label: string; tone: Tone } {
+  if (node.linkKind === "daemon-linked" && !node.enabled && node.status === "online") {
+    return nodeStatus.disabled;
+  }
+  return nodeStatus[node.status];
+}
+
 function NodeCapabilities({
   capabilities,
   theme,
@@ -99,16 +106,22 @@ export function PaseoNodesView({
   }, [host.id, host.label, selfNode]);
 
   const appNodes = useAppNodes();
+  const otherAppNodes = appNodes.filter(node => node.hostId !== host.id);
+  const appServerIds = new Set(
+    otherAppNodes
+      .filter(node => node.serverId !== null && node.status === "online" && node.enabled)
+      .map(node => node.serverId as string),
+  );
   const merged = snapshot
     ? mergeClientPaseoNodes({
         self: { ...snapshot.self, hostId: host.id },
         daemonHosts: snapshot.nodes.filter(node => node.linkKind !== "self"),
-        appHosts: appNodes.filter(node => node.hostId !== host.id),
+        appHosts: otherAppNodes,
       })
     : [];
   const selfEntry = merged[0];
   const remoteNodes = merged.slice(1);
-  const onlineCount = merged.filter(node => node.status === "online").length;
+  const onlineCount = merged.filter(node => node.status === "online" && node.enabled).length;
   const source = sanitizeClientPaseoHostName(host.label, "Selected Paseo daemon");
 
   const { colors, fontSize } = theme;
@@ -192,37 +205,46 @@ export function PaseoNodesView({
           flexWrap: "wrap",
           gap: 8,
         }}>
-          {remoteNodes.map((node, index) => (
-            <View
-              key={remoteKey(node, index)}
-              style={{
-                ...nodeCard,
-                ...(layout.compact ? {} : { flexGrow: 1, flexBasis: 280, minWidth: 0 }),
-              }}
-            >
-              <View style={{ ...row, justifyContent: "space-between" }}>
-                <Text style={{ ...text, fontWeight: "600", flexGrow: 1, flexShrink: 1 }} numberOfLines={2}>
-                  {node.name}
-                </Text>
-                <View style={row}>
-                  <StatusPill theme={theme} dot {...nodeStatus[node.status]} />
-                  <StatusPill
-                    theme={theme}
-                    tone={node.linkKind === "daemon-linked" ? "accent" : "neutral"}
-                    label={node.linkKind === "daemon-linked" ? "Daemon linked" : "App connected"}
-                  />
+          {remoteNodes.map((node, index) => {
+            const daemonRouteUnavailable =
+              node.linkKind === "daemon-linked" && (node.status !== "online" || !node.enabled);
+            const appVisibleOnDaemonRow =
+              daemonRouteUnavailable && node.serverId !== null && appServerIds.has(node.serverId);
+            return (
+              <View
+                key={remoteKey(node, index)}
+                style={{
+                  ...nodeCard,
+                  ...(layout.compact ? {} : { flexGrow: 1, flexBasis: 280, minWidth: 0 }),
+                }}
+              >
+                <View style={{ ...row, justifyContent: "space-between" }}>
+                  <Text style={{ ...text, fontWeight: "600", flexGrow: 1, flexShrink: 1 }} numberOfLines={2}>
+                    {node.name}
+                  </Text>
+                  <View style={row}>
+                    <StatusPill theme={theme} dot {...statusBadge(node)} />
+                    <StatusPill
+                      theme={theme}
+                      tone={node.linkKind === "daemon-linked" ? "accent" : "neutral"}
+                      label={node.linkKind === "daemon-linked" ? "Daemon linked" : "App connected"}
+                    />
+                  </View>
                 </View>
+                {node.capabilities && (
+                  <NodeCapabilities capabilities={node.capabilities} theme={theme} />
+                )}
+                {appVisibleOnDaemonRow && (
+                  <Text style={detail}>App connected · Background route unavailable</Text>
+                )}
+                {node.linkKind === "app-only" && (
+                  <Text style={detail}>
+                    Connected via Paseo App. Link in Paseo Connected Hosts for phone-off handoff.
+                  </Text>
+                )}
               </View>
-              {node.capabilities && (
-                <NodeCapabilities capabilities={node.capabilities} theme={theme} />
-              )}
-              {node.linkKind === "app-only" && (
-                <Text style={detail}>
-                  Connected via Paseo App. Link in Paseo Connected Hosts for phone-off handoff.
-                </Text>
-              )}
-            </View>
-          ))}
+            );
+          })}
         </View>
       )}
     </>}

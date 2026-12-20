@@ -70,7 +70,7 @@ function sanitizeProvider(input: {
   return parsed.success ? parsed.data : undefined;
 }
 
-async function readProviders(api: PaseoApi): Promise<PaseoProviderCapability[]> {
+async function readProviders(api: PaseoApi, isCancelled: () => boolean = () => false): Promise<PaseoProviderCapability[]> {
   const providerApi = api.providers;
   if (!providerApi) return [];
 
@@ -96,16 +96,18 @@ async function readProviders(api: PaseoApi): Promise<PaseoProviderCapability[]> 
     }
   }
 
+  if (isCancelled()) throw new Error("Timed out");
   if (typeof providerApi.listAvailable !== "function") {
     if (snapshotFailed) throw new Error("Provider snapshot unavailable.");
     return [];
   }
 
   const available = await providerApi.listAvailable();
+  if (isCancelled()) throw new Error("Timed out");
   const rows = Array.isArray(available?.providers) ? available.providers.slice(0, 64) : [];
   const results = await Promise.all(rows.map(async row => {
     const ready = row.available === true;
-    const [modelsRes, modesRes] = ready
+    const [modelsRes, modesRes] = ready && !isCancelled()
       ? await Promise.all([
           typeof providerApi.listModels === "function"
             ? providerApi.listModels(row.provider).catch(() => ({ models: [] }))
@@ -135,62 +137,58 @@ async function readProjectCount(api: PaseoApi): Promise<number> {
   }
 }
 
-function withTimeout<T>(work: () => Promise<T>, ms: number, onLate?: (value: T) => void): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let timedOut = false;
-  const promise = work();
-  const race = new Promise<T>((resolve, reject) => {
-    timer = setTimeout(() => {
-      timedOut = true;
-      reject(new Error("Timed out"));
-    }, ms);
-    timer.unref?.();
-    promise.then(
-      value => {
-        if (timedOut) onLate?.(value);
-        else resolve(value);
-      },
-      error => {
-        if (!timedOut) reject(error);
-      },
-    );
-  });
-  return race.finally(() => {
-    if (timer) clearTimeout(timer);
-  });
-}
+async function inspectCapabilities(paseo: PaseoApi, serverId?: string): Promise<PaseoNodeCapabilities> {
+  const isSelf = serverId === undefined;
+  if (!isSelf && typeof paseo.hosts.client !== "function") return unavailableCapabilities(false);
 
-async function inspectCapabilities(api: PaseoApi, isSelf: boolean): Promise<PaseoNodeCapabilities> {
-  try {
-    const [providers, projectCount] = await withTimeout(
-      () => Promise.all([readProviders(api), readProjectCount(api)]),
-      CAPABILITY_TIMEOUT_MS,
-    );
+  let cancelled = false;
+  let disposed = false;
+  let remote: PaseoApi | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const disposeRemote = (target: PaseoApi | undefined) => {
+    if (isSelf || disposed || !target || typeof target.dispose !== "function") return;
+    disposed = true;
+    try {
+      void Promise.resolve(target.dispose()).catch(() => {});
+    } catch {
+      // Disposal failures must never hold or break node discovery.
+    }
+  };
+
+  const work = (async (): Promise<PaseoNodeCapabilities> => {
+    const target = isSelf ? paseo : await paseo.hosts.client(serverId);
+    if (!isSelf) {
+      remote = target;
+      if (cancelled) return unavailableCapabilities(false);
+    }
+    const [providers, projectCount] = await Promise.all([
+      readProviders(target, () => cancelled),
+      readProjectCount(target),
+    ]);
     return {
       ...(isSelf ? selfPlatformFields() : {}),
       providers,
       projectCount,
       observedAt: Date.now(),
     };
-  } catch {
-    return unavailableCapabilities(isSelf);
-  }
-}
+  })()
+    .catch(() => unavailableCapabilities(isSelf))
+    .finally(() => disposeRemote(remote));
 
-async function inspectRemoteHost(paseo: PaseoApi, serverId: string): Promise<PaseoNodeCapabilities> {
-  if (typeof paseo.hosts.client !== "function") return unavailableCapabilities(false);
-  let remote: PaseoApi | undefined;
+  const timeout = new Promise<PaseoNodeCapabilities>(resolve => {
+    timer = setTimeout(() => {
+      cancelled = true;
+      disposeRemote(remote);
+      resolve(unavailableCapabilities(isSelf));
+    }, CAPABILITY_TIMEOUT_MS);
+    timer.unref?.();
+  });
+
   try {
-    remote = await withTimeout(
-      () => paseo.hosts.client(serverId),
-      CAPABILITY_TIMEOUT_MS,
-      late => { void late.dispose().catch(() => {}); },
-    );
-    return await inspectCapabilities(remote, false);
-  } catch {
-    return unavailableCapabilities(false);
+    return await Promise.race([work, timeout]);
   } finally {
-    if (remote) await remote.dispose().catch(() => {});
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -216,47 +214,51 @@ export function registerPaseoNodes(server: PluginServerContext) {
     const allHosts = Array.isArray(directory?.hosts) ? directory.hosts : [];
     const rawHosts = allHosts.slice(0, paseoHostLimit);
 
-    const [selfCapabilities, daemonHosts] = await Promise.all([
-      includeCapabilities ? inspectCapabilities(paseo, true) : Promise.resolve(undefined),
-      Promise.all(rawHosts.map(async (host): Promise<PaseoNodeEntry> => {
-        const serverId = normalizeServerId(host.serverId);
-        const registrationId = typeof host.registrationId === "string" && host.registrationId.length > 0 && host.registrationId.length <= 128
-          ? host.registrationId
-          : undefined;
-        const fallbackId = (serverId ?? registrationId ?? "node").slice(0, 6);
-        const name = sanitizePaseoHostName(host.label, "Paseo host " + fallbackId);
-        const statusResult = paseoNodeStatusSchema.safeParse(host.status);
-        const status = statusResult.success ? statusResult.data : "error";
-        const enabled = host.enabled === true;
-        const shouldInspect = includeCapabilities && enabled && status === "online" && serverId !== null && serverId !== selfServerId;
-        const capabilities = shouldInspect ? await inspectRemoteHost(paseo, serverId) : undefined;
-        return {
-          serverId,
-          ...(registrationId ? { registrationId } : {}),
-          name,
-          status,
-          enabled,
-          linkKind: "daemon-linked",
-          ...(capabilities ? { capabilities } : {}),
-        };
-      })),
-    ]);
-
-    const self: PaseoNodeEntry = {
+    const baseSelf: PaseoNodeEntry = {
       serverId: selfServerId,
       name: selfName,
       status: "online",
       enabled: true,
       linkKind: "self",
-      ...(selfCapabilities ? { capabilities: selfCapabilities } : {}),
     };
+    const baseDaemonHosts: PaseoNodeEntry[] = rawHosts.map(host => {
+      const serverId = normalizeServerId(host.serverId);
+      const registrationId = typeof host.registrationId === "string" && host.registrationId.length > 0 && host.registrationId.length <= 128
+        ? host.registrationId
+        : undefined;
+      const fallbackId = (serverId ?? registrationId ?? "node").slice(0, 6);
+      const name = sanitizePaseoHostName(host.label, "Paseo host " + fallbackId);
+      const statusResult = paseoNodeStatusSchema.safeParse(host.status);
+      const status = statusResult.success ? statusResult.data : "error";
+      const enabled = host.enabled === true;
+      return {
+        serverId,
+        ...(registrationId ? { registrationId } : {}),
+        name,
+        status,
+        enabled,
+        linkKind: "daemon-linked",
+      };
+    });
 
-    const merged = mergePaseoNodes({ self, daemonHosts });
+    const selected = mergePaseoNodes({ self: baseSelf, daemonHosts: baseDaemonHosts });
+    const nodes = await Promise.all(selected.map(async (node): Promise<PaseoNodeEntry> => {
+      if (!includeCapabilities) return node;
+      if (node.linkKind === "self") return { ...node, capabilities: await inspectCapabilities(paseo) };
+      const { serverId } = node;
+      if (node.linkKind !== "daemon-linked" || !node.enabled || node.status !== "online" ||
+          serverId === null || serverId === selfServerId) {
+        return node;
+      }
+      return { ...node, capabilities: await inspectCapabilities(paseo, serverId) };
+    }));
+
+    const self = nodes[0] ?? baseSelf;
     return paseoNodesRpc.output.parse({
       observedAt: Date.now(),
       total: allHosts.length,
-      self: merged[0]!,
-      nodes: merged,
+      self,
+      nodes,
     });
   });
 }
