@@ -107,7 +107,7 @@ export function MachineMap(props: Props) {
       <View style={{ gap: 5 }}>
         <Text accessibilityRole="header" style={{ color: colors.foreground, fontWeight: "600", fontSize: fontSize?.xl ?? 20 }}>Machines</Text>
         <View style={row}>
-          <StatusPill theme={theme} label={`${props.peers.length} other ${props.peers.length === 1 ? "machine" : "machines"} online`} tone="success" dot />
+          <StatusPill theme={theme} label={`${props.peers.length} other ${props.peers.length === 1 ? "machine" : "machines"} online in Mesh`} tone="success" dot />
         </View>
       </View>
       <PulseButton theme={theme} compact primary disabled={discovering}
@@ -119,7 +119,7 @@ export function MachineMap(props: Props) {
         }} />
     </View>
     {!!feedback && <Text accessibilityLiveRegion="polite" style={detail}>{feedback}</Text>}
-    {!props.peers.length && peers.length > 0 && <Text style={detail}>No other machines are online. Showing machines you connected before.</Text>}
+    {!props.peers.length && peers.length > 0 && <Text style={detail}>No other machines are online in Mesh. Showing machines you connected before.</Text>}
     {query.isError && <Text style={detail}>Couldn't check connections. Refresh to try again.</Text>}
     {links.filter(l => l.phase === "incoming" && l.peerId !== peer?.peerId).map(l => <Pressable key={l.peerId + ":" + l.service}
       accessibilityRole="button" accessibilityLabel={"Review request from " + l.name}
@@ -284,7 +284,7 @@ function Network({ theme: { colors, fontSize }, label, peers, selected, inspect,
           <Text style={{ color: colors.foreground, fontSize: 18 }}>{d < 0 ? "−" : "+"}</Text>
         </Pressable>)}
         </View>
-      </> : <Text style={detail}>No other machines yet. Choose Discover nodes to get started.</Text>}
+      </> : <Text style={detail}>No other machines on this Mesh. Choose Discover nodes to get started.</Text>}
     </View>
   </View>;
 }

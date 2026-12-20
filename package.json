@@ -1,6 +1,6 @@
 {
   "name": "@agentmesh/paseo",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Discover mesh peers and delegate work to allowed Paseo projects.",
   "files": [
     "OVERVIEW.md",

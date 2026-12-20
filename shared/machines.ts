@@ -15,6 +15,7 @@ export const meshMachineSchema = z.strictObject({
   introducedBy: z.enum(["registry", "notification", "migrated"]),
   disconnected: z.boolean().optional(),
   projects: z.array(z.string().regex(/^[\w.-]{1,128}$/)).max(256).optional(),
+  executionProjects: z.array(z.string().regex(/^[\w.-]{1,128}$/)).max(256).optional(),
   skills: z.array(z.string().regex(/^[\w.:-]{1,64}$/)).max(64).optional(),
   verifiedAt: z.number().int().nonnegative().optional(),
 });
@@ -39,6 +40,29 @@ export const introNotificationSchema = z.strictObject({
 export type MeshMachine = z.output<typeof meshMachineSchema>;
 export type RemovedMachine = z.output<typeof removedMachineSchema>;
 export type PendingIntro = z.output<typeof introNotificationSchema>;
+
+export const paseoHostLimit = 128;
+
+// A label may contain an endpoint. Never display that or a target description.
+export function paseoDisplayName(label: string | null | undefined, fallback: string) {
+  const name = label?.trim();
+  return name && name.length <= 80 && /^[\p{L}\p{M}\p{N} _()-]+$/u.test(name) ? name : fallback;
+}
+
+// Read-only observations. No peer, server, route, grant or registration IDs cross the wire.
+export const paseoHostsRpc = defineRpc({
+  name: "mesh.paseo-hosts",
+  input: z.strictObject({}),
+  output: z.strictObject({
+    observedAt: z.number().int().nonnegative(),
+    total: z.number().int().nonnegative(),
+    hosts: z.array(z.strictObject({
+      key: z.string().length(64),
+      name: z.string().min(1).max(80),
+      status: z.enum(["online", "offline", "connecting", "disabled", "error"]),
+    })).max(paseoHostLimit),
+  }),
+});
 
 export const machinesRpc = defineRpc({
   name: "mesh.machines",
@@ -122,6 +146,6 @@ export const manifestRpc = defineRpc({
 
 export const configureMachineRpc = defineRpc({
   name: "mesh.configure-machine",
-  input: meshMachineSchema.pick({ local: true, peerId: true, projects: true, skills: true, disconnected: true }),
+  input: meshMachineSchema.pick({ local: true, peerId: true, projects: true, executionProjects: true, skills: true, disconnected: true }),
   output: z.strictObject({ saved: z.literal(true) }),
 });

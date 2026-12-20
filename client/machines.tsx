@@ -36,8 +36,8 @@ export function MachineCard(props: MachineProps & Relationships & { rename: Reac
   const [error, fail] = useState("");
   const configure = useRpc(configureMachineRpc);
   const [busy, pending] = useState(false);
-  const [draft, edit] = useState<{ projects: string[]; skills: string[]; base: string }>();
-  async function update(changes: Pick<MeshMachine, "disconnected" | "projects" | "skills"> | "remove") {
+  const [draft, edit] = useState<{ projects: string[]; executionProjects: string[]; skills: string[]; base: string }>();
+  async function update(changes: Pick<MeshMachine, "disconnected" | "projects" | "executionProjects" | "skills"> | "remove") {
     if (busy) return;
     const identity = { local: props.caller, peerId: peer.peerId };
     pending(true);
@@ -55,9 +55,11 @@ export function MachineCard(props: MachineProps & Relationships & { rename: Reac
   const skills = [...new Set(peer.labels.skills?.split(",").map(s => s.trim()).filter(s => /^[\w.:-]{1,64}$/.test(s)) ?? [])];
   const toggle = (values: string[], id: string) => values.includes(id) ? values.filter(v => v !== id) : [...values, id];
   const projects = props.projects.filter(p => props.approved.includes(p.id));
-  const assigned = (member?.projects ?? props.approved).filter(id => props.approved.includes(id));
+  const assigned = (member?.projects ?? link?.projects ?? []).filter(id => props.approved.includes(id));
   const skillLabel = (id: string) => skills.includes(id) ? id : id + " · Unavailable";
-  const base = JSON.stringify([assigned, member?.skills, props.approved, skills, props.projectsUnavailable]);
+  const execution = (member?.executionProjects ?? []).filter(id => assigned.includes(id));
+  const executionChanged = draft && JSON.stringify(execution) !== JSON.stringify(draft.executionProjects);
+  const base = JSON.stringify([assigned, execution, member?.skills, props.approved, skills, props.projectsUnavailable]);
   const projectsChanged = draft && JSON.stringify(assigned) !== JSON.stringify(draft.projects);
   const skillsChanged = draft && JSON.stringify(member?.skills ?? []) !== JSON.stringify(draft.skills);
   const info = useQuery({
@@ -88,7 +90,13 @@ export function MachineCard(props: MachineProps & Relationships & { rename: Reac
     {draft && trusted && member ? <>
       <Text style={action}>Approved projects</Text>
       {props.projectsUnavailable ? <Text style={detail}>Project access unavailable</Text> : projects.map(p => option(p.id, p.name, draft.projects.includes(p.id),
-        () => edit({ ...draft, projects: toggle(draft.projects, p.id) })))}
+        () => edit({ ...draft, projects: toggle(draft.projects, p.id),
+          executionProjects: draft.executionProjects.filter(id => id !== p.id) })))}
+      <Text style={action}>Allow this machine to start tasks here</Text>
+      <Text style={detail}>Sharing a project alone allows reading. External actions still require separate approval.</Text>
+      {!props.projectsUnavailable && projects.filter(p => draft.projects.includes(p.id)).map(p =>
+        option("run:" + p.id, "Run tasks in " + p.name, draft.executionProjects.includes(p.id),
+          () => edit({ ...draft, executionProjects: toggle(draft.executionProjects, p.id) })))}
       <Text style={action}>Skills</Text>
       {[...new Set([...skills, ...member.skills ?? []])].map(id => option(id, skillLabel(id), draft.skills.includes(id),
         () => edit({ ...draft, skills: toggle(draft.skills, id) })))}
@@ -96,9 +104,10 @@ export function MachineCard(props: MachineProps & Relationships & { rename: Reac
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <PulseButton theme={props.theme} compact disabled={busy} label="Cancel" onPress={() => { edit(undefined); fail(""); }} />
         <PulseButton theme={props.theme} compact primary label="Save changes"
-          disabled={busy || draft.base !== base || (!projectsChanged && !skillsChanged) || (!!projectsChanged && props.projectsUnavailable)}
+          disabled={busy || draft.base !== base || (!projectsChanged && !executionChanged && !skillsChanged) || ((!!projectsChanged || !!executionChanged) && props.projectsUnavailable)}
           onPress={() => update({
             ...(projectsChanged && { projects: draft.projects }),
+            ...(executionChanged && { executionProjects: draft.executionProjects }),
             ...(skillsChanged && { skills: draft.skills }),
           })} />
       </View>
@@ -108,10 +117,12 @@ export function MachineCard(props: MachineProps & Relationships & { rename: Reac
       <Text style={action}>Approved projects</Text>
       <Text style={detail}>{props.projectsUnavailable ? "Project access unavailable" :
         projects.filter(p => assigned.includes(p.id)).map(p => p.name).join(" · ") || "No projects assigned"}</Text>
+      <Text style={detail}>{props.projectsUnavailable ? "Execution access unavailable" :
+        "May start tasks here · " + (projects.filter(p => execution.includes(p.id)).map(p => p.name).join(" · ") || "None")}</Text>
       <Text style={action}>Skills</Text>
       <Text style={detail}>{member.skills?.map(skillLabel).join(" · ") || "No skills assigned"}</Text>
       {trusted && <PulseButton theme={props.theme} compact disabled={busy}
-        label="Edit assignments" onPress={() => edit({ projects: assigned, skills: member.skills ?? [], base })} />}
+        label="Edit assignments" onPress={() => edit({ projects: assigned, executionProjects: execution, skills: member.skills ?? [], base })} />}
     </> : service ? <TrustControls key={JSON.stringify([service, link?.requestId, link?.state, link?.phase])} {...props}
       local={props.caller} peerId={peer.peerId} name={name} service={service} link={link} advertised={advertised.includes(service)} />
       : <Text style={detail}>{name} isn't offering Paseo. It can still provide other mesh services.</Text>}
