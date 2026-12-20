@@ -1,5 +1,7 @@
 # Modular Specifications (`MS01`–`MS10`)
 
+> **Paseo-Native Specification Update (2026-12-20):** [ADR-0016](../../adr/0016-paseo-native-mesh-and-agent-teams.md) and [paseo-native-mesh.md](../paseo-native-mesh.md) are the current Paseo-native specification (`PN-01` implemented locally at `e814b7c`; `PN-02`..`PN-04` approved targets), superseding mandatory `google/agentmesh` Hub/Router startup blocking and `etcd` (`ADR-0014` / `spec/managed-raft` `ADR-0015`). The `MS01`–`MS10` specs below remain as historical and companion reference.
+
 Target modular specification suite for the `agentmesh` autonomous delivery network over `google/agentmesh` (`v0.4.0+`) and [ADR-0012](../../adr/0012-delivery-anchor-and-autonomous-failover.md). It decomposes [PRD FR-8.3](../../product/prd.md#fr-8-setup-config-generation--diagnostics), [PRD FR-9](../../product/prd.md#fr-9--teams-and-continuity-across-machines-post-release), and [PRD FR-10](../../product/prd.md#fr-10--persistent-agent-teams-across-one-owners-machines-target-plane-3-strategy) into ten actionable engineering modules (`69` cases).
 
 > [!NOTE]
