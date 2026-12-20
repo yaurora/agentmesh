@@ -1,11 +1,11 @@
 # Paseo-Native Mesh and Agent Teams Specification
 
-Governs [ADR-0016](../adr/0016-paseo-native-mesh-and-agent-teams.md). Defines the concrete data contracts, RPCs, discovery and merge semantics, Git-fingerprint repository registry, global Member Library, project team file, read-only Planner auto-tailoring, multi-host delegation, cross-node sync, fail-closed error matrix, and acceptance criteria (`PN-01`–`PN-04`).
+Governs [ADR-0016](../adr/0016-paseo-native-mesh-and-agent-teams.md). Defines the concrete data contracts, RPCs, discovery and merge semantics, Git-fingerprint repository registry, global Member Library, project team file, enforced read-only Planner auto-tailoring, unified idempotent dispatch, cross-node sync, fail-closed error matrix, and acceptance criteria (`PN-01`–`PN-04`).
 
-| Spec | Phase | Status at `e814b7c` | Evidence Boundary |
+| Spec | Phase | Status at `637eaa1` | Evidence Boundary |
 | :--- | :--- | :--- | :--- |
-| `PN-01` | Phase 1 | **Implemented locally at `e814b7c`** | Local Seam 1 (`@core`) and Seam 2 (`@paseo`) verified; `@live` multi-machine pending |
-| `PN-02` | Phase 2 | **Approved target** | Not yet implemented or live-verified |
+| `PN-01` | Phase 1 | **Implemented and locally verified at `637eaa1`** | `42` focused pass; `676` full pass / `11` skipped — local only (new `PN-01.2`/`PN-01.3` checks passed at `637eaa1`, not `e814b7c`); `@live` multi-machine pending |
+| `PN-02` | Phase 2 | **Approved target** (remote Git entry **blocked** on `0.21.3`) | Not yet implemented or live-verified; remote auto-match and remote auto-clone stay blocked until a supported target-host execution entry is verified |
 | `PN-03` | Phase 3 | **Approved target** | Not yet implemented or live-verified |
 | `PN-04` | Cross-cutting | **Approved target** | Not yet implemented or live-verified |
 
@@ -24,23 +24,32 @@ Agent Mesh reuses Paseo's own authenticated connection and trust for the owner's
 Retain **only** two security boundaries across Phases 1–3:
 
 1. **AI-worker isolation:** agent sessions never receive admin keys, sync keys, daemon passwords, or relay keys.
-2. **Explicit per-repository node authorization:** only nodes listed in a repository's explicit `authorizedNodes` allowlist may access, clone, or execute tasks for that repository.
+2. **Explicit per-repository node authorization (separating `read` vs. `execute`):** only owner-authorized nodes may inspect, clone, or execute work for a repository. `read` and `execute` are distinct operations under that single repository authorization:
+   - Nodes without `read` authorization must not inspect `remote.origin.url`, read repository metadata, or bind the repository.
+   - `execute` requires `read` and is granted separately; revoking `read` clears `execute`, and restoring `read` never restores `execute`.
+   - The **receiving host's** local authorization record is authoritative and MUST be rechecked before every side effect (clone, worktree creation, agent launch, or `send` to an existing session). Neither stale synced copies on the sender nor prior open sessions/retries bypass revocation.
 
-### 1.2 No Hub, No `etcd`
+**Standalone single-task delegation & non-Paseo scope:** Per [ADR-0013](../adr/0013-mesh-product-boundary.md), a single authorized task delegation MUST work without any team or `<repo>/.agentmesh/team.json`. Enrolled non-Paseo `acp://` workers and `a2a://` experts remain a separate non-Paseo track governed by [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) and [`MS01`–`MS09`](mesh/README.md), not conflated with Paseo-native `PN-01`–`PN-04`.
 
-- No mandatory `google/agentmesh` Hub or Router startup gate (retires blocking Hub startup from [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md)).
+### 1.2 No Hub, No `etcd`, No Unapproved Fallbacks
+
+- No mandatory `google/agentmesh` Hub or Router startup gate (retires blocking Hub startup from [ADR-0012](../adr/0012-delivery-anchor-and-autonomous-failover.md) for Paseo-native discovery and collaboration).
 - No `etcd` consensus cluster or managed-etcd voter quorum (supersedes [ADR-0014](../adr/0014-fixed-raft-quorum-for-class-a-failover.md) and `spec/managed-raft` `ADR-0015`).
+- **No fallback to Hubs, `etcd`, terminals, prompts, or undocumented RPCs:** missing capabilities or unsupported remote operations fail closed with explicit diagnostics. Never route control commands through interactive terminals, agent prompts, private daemon RPCs, a `google/agentmesh` Hub, or `etcd`.
+- **Preserved continuity invariants:** where autonomous recovery is not backed by exclusive authority, current lease validity, independent recovery evidence, verified route, and eligible executor, protected workers stop at lease expiry and automatic takeover stays blocked fail closed.
 
 ### 1.3 Honest Paseo `0.21.3` SDK Boundaries
 
-All specifications in this document operate strictly within installed Paseo `0.21.3` capabilities:
+All specifications in this document operate strictly within installed Paseo `0.21.3` declarations:
 
 1. **No credential export for `paseo.hosts.add()`:** plugins cannot export daemon passwords or relay keys to automatically call `paseo.hosts.add()`. App-only hosts aggregate only while the Paseo App is open. Headless, phone-off cross-host execution requires one-time linking in Paseo Connected Hosts.
 2. **No `invokePluginRpc` on public `PaseoApi`:** cross-host operations must use native `PaseoApi` surfaces (`hosts.list()`, `hosts.client(serverId)`, `providers`, `projects`, `workspaces`, `agents`) rather than calling remote plugin RPCs directly.
+3. **No remote `origin` or Git clone entry:** `paseo.projects.list()` returns project descriptors (`projectRootPath`, `projectKind`, `projectDisplayName`, and related fields) **without `remote.origin.url`**, and `paseo.workspaces.create()` creates `directory` or `worktree` workspaces only. Stock `0.21.3` exposes no supported remote endpoint to read `remote.origin.url` or execute `git clone` on another daemon, so remote auto-matching and remote auto-clone remain **blocked** (`REMOTE_GIT_ENTRY_UNAVAILABLE`) until a supported target-host entry is verified.
+4. **Public `PaseoAgentCreateOptions` shape (`@getpaseo/client` `dist/index.d.ts:183–210`):** `cwd: string` is top-level (NOT `config.cwd`), and `config.provider: string` encodes `provider/model` as a single string (NO `config.model`). `config` also accepts `modeId?`, `thinkingOptionId?`, `options?`, `systemPrompt?`, `toolPolicy?`, and `mcpServers?: Record<string, McpServerConfig>` (an object map, never a string array, requiring provider `mcpServers: true`). Top-level options include `idempotencyKey?`, `outputSchema?`, `parent?`, `title?`, `prompt?`, `labels?`, and `metadata?`.
 
 ---
 
-## 2. PN-01 — Paseo-Native Node Discovery & Connection (Phase 1 — Implemented locally at e814b7c)
+## 2. PN-01 — Paseo-Native Node Discovery & Connection (Phase 1 — Verified Locally in Working Tree)
 
 ### 2.1 Implementation File Map
 
@@ -48,7 +57,7 @@ All specifications in this document operate strictly within installed Paseo `0.2
 | :--- | :--- | :--- |
 | Core | [`packages/mesh-core/src/delivery/paseo-nodes.ts`](../../packages/mesh-core/src/delivery/paseo-nodes.ts) | `paseoNodeStatusSchema`, `paseoNodeLinkKindSchema`, `paseoNodeCapabilitiesSchema`, `paseoNodeEntrySchema`, `sanitizePaseoHostName`, `mergePaseoNodes` |
 | Shared RPC | [`packages/paseo-plugin/shared/paseo-nodes.ts`](../../packages/paseo-plugin/shared/paseo-nodes.ts) | `paseoProviderCapabilitySchema`, `paseoNodesRpc` (`mesh.paseo-nodes`), `sanitizeClientPaseoHostName`, `mergeClientPaseoNodes` |
-| Server handler | [`packages/paseo-plugin/server/paseo-nodes.ts`](../../packages/paseo-plugin/server/paseo-nodes.ts) | `registerPaseoNodes`, `paseo.hosts.list()`, bounded `5_000 ms` capability probing, mandatory `remote.dispose()` |
+| Server handler | [`packages/paseo-plugin/server/paseo-nodes.ts`](../../packages/paseo-plugin/server/paseo-nodes.ts) | `registerPaseoNodes`, `paseo.hosts.list()`, pre-probe `mergePaseoNodes`, unified `inspectCapabilities(paseo, serverId?)`, shared `5_000 ms` deadline, single-call `disposeRemote` |
 | Server wiring | [`packages/paseo-plugin/index.server.ts`](../../packages/paseo-plugin/index.server.ts) | Calls `registerPaseoNodes(server)` unconditionally without waiting for Hub discovery |
 | Client registry | [`packages/paseo-plugin/client/app-nodes.ts`](../../packages/paseo-plugin/client/app-nodes.ts) | Process-local App multi-host store keyed by `Symbol.for("agentmesh.paseo.appNodes.v1")` |
 | Client UI | [`packages/paseo-plugin/client/paseo-nodes.tsx`](../../packages/paseo-plugin/client/paseo-nodes.tsx) | `PaseoNodesView` responsive React Native component |
@@ -90,10 +99,10 @@ All objects use `z.strictObject` so unexpected fields (such as credentials, URLs
 | :--- | :--- | :--- |
 | `serverId` | `string` matching `/^[\w-][\w.-]{0,127}$/` or `null` | Canonical host identity for deduplication |
 | `registrationId?` | `string` (`1..128` chars) | Used only to deduplicate repeated observations when `serverId === null` |
-| `hostId?` | `string` (`1..128` chars) | Paseo App host handle enriched from `app-only` registrations |
+| `hostId?` | `string` (`1..128` chars) | Foreground Paseo App host handle only; never grants or modifies daemon-link state |
 | `name` | `string` (`1..80` chars) | Sanitized display label |
-| `status` | `PaseoNodeStatus` | Always `"online"` for `self` |
-| `enabled` | `boolean` | Always `true` for `self` |
+| `status` | `PaseoNodeStatus` | Authoritative daemon-observed status for `daemon-linked` entries; always `"online"` for `self` |
+| `enabled` | `boolean` | Authoritative daemon-observed enabled flag for `daemon-linked` entries; always `true` for `self` |
 | `linkKind` | `PaseoNodeLinkKind` | `"self"`, `"daemon-linked"`, or `"app-only"` |
 | `capabilities?` | `PaseoNodeCapabilities` | Probed only for `self` and enabled `online` remote hosts with non-null `serverId !== selfServerId` |
 
@@ -174,7 +183,7 @@ Example request and response:
 
 ### 2.4 App Multi-Host Registry (`client/app-nodes.ts`)
 
-- Stored on `globalThis[Symbol.for("agentmesh.paseo.appNodes.v1")]` so separately mounted host views inside the same Paseo App process share observations.
+- Stored on `globalThis[Symbol.for("agentmesh.paseo.appNodes.v1")]` so separately mounted host views inside the same Paseo App process share foreground visibility observations.
 - Completely independent of `localPeerId` and `agentmesh-node`.
 - Stores only deep-cloned, sanitized `PaseoNodeEntry` snapshots tagged `linkKind: "app-only"` — never URLs, daemon passwords, or relay keys.
 - `registerAppNode(hostId, entry)` returns an identity-checked disposer that deletes the entry only if it is still the active record for `hostId`.
@@ -182,15 +191,16 @@ Example request and response:
 
 ### 2.5 Deterministic Merge-by-`serverId` Rules
 
-Both `mergePaseoNodes` (core) and `mergeClientPaseoNodes` (client) implement identical, input-order-independent merge semantics:
+Both `mergePaseoNodes` (`packages/mesh-core/src/delivery/paseo-nodes.ts`) and `mergeClientPaseoNodes` (`packages/paseo-plugin/shared/paseo-nodes.ts`) implement these input-order-independent rules:
 
-1. **`self` pinning:** `self` is always returned at index `0` with `linkKind: "self"`, `status: "online"`, and `enabled: true`.
-2. **Primary key:** non-null `serverId` merges strictly by `serverId`. Hosts are **never** collapsed by display `name`.
-3. **Unresolved registrations:** entries with `serverId === null` deduplicate **only** by `registrationId`. A `null` `serverId` without `registrationId` never coalesces and never matches `self`.
-4. **Source precedence:** `daemon-linked` entries ingest before `app-only` entries. Daemon records own `linkKind`, `registrationId`, and non-empty `name`; `app-only` records may fill an empty `name`, supply/update `hostId`, raise `status`, logically OR `enabled`, and supply a fresher/richer capability snapshot.
-5. **Status priority:** `online (4) > connecting (3) > offline (2) > error (1) > disabled (0)`.
-6. **Capability snapshot selection (`preferSnapshot`):** any snapshot with `providers.length > 0` beats any snapshot with `providers.length === 0`. When both are non-empty or both are empty, higher `observedAt` wins; ties break by higher `providers.length`.
-7. **Sort order after `self`:** status priority descending → `daemon-linked` before `app-only` → `name.localeCompare` → `(serverId ?? registrationId ?? "").localeCompare`.
+1. **`self` pinning:** `self` is always returned at index `0` with `linkKind: "self"`, `status: "online"`, and `enabled: true`. When `self.serverId !== null`, any matching `daemonHosts` entry is removed so `self` is never duplicated. App records matching `self.serverId` supply only `hostId` and an empty `name` fallback (`target.name ||= host.name`), never altering `self`'s `status`, `enabled`, or `capabilities`.
+2. **Primary key:** non-null `serverId` matches strictly by `serverId`. Hosts are **never** collapsed by display `name`.
+3. **Unresolved registrations:** entries with `serverId === null` deduplicate **only** by `registrationId` within the same source (`daemonHosts` or `appHosts`). A `null` `serverId` without `registrationId` never coalesces and never matches `self`.
+4. **Whole-row same-source selection (`selectRoutes` / `compareRoutes`):** select one complete source record per key **before** probing — never mix one registration's route with another route's availability or capability snapshot:
+   - **`daemon-linked` (most restrictive whole row wins):** `enabled: false` before `true` → lower status priority (`disabled < error < offline < connecting < online`) → code-unit smaller `registrationId` → code-unit smaller `hostId` → non-empty `providers` → higher `observedAt` → higher `providers.length` → code-unit smaller `name` → canonical serialized snapshot tie-breaker. The server runs `mergePaseoNodes` before probing so only the single winning `online && enabled` daemon route per `serverId` is probed.
+   - **`app-only` (highest-availability whole row wins):** higher status priority (`online > connecting > offline > error > disabled`) → `enabled: true` before `false` → code-unit smaller `hostId` → code-unit smaller `registrationId` → capability/name/canonical snapshot tie-breakers.
+5. **Cross-source App enrichment (never overrides daemon state):** when a resolved non-null `serverId` matches `self` or a `daemon-linked` row, App supplies **only** `hostId` (if present) and fills an empty `name` (`target.name ||= host.name`), never altering `linkKind`, `status`, `enabled`, `registrationId`, or `capabilities`. When the `daemon-linked` row is unavailable (`status !== "online" || !enabled`) and the App observes the same `serverId`, the UI renders `"App connected · Background route unavailable"`. Background or headless dispatch MUST always re-verify the originating daemon's direct `daemon-linked` state (`status === "online" && enabled === true`) and live capabilities.
+6. **Sort order after `self`:** status priority descending → `daemon-linked` before `app-only` → `name.localeCompare` → `(serverId ?? registrationId ?? "").localeCompare` → code-unit `serverId` → `compareRoutes`.
 
 ### 2.6 Strict Schema & Name Sanitization
 
@@ -208,38 +218,53 @@ Both `mergePaseoNodes` (core) and `mergeClientPaseoNodes` (client) implement ide
 - **Polling:** `PaseoNodesView` polls `mesh.paseo-nodes` every `10_000 ms` with `retry: false` and `gcTime: 0`.
 - **Fail-closed refresh:** when `query.isError || query.isPaused`, all prior host rows are hidden immediately and replaced with `"Paseo host status unknown. Refresh to check again."`.
 - **Directory error redaction:** if `paseo.hosts.list()` fails, the handler throws `"Paseo host directory unavailable."` without exposing underlying transport strings or URLs.
-- **Bounded remote probe:** `inspectRemoteHost` runs only when `includeCapabilities && enabled && status === "online" && serverId !== null && serverId !== selfServerId`. Both `paseo.hosts.client(serverId)` and capability reads run under a `5_000 ms` timeout (`CAPABILITY_TIMEOUT_MS`) with `.unref?.()` timers.
-- **Mandatory disposal:** `remote.dispose()` runs on success and thrown errors inside `finally`, and via the `onLate` callback if `paseo.hosts.client(serverId)` resolves after timeout.
+- **`server_id_mismatch` pre-probe override:** when a daemon host entry carries `host.error?.code === "server_id_mismatch"`, override its `status` (including `"online"`) to `"error"` **before** `mergePaseoNodes` and capability probing so no remote probe runs and zero raw error text leaks *(new guard and test added after `637eaa1`)*.
+- **Single `5_000 ms` total remote probe budget:** unified `inspectCapabilities(paseo, serverId?)` runs only for `self` and winning `daemon-linked` rows with `includeCapabilities && enabled && status === "online" && serverId !== null && serverId !== selfServerId`. A **single** shared `5_000 ms` deadline (`CAPABILITY_TIMEOUT_MS`, unref'd timer) via `Promise.race([work, timeout])` spans `paseo.hosts.client(serverId)` connection AND subsequent `readProviders` + `readProjectCount` calls.
+- **Exactly-once `remote.dispose()` even when late:** `disposeRemote` uses a `disposed` guard so every opened remote client is disposed **at most once and always once** across normal return, thrown error (`.finally`), total-budget timeout, and late `paseo.hosts.client(serverId)` resolution after timeout.
 - **Isolated probe failure:** a timed-out or failing remote probe returns `{ providers: [], projectCount: 0, observedAt, error: "Capabilities unavailable" }` without failing sibling hosts.
 - **Display cap disclosure:** `allHosts` is sliced to `paseoHostLimit` (`128`), making `nodes.length <= 129`. Whenever `total > 128`, the UI discloses: `"Showing the first 128 of <total> saved hosts."`.
+
+*(The new `PN-01.2`/`PN-01.3` checks — whole-row restrictive selection, App conflict notice, single `5_000 ms` total budget, late single `dispose()`, and `query.isPaused` hide — passed locally at `637eaa1`: `42` focused pass, `676` full pass / `11` skipped, not at `e814b7c`. Live multi-machine verification remains pending.)*
 
 ### 2.8 Responsive Read-Only UI Rules
 
 - Uses React Native primitives and Paseo theme tokens only (portable across Desktop, Web, iOS, and Android).
 - **Compact layout (`layout.compact`):** single-column vertical stack (`padding: 12`).
 - **Wide layout:** wrapping multi-column card grid (`flexBasis: 280`, `flexGrow: 1`, `padding: 14`).
-- **Labels:** status pills (`Online`, `Unreachable`, `Connecting`, `Disabled`, `Connection error`), link pills (`This machine`, `Daemon linked`, `App connected`), and App-only guidance text: `"Connected via Paseo App. Link in Paseo Connected Hosts for phone-off handoff."`.
+- **Labels:** daemon status pills (`Online`, `Unreachable`, `Connecting`, `Disabled`, `Connection error`), link pills (`This machine`, `Daemon linked`, `App connected`), exact conflict notice **`"App connected · Background route unavailable"`** when a `daemon-linked` row has `status !== "online" || !enabled` and the same resolved `serverId` is App-connected (`appServerIds`), and App-only guidance text: `"Connected via Paseo App. Link in Paseo Connected Hosts for phone-off handoff."`.
 - **Non-blocking integration:** `client/mesh-screen.tsx` mounts `PaseoNodesView` at the top of `Machines` regardless of legacy Hub status. On `Teams`, Hub unavailability displays `"Discovery unavailable · Paseo nodes remain active."` without blocking teams or flipping them stale.
 
 ---
 
-## 3. PN-02 — Git-Fingerprint Repository Registry, Node Authorization, Auto-Clone & Node × Directory Matrix (Phase 2 — Target)
+## 3. PN-02 — Git-Fingerprint Repository Registry, Read/Execute Authorization, Auto-Clone & Node × Directory Matrix (Phase 2 — Target)
 
-### 3.1 Canonical Identity & Data Schema
+### 3.1 Raw URL Validation, Canonical Identity & Data Schema
 
-- **Git repositories (`kind: "git"`):** canonical `repoId` is the normalized `remote.origin.url` formatted as lowercase `host/owner/repo`. SSH SCP-like (`git@github.com:org/app.git`), `ssh://git@github.com/org/app.git`, and `https://github.com/org/app.git` normalize to the same `repoId` (`github.com/org/app`). Strip `.git`; reject embedded credentials, `file://`, `ext::`, `..`, and single-letter Windows drive paths. This reuses the normalization rules in [`packages/mesh-core/src/delivery/manifest.ts`](../../packages/mesh-core/src/delivery/manifest.ts) (`normalizeRepositoryId` / `repositoryIdSchema`).
-- **Local-only folders (`kind: "local-only"`):** folders without `remote.origin.url` receive `repoId = "local/<id>"` (opaque random identifier generated on bind) and reserve an editable `gitRemoteUrl: null` field for later promotion.
+**Mandatory raw URL validation BEFORE fingerprinting (`validateGitRemoteUrl`):**
 
-**`RegisteredRepository` (synced metadata — never carries local paths or credentials):**
+[`packages/mesh-core/src/delivery/manifest.ts`](../../packages/mesh-core/src/delivery/manifest.ts)'s `normalizeRepositoryId` strips credentials inside `new URL()` and accepts `http://`, so it **cannot** validate untrusted Git URLs on its own. Every input URL, persisted `cloneUrl`/`gitRemoteUrl`, and post-clone `remote.origin.url` MUST pass strict raw validation **before** computing `repoId`, persisting, or invoking Git:
+
+| Input Pattern | Result | Notes |
+| :--- | :--- | :--- |
+| `https://host/owner/repo[.git]` | **Accept** | Empty username and password, no query string, no fragment, no `..`/`%2e%2e`/`.`, no backslash, no control/whitespace chars |
+| `ssh://[user@]host[:port]/owner/repo[.git]` | **Accept** | Optional username (`^[A-Za-z0-9._-]+$`) with **no** `:password`, no query/fragment, no traversal |
+| `[user@]host:owner/repo[.git]` (SCP-like) | **Accept** | Optional username (`^[A-Za-z0-9._-]+$`) with **no** `:password`, host `>= 2` chars (rejects single-letter Windows drive paths) |
+| `http://...`, `git://...`, `file://...`, `ext::...` | **Reject (`INVALID_GIT_URL`)** | Unencrypted or local/command-execution schemes forbidden |
+| `https://user:pass@host/...`, `ssh://user:pass@host/...`, `https://token@host/...`, `?token=...` | **Reject (`INVALID_GIT_URL`)** | Any embedded credential or query parameter forbidden |
+| `../`, `/..`, `%2e%2e`, `/./`, `\`, leading `-`, whitespace, control chars | **Reject (`INVALID_GIT_URL`)** | Path traversal, option injection, and parser differentials forbidden |
+
+After `validateGitRemoteUrl` succeeds, normalize to lowercase `host/owner/repo` (stripping `.git`). Folders without `remote.origin.url` receive `repoId = "local/<id>"` (`kind: "local-only"`) with editable `gitRemoteUrl: null`.
+
+**`RegisteredRepository` (synced metadata — never carries local paths or credentials; receiver grants remain authoritative):**
 
 | Field | Type | Notes |
 | :--- | :--- | :--- |
 | `repoId` | `string` | Lowercase `host/owner/repo` for Git repos, or `local/<id>` for local-only |
 | `kind` | `"git" \| "local-only"` | Transitions once from `"local-only"` to `"git"` on promotion |
 | `displayName` | `string` (`1..80` chars) | Sanitized user-facing repository label |
-| `cloneUrl?` | `string` | Credential-free SSH or HTTPS clone URL (`undefined` when `local-only`) |
+| `cloneUrl?` | `string` | Validated credential-free SSH or HTTPS clone URL (`undefined` when `local-only`) |
 | `gitRemoteUrl` | `string \| null` | Reserved editable remote URL field for `local-only` repositories |
-| `authorizedNodes` | `string[]` (`serverId[]`) | Explicit allowlist; defaults to empty or owner-selected nodes only |
+| `authorizedNodes` | `Record<string, { read: boolean; execute: boolean }>` | Explicit per-node advisory mirror; **defaults to `{}`**. `execute: true` requires `read: true`. Revoking `read` clears `execute`; restoring `read` never restores `execute`. The **receiving host's local record** is always authoritative |
 | `createdAt` | non-negative integer | Unix epoch ms |
 | `updatedAt` | non-negative integer | Unix epoch ms |
 
@@ -252,7 +277,7 @@ Both `mergePaseoNodes` (core) and `mergeClientPaseoNodes` (client) implement ide
 | `localPath?` | `string` | Absolute checkout path local to `serverId` |
 | `projectId?` | `string` | Paseo project ID registered on `serverId` |
 | `branch?` | `string` | Current checked-out branch name |
-| `status` | `"bound" \| "missing" \| "cloning" \| "ambiguous" \| "error" \| "local-only"` | Observed binding state |
+| `status` | `"bound" \| "missing" \| "unknown" \| "cloning" \| "ambiguous" \| "error" \| "local-only"` | `"unknown"` MUST be used whenever remote `origin` cannot be inspected (never report `"missing"`) |
 | `lastCheckedAt` | non-negative integer | Unix epoch ms |
 | `error?` | `string` | Redacted diagnostic without secrets or external URLs with tokens |
 
@@ -266,13 +291,17 @@ Example records:
     "displayName": "payments",
     "cloneUrl": "https://github.com/acme/payments.git",
     "gitRemoteUrl": "https://github.com/acme/payments.git",
-    "authorizedNodes": ["srv_macbook", "srv_linux", "srv_win"],
+    "authorizedNodes": {
+      "srv_macbook": { "read": true, "execute": true },
+      "srv_linux": { "read": true, "execute": false },
+      "srv_win": { "read": true, "execute": true }
+    },
     "createdAt": 1766215200000,
     "updatedAt": 1766215200000
   },
   "bindings": [
     { "repoId": "github.com/acme/payments", "serverId": "srv_macbook", "localPath": "~/Workspace/payments", "projectId": "prj_mac_1", "branch": "main", "status": "bound", "lastCheckedAt": 1766215200000 },
-    { "repoId": "github.com/acme/payments", "serverId": "srv_linux", "status": "missing", "lastCheckedAt": 1766215200000 },
+    { "repoId": "github.com/acme/payments", "serverId": "srv_linux", "status": "unknown", "lastCheckedAt": 1766215200000, "error": "REMOTE_GIT_ENTRY_UNAVAILABLE" },
     { "repoId": "github.com/acme/payments", "serverId": "srv_win", "localPath": "D:\\work\\payments", "projectId": "prj_win_9", "branch": "feat/retry", "status": "bound", "lastCheckedAt": 1766215200000 }
   ]
 }
@@ -280,60 +309,65 @@ Example records:
 
 ### 3.2 Registration & Local-Only Promotion Flows
 
-1. **Add by Git URL:**
-   - Accept SSH or HTTPS URL without embedded credentials; reject `file://`, `ext::`, credentials, or malformed URLs.
+1. **Authorized-only inspection:** NEVER inspect `remote.origin.url`, read repository metadata, or bind a repository on any node lacking receiver-confirmed `read: true`.
+2. **Add by Git URL:**
+   - Validate raw URL with `validateGitRemoteUrl` first (fail closed with `INVALID_GIT_URL`).
    - Normalize to canonical `repoId` and persist clean `cloneUrl`.
-   - Scan `paseo.projects.list()` across all reachable connected nodes to auto-match existing checkouts regardless of OS path differences (macOS, Linux, Windows).
-   - Bind uniquely matched checkouts as `"bound"`. If a single node contains two or more matching checkouts, mark `"ambiguous"` until the owner picks one directory.
-2. **Reference existing local Git folder / Paseo project:**
+   - On the local host (`self`) with `read: true`, inspect local Git checkouts directly: a **unique** checkout matching `repoId` binds as `"bound"`; **two or more** checkouts matching the same `repoId` on the same node mark `"ambiguous"` until the owner chooses one directory.
+   - **Remote auto-matching — BLOCKED on Paseo `0.21.3`:** because `paseo.projects.list()` omits `remote.origin.url` and public `PaseoApi` lacks `invokePluginRpc`, automatic remote matching across other daemons is **blocked** (`REMOTE_GIT_ENTRY_UNAVAILABLE`) until a verified target-host plugin or supported Paseo host API entry exists. Once unblocked, the same unique-vs-ambiguous rule applies per authorized node. Until then, unreadable remote nodes MUST report status **`"unknown"`** — NEVER infer `"missing"`, NEVER route through terminals/prompts/private RPCs, and NEVER run Git on the originating host as a substitute.
+3. **Reference existing local Git folder / Paseo project (`self`):**
    - Run `git rev-parse --show-toplevel` and `git config --get remote.origin.url` with `shell: false` and hooks disabled (`core.hooksPath=/dev/null`).
-   - If `origin` exists and normalizes cleanly, bind under canonical `repoId` and auto-match connected peers.
+   - If `origin` exists, pass it through `validateGitRemoteUrl` before normalizing to `repoId` (invalid raw `origin` fails closed with `INVALID_GIT_URL`).
    - If no `origin` exists (or the folder is not yet a Git repository), bind as `kind: "local-only"` with `repoId = "local/<id>"` and editable `gitRemoteUrl: null`.
-3. **Promote `local-only` → `git`:**
-   - Owner supplies `gitRemoteUrl` later in the repository view or Matrix.
-   - Validate URL (credential-free SSH/HTTPS; reject `file://` and `ext::`).
+4. **Promote `local-only` → `git`:**
+   - Validate raw `gitRemoteUrl` with `validateGitRemoteUrl` before touching Git.
    - If the folder is not yet a Git repository, execute `git init` (`shell: false`).
-   - Check existing `remote.origin.url`; if an `origin` already exists and normalizes to a different repository, fail closed with `CONFLICTING_ORIGIN` without modifying the remote.
-   - Attach `git remote add origin -- <url>` (`shell: false`).
-   - Recompute canonical `repoId`, atomically migrate `NodeRepoBinding`, `authorizedNodes`, and project team references from `local/<id>` to the new `repoId`, and immediately trigger cross-node matching and auto-clone eligibility.
+   - Check existing `remote.origin.url`:
+     - If an `origin` already exists, validate it via `validateGitRemoteUrl`; if it normalizes to the **same** `repoId`, treat it as idempotent and proceed with migration without failing or re-adding `origin`.
+     - If the existing `origin` fails raw validation or normalizes to a **different** `repoId`, fail closed with `CONFLICTING_ORIGIN` (or `INVALID_GIT_URL`) without modifying Git config.
+   - If no `origin` exists, attach `git remote add origin -- <url>` (`shell: false`).
+   - Recompute canonical `repoId`, atomically migrate `NodeRepoBinding`, `authorizedNodes`, and project team references from `local/<id>` to the new `repoId`. Cross-node remote matching remains `"unknown"` until a supported target-host entry exists.
 
 ### 3.3 Authorization & Per-Node Clone Root
 
-- **Explicit allowlist:** every repository maintains `authorizedNodes: serverId[]`. Connecting a host in Paseo never grants repository access implicitly.
+- **Receiver-authoritative `read` / `execute` grants:** connecting a host in Paseo never grants repository `read` or `execute`. Each target host persists its own authoritative grant record; synced `authorizedNodes` entries are advisory UI metadata only.
 - **Per-node `defaultCloneRoot`:** configured node-locally (for example `~/Workspace`, `/srv/work`, or `D:\work`). Never synced across nodes.
 
-### 3.4 Auto-Clone on Dispatch
+### 3.4 Binding-Only Auto-Clone (Remote Execution Blocked on `0.21.3`)
 
-When a task dispatches to an authorized node whose binding status is `"missing"`:
+**Cloning only binds the repository — it never creates a worktree.** Worktree creation occurs strictly once per attempt inside `§4.4` after pre-dispatch idempotency persistence and receipt lookup.
 
-1. Verify `serverId` is present in `authorizedNodes` (otherwise fail closed with `REPO_NODE_UNAUTHORIZED`).
-2. Compute a safe single-segment or normalized relative `<safeSlug>` from `repoId` (reject `..`, path separators escaping `defaultCloneRoot`, symlinks, and control characters).
-3. Resolve destination `<defaultCloneRoot>/<safeSlug>` and confirm it stays strictly inside `defaultCloneRoot`.
-4. If the destination already exists and is non-empty, fail closed with `CLONE_DESTINATION_EXISTS` without deleting or overwriting anything.
-5. Set binding status to `"cloning"` and run `git clone --no-recurse-submodules -- <cloneUrl> <defaultCloneRoot>/<safeSlug>` with `shell: false` and `GIT_TERMINAL_PROMPT=0`, using that machine's native Git/SSH credentials.
-6. Verify cloned `remote.origin.url` normalizes to the exact expected `repoId` (fail closed if mismatched).
-7. Register/open the cloned directory as a Paseo project, persist `NodeRepoBinding` with `status: "bound"`, `localPath`, `projectId`, and current `branch`.
-8. Create an isolated worktree via `paseo.workspaces.create({ source: { kind: "worktree", cwd } })`.
-9. **Failure cleanup:** remove **only** an empty directory created by this clone attempt. Never remove pre-existing or non-empty directories. Surface actionable redacted diagnostics (`CLONE_AUTH_FAILED` or `CLONE_DESTINATION_EXISTS`).
+- **Remote execution entry — BLOCKED on Paseo `0.21.3`:** stock `0.21.3` exposes no supported remote execution API for running `git clone` or reading local Git config on another host. Until a verified target-host component (for example an officially supported remote host endpoint or verified receiver-side plugin contract) executes the steps below on the target machine itself, remote auto-clone MUST fail closed with `REMOTE_GIT_ENTRY_UNAVAILABLE`. Do NOT fall back to terminals, agent prompts, private RPCs, `google/agentmesh` Hubs, `etcd`, or running Git on the originating host.
+- **Target contract once a supported target-host entry is verified (and for local `self`):**
+  1. Target receiver rechecks local `read: true && execute: true` authorization (otherwise fail closed with `REPO_NODE_UNAUTHORIZED` / `REPO_EXECUTION_UNAUTHORIZED`).
+  2. Target re-validates raw `cloneUrl` via `validateGitRemoteUrl`.
+  3. Derive safe relative `<safeSlug>` from `repoId` (reject `..`, separators escaping `defaultCloneRoot`, symlinks, and control characters) and verify `<defaultCloneRoot>/<safeSlug>` stays strictly within `defaultCloneRoot`.
+  4. If the destination already exists and is non-empty, fail closed with `CLONE_DESTINATION_EXISTS` without deleting or overwriting anything.
+  5. Set binding status to `"cloning"` and execute `git clone --no-recurse-submodules -- <cloneUrl> <defaultCloneRoot>/<safeSlug>` with `shell: false` and `GIT_TERMINAL_PROMPT=0`, using that machine's native Git/SSH credentials.
+  6. Validate cloned `remote.origin.url` via `validateGitRemoteUrl` and verify its normalized `repoId` matches the expected `repoId` (fail closed if mismatched).
+  7. Register/open the cloned directory as a Paseo project and persist `NodeRepoBinding` with `status: "bound"`, `localPath`, `projectId`, and current `branch`.
+  8. **Failure cleanup:** remove **only** an empty directory created by this clone attempt. Never remove pre-existing or non-empty directories. Surface actionable redacted diagnostics (`CLONE_AUTH_FAILED`, `CLONE_DESTINATION_EXISTS`, or `INVALID_GIT_URL`).
 
 ### 3.5 Node × Directory Matrix View
 
-Per-repository matrix rendering every authorized or matched node:
+Per-repository matrix rendering every authorized or explicitly bound node:
 
-| Node | Link | Local Directory | Branch | Status | Actions |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| Studio MacBook | `This machine` | `~/Workspace/payments` | `main` | `Bound` | Open · Revoke node |
-| Build Box | `Daemon linked` | `/srv/work/payments` *(not yet present)* | — | `Not cloned · Auto-clone on dispatch` | Clone now · Bind folder · Revoke node |
-| Win Desktop | `Daemon linked` | `D:\work\payments` | `feat/retry` | `Bound` | Open · Revoke node |
-| Laptop Draft | `App connected` | `~/Projects/draft` | `main` | `Local-only` | Set Git remote · Bind folder |
-| Secondary Box | `Daemon linked` | *(two checkouts detected)* | — | `Ambiguous` | Bind folder · Authorize / Revoke node |
-| GPU Node | `Daemon linked` | `/srv/work/payments` | — | `Error` | Retry · Bind folder · Revoke node |
+| Node | Link | Access | Local Directory | Branch | Status | Actions |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Studio MacBook | `This machine` | `Read + Execute` | `~/Workspace/payments` | `main` | `Bound` | Open · Revoke execute / read |
+| Build Box | `Daemon linked` | `Read only` | `/srv/work/payments` *(remote origin unreadable on `0.21.3`)* | — | `Unknown` | Grant execute · Revoke read |
+| Win Desktop | `Daemon linked` | `Read + Execute` | `D:\work\payments` | `feat/retry` | `Bound` | Open · Revoke execute / read |
+| Laptop Draft | `App connected` | `Read only` | `~/Projects/draft` | `main` | `Local-only` | Set Git remote · Grant execute |
+| Secondary Box | `Daemon linked` | `Read only` | *(two local checkouts detected)* | — | `Ambiguous` | Bind folder · Revoke read |
+| GPU Node | `Daemon linked` | `Read + Execute` | `/srv/work/payments` | — | `Error` | Retry · Bind folder · Revoke |
 
-Supported row states: `Bound`, `Not cloned · Auto-clone on dispatch`, `Cloning`, `Ambiguous`, `Error`, `Local-only`. Supported row actions: `Bind folder`, `Clone now`, `Set Git remote`, `Authorize node`, `Revoke node`.
+Supported row states: `Bound`, `Not cloned · Auto-clone on dispatch` (only when a verified target-host entry reports confirmed absence), `Unknown` (default whenever remote `origin` cannot be read), `Cloning`, `Ambiguous`, `Error`, `Local-only`. Supported row actions: `Bind folder`, `Clone now` (disabled with reason while `REMOTE_GIT_ENTRY_UNAVAILABLE`), `Set Git remote`, `Grant / Revoke read`, `Grant / Revoke execute`.
 
 ---
 
-## 4. PN-03 — Global Member Library, Project Team Binding (`.agentmesh/team.json`), AI Auto-Tailoring & Multi-Host Collaboration (Phase 3 — Target)
+## 4. PN-03 — Global Member Library, Project Team Binding (`.agentmesh/team.json`), Enforced Read-Only Planner & Unified Idempotent Dispatch (Phase 3 — Target)
+
+Standalone single-task delegation requires **no** team, Member Library entry, or `<repo>/.agentmesh/team.json` ([ADR-0013](../adr/0013-mesh-product-boundary.md)). Team files and profiles are optional organization configuration layered over the same unified dispatch flow in `§4.4`.
 
 ### 4.1 Global Member Library (`MemberProfile`)
 
@@ -351,7 +385,7 @@ Reusable role definitions synced across owner nodes (not trapped inside a single
 | `effort?` | `string` | Maps to Paseo `thinkingOptionId` at spawn |
 | `instructions` | `string` | Reusable role workflow prompt |
 | `skills` | `string[]` | Declared skill identifiers |
-| `mcpServers` | `string[]` | Declared MCP server names configured on the executing node |
+| `mcpServers` | `string[]` | **Server names only** — never commands, paths, env vars, or secrets; resolved against allowlisted local definitions on the target host |
 | `plugins` | `string[]` | Declared plugin identifiers |
 | `updatedAt` | non-negative integer | Unix epoch ms for deterministic conflict resolution |
 
@@ -371,15 +405,15 @@ Primary cross-machine team sync mechanism via Git. Supports one-time import from
 | `orchestrator.node?` | `string` | Optional preferred `serverId` |
 | `members[].id` | `string` | Unique member ID inside the project team |
 | `members[].profileId?` | `string` | Optional source `MemberProfile.id` |
-| `members[].name` | `string` | Role name (`role=<name>`) |
+| `members[].name` | `string` | Role display name (`role=<name>`) |
 | `members[].avatar?` | `string` | Preset gallery ID |
 | `members[].description?` | `string` | Project-specific role summary |
-| `members[].provider?` | `string` | Explicit provider override (no silent fallback) |
-| `members[].model?` | `string` | Explicit model override (no silent fallback) |
-| `members[].modeId?` | `string` | Explicit mode override (no silent fallback) |
+| `members[].provider?` | `string` | Explicit provider override (zero silent fallback) |
+| `members[].model?` | `string` | Explicit model override (zero silent fallback) |
+| `members[].modeId?` | `string` | Explicit mode override (zero silent fallback) |
 | `members[].effort?` | `string` | Maps to `thinkingOptionId` |
 | `members[].skills?` | `string[]` | Optional skills list |
-| `members[].mcpServers?` | `string[]` | Optional MCP server list |
+| `members[].mcpServers?` | `string[]` | **Names only**; target host resolves each name to its allowlisted `McpServerConfig` |
 | `members[].plugins?` | `string[]` | Optional plugins list |
 | `members[].placement` | `"auto" \| string` | `"auto"` or pinned authorized `serverId` |
 | `members[].ownedFolders` | `string[]` | Repo-relative folder paths (no leading `/`, no `..`) |
@@ -436,14 +470,14 @@ Complete concrete example:
 }
 ```
 
-### 4.3 Read-Only Planner Agent Auto-Tailoring
+### 4.3 Runtime-Enforced Read-Only Planner Agent Auto-Tailoring
 
-Following `paseo-agent-team`'s proven pattern:
+Following `paseo-agent-team`'s structured planning pattern with mandatory runtime enforcement:
 
-1. **Launch:** spawn a read-only Paseo Agent (`paseo.agents.create`) on a bound node with the repository checked out. Provide both:
+1. **Runtime read-only gate (fail closed):** before launching the Planner, confirm the target provider supports a verified read-only `modeId` or restrictive `toolPolicy` that blocks file writes and mutating shell/external commands at runtime. If the selected provider/mode cannot enforce read-only execution at runtime, **refuse to launch** with `PLANNER_READONLY_UNSUPPORTED`. Never rely solely on prompt wording or post-hoc output validation.
+2. **Launch:** spawn the enforced read-only Paseo Agent (`paseo.agents.create`) on a bound node with receiver-confirmed `read` + `execute` access, supplying:
    - `outputSchema` matching the draft tailoring payload (`members: [{ id, ownedFolders, instructions }]`), and
    - an explicit JSON example in the prompt (because not all providers enforce `outputSchema`).
-2. **Read-only scope:** the Planner inspects repository layout, docs, and manifests without modifying any files.
 3. **Fence-tolerant JSON extraction fallback:** parse output in strict order:
    1. Direct `JSON.parse` on raw reply text.
    2. Extract content inside a fenced ```` ```json ```` or ```` ``` ```` block.
@@ -451,18 +485,40 @@ Following `paseo-agent-team`'s proven pattern:
    4. Validate against the strict schema and reject any `ownedFolders` path that escapes the repository root (`..` or leading `/`). If extraction or validation fails, fail closed with `PLANNER_INVALID_OUTPUT`.
 4. **Human review loop:** present the draft with inline edit, **Undo / Redo**, and **Improve with AI** actions. Nothing touches `<repo>/.agentmesh/team.json` until the owner clicks **Save / Apply**.
 
-### 4.4 Multi-Host Orchestrator Delegation & Role Session Lifecycle
+### 4.4 Unified Idempotent Dispatch & Public Paseo `0.21.3` `PaseoAgentCreateOptions` Mapping
 
-1. Read `<repo>/.agentmesh/team.json` (applying any node-local override configured for a read-only repository); fail closed with `TEAM_CONFIG_INVALID` on parse or schema error.
-2. Resolve the target node for each member: local host or an authorized remote Paseo Connected Host (`paseo.hosts.client(serverId)`), checking `authorizedNodes` first and disposing every opened remote handle in `finally`.
-3. Ensure the repository is `"bound"` on the target node (running `PN-02` auto-clone if `"missing"` and authorized).
-4. Create an isolated worktree via `paseo.workspaces.create({ source: { kind: "worktree", cwd } })`.
-5. Validate the requested `provider`, `model`, and `modeId` against the target node's live capability snapshot (`PN-01`). Never silently substitute another provider, model, or mode — fail closed with `CAPABILITY_UNAVAILABLE`.
-6. Check for an existing unarchived agent labeled `role=<name>` in that workspace/task scope:
-   - Reuse it via `send` if present.
-   - Otherwise spawn a new native Paseo agent named `<role>#<4HEX>` (4 uppercase hex characters).
-7. Pass exact `provider`, `model`, `modeId`, `thinkingOptionId` (mapped from `effort`), `systemPrompt`, and `mcpServers`.
-8. Drive live multi-host status and approval visibility directly from Paseo's native agent tree (`parentAgent`, `status`, `pendingPermissions`).
+This flow applies identically to **standalone single-task delegation (no team)** and **team-member delegation** (when optional `<repo>/.agentmesh/team.json` is supplied; fail closed with `TEAM_CONFIG_INVALID` if present and invalid):
+
+1. **Persist durable dispatch intent first:** before any remote create, clone, or `send`, durably record `{ targetServerId, repoId, baseRevision, goalId, taskId, attemptId, memberId?, normalizedConfigDigest, idempotencyKey }`. `normalizedConfigDigest` MUST cover **all effective inputs**, including task `prompt`, `targetServerId`, `repoId`, `baseRevision`, `provider`, `model`, `modeId`, `effort`, `instructions`, `ownedFolders`, and `mcpServers`.
+2. **Receipt-first lookup & idempotency (no implicit spawn):** inspect stored receipts for `idempotencyKey`:
+   - Identical `normalizedConfigDigest` with a confirmed workspace/session receipt → reuse that existing worktree and session (zero duplicate worktree or agent on phone disconnect/retry), **only** after step 3 re-verifies receiver authorization and matching config.
+   - Same `idempotencyKey` with a different `normalizedConfigDigest` → fail closed with `DISPATCH_CONFLICT` (no implicit spawn).
+   - Unmatched receipt or prior submission with an unknown outcome (lost reply / timeout before receipt) → hold as `DISPATCH_OUTCOME_UNKNOWN` for reconciliation (no implicit spawn of a second worktree or execution).
+   - Revoked authorization → fail closed with `REPO_EXECUTION_UNAUTHORIZED` (no implicit spawn or `send`).
+3. **Direct daemon link (remote only) & authoritative receiver authorization recheck:**
+   - Local `self` executes locally and requires **no** direct remote daemon link.
+   - For remote targets (`targetServerId !== selfServerId`), re-verify the originating daemon's direct `daemon-linked` state (`status === "online" && enabled === true`; never accept App foreground visibility as sufficient for background dispatch).
+   - On every target (local or remote), re-verify the receiving host's current local `read: true && execute: true` grant before creating a workspace, launching an agent, or calling `send` on an existing session. Revocation blocks retries and previously opened sessions even if the sender still caches an older synced grant.
+4. **Resolve repository binding:** require `status === "bound"` on the target node. Run `§3.4` binding-only clone **only** when `status === "missing"` is confirmed via a verified target-host entry; when `status === "unknown"` (blocked on stock `0.21.3`), fail closed with `REMOTE_GIT_ENTRY_UNAVAILABLE`.
+5. **Exact public Paseo `0.21.3` `PaseoAgentCreateOptions` mapping (`@getpaseo/client` `dist/index.d.ts:183–210`, zero silent downgrade):**
+
+| Team / Task Input | Public `PaseoAgentCreateOptions` Field | Validation / Failure Behavior |
+| :--- | :--- | :--- |
+| Attempt worktree `cwd` | `cwd` *(top-level, NOT `config.cwd`)* | Bound to the single attempt worktree created in step 6 |
+| `provider` + `model` | `config.provider` *(single `"provider/model"` string, NO `config.model`)* | Provider must be `ready === true` and `model` selectable on target node or fail closed (`CAPABILITY_UNAVAILABLE`) |
+| `modeId` | `config.modeId` | Must exist in target provider's `modes` or fail closed (`CAPABILITY_UNAVAILABLE`) |
+| `effort` | `config.thinkingOptionId` | Passed verbatim when set; unsupported value fails closed (`CAPABILITY_UNAVAILABLE`) |
+| `instructions` + `ownedFolders` | `config.systemPrompt` | Combined scoped instructions |
+| `mcpServers: string[]` (names only) | `config.mcpServers: Record<string, McpServerConfig>` | Target host verifies provider capability (`mcpServers: true`) and resolves every name against its allowlisted local MCP server definitions; missing/disallowed server or unsupported provider fails closed (`MCP_SERVER_UNAVAILABLE`) |
+| Dispatch key / role metadata | `idempotencyKey`, `outputSchema?`, `parent?`, `title?`, `prompt?`, `labels?` | Top-level options fields |
+
+   Never silently substitute or drop any requested `provider`, `model`, `modeId`, `effort`, or `mcpServers` entry.
+6. **One worktree per attempt & explicit receipt-gated launch/reuse:**
+   - **Confirmed matching receipt:** return the prior result/handle **without** sending the same prompt again, and reuse the confirmed workspace.
+   - **New authorized follow-up:** call `send` on the existing unarchived agent keyed by `(taskId, attemptId, memberId)` (never solely by display label `role=<name>`) **only** for a new authorized follow-up after re-verifying matching config and current receiver `execute` grant.
+   - **No previous submission:** create **one** isolated worktree via `paseo.workspaces.create({ source: { kind: "worktree", cwd }, idempotencyKey })`, persist its receipt immediately, and spawn a new native Paseo agent labeled `<role>#<4HEX>` (4 uppercase hex characters) with the mapped `PaseoAgentCreateOptions`.
+   - **Mismatch, revocation, or unknown state:** any digest/config mismatch (`DISPATCH_CONFLICT`), revocation (`REPO_EXECUTION_UNAUTHORIZED`), or unmatched/unknown receipt (`DISPATCH_OUTCOME_UNKNOWN`) MUST stop fail closed with zero create, spawn, or resend.
+7. **Native visibility & disposal:** drive multi-host status and approval visibility from Paseo's native agent tree (`parentAgent`, `status`, `pendingPermissions`) with zero `invokePluginRpc` dependency, and dispose every opened `paseo.hosts.client(serverId)` handle once in `finally`.
 
 ---
 
@@ -472,44 +528,52 @@ Following `paseo-agent-team`'s proven pattern:
 
 | Tier | Mechanism | Data Stored / Synced | Never Contains |
 | :--- | :--- | :--- | :--- |
-| **Git-synced** | Repository commits & pushes | `<repo>/.agentmesh/team.json`, source code, tests, branches | Credentials, daemon passwords, local paths, `defaultCloneRoot` |
-| **App aggregation / lightweight Ed25519 peer sync** | Open Paseo App registry (`PN-01`) + optional direct signed sync (no Hub, no `etcd`) | Global `MemberProfile[]`, `RegisteredRepository` metadata (`repoId`, `cloneUrl`, `displayName`, `kind`), `authorizedNodes` allowlists, live node presence | Raw local checkout paths, native Git/provider tokens, relay keys, admin keys |
-| **Node-local only** | OS / Paseo local storage | `NodeRepoBinding.localPath`, `defaultCloneRoot`, native Git/SSH and provider credentials, Paseo daemon passwords/relay keys, AI-worker isolated keys, read-only repo local team overrides | Shared across untrusted or AI-worker sessions |
+| **Git-synced** | Repository commits & pushes | `<repo>/.agentmesh/team.json` (optional; `mcpServers` names only), source code, tests, branches | Credentials, daemon passwords, local paths, `defaultCloneRoot`, MCP commands/env secrets |
+| **App aggregation / lightweight Ed25519 peer sync** | Open Paseo App registry (`PN-01` foreground visibility only) + optional direct signed sync (no Hub, no `etcd`) | Global `MemberProfile[]`, `RegisteredRepository` metadata (`repoId`, `cloneUrl`, `displayName`, `kind`), advisory `authorizedNodes` mirror, live foreground presence | Authoritative receiver grant overrides, raw local checkout paths, native Git/provider tokens, MCP server configs, relay keys, admin keys |
+| **Node-local only** | OS / Paseo local storage | Authoritative receiver `read`/`execute` grants & revocations, durable dispatch intent & receipts, `NodeRepoBinding.localPath`, `defaultCloneRoot`, allowlisted local `McpServerConfig` definitions, native Git/SSH and provider credentials, Paseo daemon passwords/relay keys, AI-worker isolated keys, read-only repo local team overrides | Shared across untrusted or AI-worker sessions |
 
 ### 5.2 Fail-Closed Error Matrix
 
 | Error Code | Trigger | Fail-Closed Behavior (Zero Silent Fallback) | Actionable Recovery |
 | :--- | :--- | :--- | :--- |
-| `NODE_OFFLINE` | Target `serverId` is `offline`, `error`, or `disabled` | Block dispatch and remote probe; do not reroute pinned work to another node | Reconnect the host or switch placement explicitly to an online authorized node |
+| `NODE_OFFLINE` | Direct daemon link for target `serverId` is `offline`, `error`, or `disabled` (even if App foreground is online) | Block dispatch and remote probe; never accept App visibility as daemon readiness or reroute pinned work | Reconnect/enable the host in Paseo Connected Hosts or explicitly change placement |
 | `NODE_APP_ONLY_UNAVAILABLE` | Target node is `app-only` and the Paseo App / phone is closed | Block headless handoff; never fabricate daemon reachability or export credentials | Reopen the Paseo App, or link the host once in Paseo Connected Hosts for phone-off execution |
-| `REPO_NODE_UNAUTHORIZED` | Dispatch targets a node missing from `authorizedNodes` | Refuse access, clone, and agent launch with zero side effects | Explicitly authorize the node in the repository's Node × Directory Matrix |
-| `CLONE_AUTH_FAILED` / `CLONE_DESTINATION_EXISTS` | Native Git clone authentication fails, or target path already exists and is non-empty | Stop before worktree creation; delete **only** an empty newly created directory; leave pre-existing files untouched | Fix native Git/SSH credentials on the target node or clear/bind the existing directory manually |
+| `REPO_NODE_UNAUTHORIZED` | Target node lacks receiver-confirmed `read: true` | Refuse `origin` inspection, binding, clone, and launch with zero side effects | Explicitly grant repository `read` on the receiving host |
+| `REPO_EXECUTION_UNAUTHORIZED` | Target node has `read: true` without receiver-confirmed `execute: true` (or grant was revoked) | Block clone, worktree creation, agent launch, and `send` to previously opened sessions (stale sender copies ignored) | Explicitly grant repository `execute` on the receiving host |
+| `REMOTE_GIT_ENTRY_UNAVAILABLE` | Remote `origin` inspection or remote `git clone` requested under Paseo `0.21.3` without a supported target-host entry | Mark binding `unknown` (never `missing`); refuse remote clone and never fall back to terminal, prompt, private RPC, originator Git, Hub, or `etcd` | Bind locally on that host or wait for a verified target-host execution entry |
+| `INVALID_GIT_URL` | Raw remote URL uses `http://`, `git://`, `file://`, `ext::`, embedded password/token, query/fragment, `..`/`%2e%2e`, backslash, control char, or leading `-` | Reject before fingerprinting, saving `cloneUrl`, or invoking Git | Provide a clean credential-free `https://`, `ssh://`, or SCP-like `[user@]host:path` URL |
+| `CLONE_AUTH_FAILED` / `CLONE_DESTINATION_EXISTS` | Native Git clone authentication fails, or target path already exists and is non-empty | Stop before binding; delete **only** an empty newly created directory; leave pre-existing files untouched | Fix native Git/SSH credentials on the target node or clear/bind the existing directory manually |
 | `CONFLICTING_ORIGIN` | Promoting a `local-only` folder whose existing `remote.origin.url` differs from `gitRemoteUrl` | Refuse remote overwrite and keep binding in `local-only` / `error` state | Verify the intended remote URL or resolve the existing `origin` explicitly in Git |
+| `DISPATCH_CONFLICT` / `DISPATCH_OUTCOME_UNKNOWN` | Reused `idempotencyKey` has a different payload digest, or prior submission outcome was lost before receipt | Reject mutation or hold for reconciliation; never create a second worktree or execution blindly | Inspect recorded intent/target state and reconcile before issuing a new attempt |
+| `PLANNER_READONLY_UNSUPPORTED` | Selected Planner provider/mode cannot enforce read-only execution at runtime | Refuse Planner launch; never rely on prompt text or output validation alone | Select a provider/mode with runtime-enforced read-only `modeId` or `toolPolicy` |
 | `PLANNER_INVALID_OUTPUT` | Planner reply fails raw JSON, fenced block, balanced `{ ... }`, or strict schema / `ownedFolders` checks | Reject draft; never modify `<repo>/.agentmesh/team.json` | Inspect redacted parse error, retry Planner, or use **Improve with AI** / manual edit |
-| `CAPABILITY_UNAVAILABLE` | Requested `provider`, `model`, or `modeId` is missing or not ready on the target node | Refuse agent spawn; never silently substitute a different provider, model, or mode | Install/enable the capability on that node, or update the member's profile/team entry |
-| `TEAM_CONFIG_INVALID` | `<repo>/.agentmesh/team.json` fails JSON parsing or `version: 1` schema validation | Block Orchestrator delegation; preserve file on disk | Fix the reported schema field or restore a valid revision from Git |
+| `CAPABILITY_UNAVAILABLE` | Requested `provider`, `model`, `modeId`, or `effort` is missing or not ready on the target node | Refuse agent spawn; never silently substitute or downgrade | Install/enable the exact capability on that node, or update the task/profile explicitly |
+| `MCP_SERVER_UNAVAILABLE` | Provider lacks `mcpServers` support or a requested name is absent from target host's allowlisted local MCP definitions | Refuse agent spawn; never drop requested MCP servers or copy remote configs over Git | Enable provider MCP support or configure the named server locally on the target node |
+| `TEAM_CONFIG_INVALID` | `<repo>/.agentmesh/team.json` fails JSON parsing or `version: 1` schema validation | Block team delegation; preserve file on disk | Fix the reported schema field or restore a valid revision from Git |
 
 ---
 
-## 6. Acceptance Criteria Matrix (PN-01.1..PN-04.3)
+## 6. Acceptance Criteria Matrix (PN-01.1..PN-04.4)
 
 | ID | Observable pass condition | Evidence tag | Current status |
 | :--- | :--- | :--- | :--- |
-| `PN-01.1` | `mesh.paseo-nodes` discovers `self` and daemon-linked hosts with live capabilities while legacy Hub discovery is unready (`ready: false`) and without blocking `Machines` or `Teams`. | `@core`, `@paseo` | Verified locally at `e814b7c` |
-| `PN-01.2` | `mergePaseoNodes` / `mergeClientPaseoNodes` coalesce strictly by `serverId` (never display `name`), deduplicate `null` `serverId` only by `registrationId`, apply deterministic status/source/sort order, and sanitize names (preserving Unicode and `·`, rejecting URLs, `@`, controls, `>80` chars). | `@core`, `@paseo` | Verified locally at `e814b7c` |
-| `PN-01.3` | Remote capability probes time out at `5_000 ms`, always call `remote.dispose()` on success/throw/late resolution, isolate failures to `"Capabilities unavailable"`, and hide all prior host rows on query error/pause with `"Paseo host status unknown. Refresh to check again."`. | `@paseo` | Verified locally at `e814b7c` |
-| `PN-01.4` | `nodes` enforces the `128`-host cap (`max 129` with `self`), discloses `"Showing the first 128 of <total> saved hosts."` when `total > 128`, and renders cleanly across compact mobile and wide desktop layouts with App-only caption. | `@paseo` | Verified locally at `e814b7c` |
-| `PN-01.5` | Real multi-machine Paseo session displays daemon-linked and App-connected hosts with accurate live provider/model counts, cleans up App-only entries on unmount/close, and works without any `google/agentmesh` Hub. | `@live` | Pending (untested) |
-| `PN-02.1` | SSH SCP, `ssh://`, and HTTPS URLs normalize to identical lowercase `host/owner/repo` `repoId` (stripping `.git`, rejecting credentials/`file://`/`..`), and `paseo.projects.list()` auto-matches existing checkouts across macOS, Linux, and Windows. | `@core`, `@paseo` | Target pending |
-| `PN-02.2` | Local folders without `origin` bind as `local/<id>` with editable `gitRemoteUrl`; supplying a valid URL promotes to canonical `repoId` and migrates bindings; conflicting existing `origin` fails closed with `CONFLICTING_ORIGIN`. | `@core`, `@paseo` | Target pending |
-| `PN-02.3` | Dispatching to any host absent from `authorizedNodes` fails closed with `REPO_NODE_UNAUTHORIZED` and performs zero clone or agent-launch side effects. | `@core`, `@paseo` | Target pending |
-| `PN-02.4` | Dispatching to an authorized `"missing"` node runs `git clone --no-recurse-submodules -- <cloneUrl> <defaultCloneRoot>/<safeSlug>`, rejects traversal and non-empty collisions, verifies normalized `origin`, creates an isolated worktree, and deletes only an empty newly created directory on failure. | `@core`, `@paseo`, `@live` | Target pending |
-| `PN-02.5` | Node × Directory Matrix displays every authorized/matched node with per-node path, branch, all 6 statuses, and Bind/Clone/Set Git remote/Authorize/Revoke actions across compact and wide layouts. | `@paseo`, `@live` | Target pending |
-| `PN-03.1` | Global `MemberProfile` library syncs across owner nodes and populates `provider`/`model`/`modeId` from live `PN-01` capabilities while allowing unset defaults to inherit from the executing node. | `@core`, `@paseo` | Target pending |
-| `PN-03.2` | `<repo>/.agentmesh/team.json` (`version: 1`) round-trips via Git, imports `paseo-agent-team` `.agents/teams/*.json` once, and supports node-local overrides for read-only repositories. | `@core`, `@paseo` | Target pending |
-| `PN-03.3` | Read-only Planner Agent inspects a repository without edits using `outputSchema` + JSON example + fence-tolerant extraction fallback; invalid output fails closed with `PLANNER_INVALID_OUTPUT`; UI supports Undo/Redo, Improve with AI, and explicit Save/Apply. | `@paseo`, `@live` | Target pending |
-| `PN-03.4` | Orchestrator delegates across local and authorized remote Paseo Connected Hosts, reuses unarchived `role=<name>` agents via `send` before spawning `<role>#<4HEX>`, passes exact `provider`/`model`/`modeId`/`thinkingOptionId`/`systemPrompt`/`mcpServers`, and never silently substitutes capabilities. | `@core`, `@paseo`, `@live` | Target pending |
+| `PN-01.1` | `mesh.paseo-nodes` discovers `self` and daemon-linked hosts with live capabilities while legacy Hub discovery is unready (`ready: false`) and without blocking `Machines` or `Teams`. | `@core`, `@paseo` | Verified locally (`e814b7c` + `637eaa1`) |
+| `PN-01.2` | `mergePaseoNodes` / `mergeClientPaseoNodes` keep `self` first, coalesce strictly by `serverId` (never display `name`), deduplicate `null` `serverId` only by `registrationId`, pick one restrictive whole daemon row (`selectRoutes`/`compareRoutes`) before probing, keep same-source merges order-independent, prevent App from overriding daemon `status`/`enabled`/`capabilities` (rendering `"App connected · Background route unavailable"` on conflict), override `server_id_mismatch` to `"error"` before probing with zero raw error leak *(new guard/test after `637eaa1`)*, and sanitize names (preserving Unicode and `·`, rejecting URLs, `@`, controls, `>80` chars). *(Discovery, UI, and no-probe only; background dispatch denial is tracked under `PN-04.2`.)* | `@core`, `@paseo` | Verified locally at `637eaa1` (`42` focused pass; `676` full pass / `11` skipped; new checks not at `e814b7c`; `server_id_mismatch` guard/test added after `637eaa1`) |
+| `PN-01.3` | Unified `inspectCapabilities` enforces one shared `5_000 ms` total remote deadline spanning `paseo.hosts.client(serverId)` and reads, disposes every opened remote client exactly once even on late resolution (`disposeRemote`), isolates failures to `"Capabilities unavailable"`, and hides all prior host rows on `query.isError` and `query.isPaused` with `"Paseo host status unknown. Refresh to check again."`. | `@paseo` | Verified locally at `637eaa1` (`42` focused pass; `676` full pass / `11` skipped; new checks not at `e814b7c`) |
+| `PN-01.4` | `nodes` enforces the `128`-host cap (`max 129` with `self`), discloses `"Showing the first 128 of <total> saved hosts."` when `total > 128`, and renders across compact mobile and wide desktop layouts with App-only caption. | `@paseo` | Verified locally (`e814b7c` + `637eaa1`) |
+| `PN-01.5` | Real multi-machine Paseo session displays daemon-linked and App-connected hosts accurately, cleans up App-only entries on unmount/close, and runs without any `google/agentmesh` Hub. | `@live` | Pending (untested) |
+| `PN-02.1` | `+` Valid `https://`, `ssh://` (with optional username), and SCP-like `[user@]host:path` URLs pass `validateGitRemoteUrl` and normalize to identical lowercase `host/owner/repo`; unique local match binds `"bound"` and `>=2` matches mark `"ambiguous"`. `-` `http://`, `git://`, `file://`, `ext::`, embedded password/token, query string, `..`/`%2e%2e`, backslashes, whitespace/controls, and leading `-` reject with `INVALID_GIT_URL` before fingerprinting or Git execution. | `@core`, `@paseo` | Target pending |
+| `PN-02.2` | `+` Local folders without `origin` bind as `local/<id>` with editable `gitRemoteUrl`; valid URL promotion migrates bindings cleanly (identical existing `origin` handled idempotently). `-` Different or invalid existing `origin` fails closed with `CONFLICTING_ORIGIN` / `INVALID_GIT_URL` leaving Git config untouched. | `@core`, `@paseo` | Target pending |
+| `PN-02.3` | `+` `read: true` permits authorized inspection. `-` Node without `read` refuses `origin` inspection/binding (`REPO_NODE_UNAUTHORIZED`); `read: true` without `execute: true` blocks clone/worktree/launch/send (`REPO_EXECUTION_UNAUTHORIZED`); revoking `read` clears `execute`, and stale sender copies or open sessions cannot bypass receiver revocation. | `@core`, `@paseo` | Target pending |
+| `PN-02.4` | `-` On stock Paseo `0.21.3` without a verified target-host Git entry, remote auto-match and remote auto-clone return `REMOTE_GIT_ENTRY_UNAVAILABLE`, display `Unknown` (never `missing`), and never invoke terminals, prompts, private RPCs, originator Git, Hubs, or `etcd`. `+` On local `self` (and once a target-host entry is verified), clone binds only (`--no-recurse-submodules`, traversal/collision checks, post-clone raw `origin` validation, empty-dir-only cleanup) without creating a worktree. | `@core`, `@paseo`, `@live` | Target pending (remote entry blocked) |
+| `PN-02.5` | Node × Directory Matrix displays per-node path, branch, separate `Read`/`Execute` state, all 7 statuses (including `Unknown`), and actions across compact and wide layouts. | `@paseo`, `@live` | Target pending |
+| `PN-03.1` | Global `MemberProfile` library syncs across owner nodes, keeps `mcpServers` as names only, and populates provider/model options from live `PN-01` capabilities. | `@core`, `@paseo` | Target pending |
+| `PN-03.2` | `+` `<repo>/.agentmesh/team.json` (`version: 1`) round-trips via Git, imports `.agents/teams/*.json` once, and supports read-only repo local overrides. `+` Standalone single-task delegation runs with zero team or `team.json`. `-` Malformed `team.json` fails closed (`TEAM_CONFIG_INVALID`). | `@core`, `@paseo` | Target pending |
+| `PN-03.3` | `+` Runtime-enforced read-only Planner inspects without edits using `outputSchema` + JSON example + fence-tolerant extraction + Undo/Redo + Improve with AI + explicit Save/Apply. `-` Provider/mode unable to enforce read-only at runtime rejects launch (`PLANNER_READONLY_UNSUPPORTED`); invalid JSON fails closed (`PLANNER_INVALID_OUTPUT`). | `@paseo`, `@live` | Target pending |
+| `PN-03.4` | `+` Lost-reply / phone-disconnect retry with identical `idempotencyKey` and digest returns the original worktree and single execution; session lookup uses `(taskId, attemptId, memberId)` (disambiguating identical role names); local `self` requires no direct remote daemon link. `-` Same `idempotencyKey` with changed digest fails closed (`DISPATCH_CONFLICT`); unmatched/unknown receipt holds for reconciliation (`DISPATCH_OUTCOME_UNKNOWN`) with no implicit spawn. | `@core`, `@paseo`, `@live` | Target pending |
 | `PN-03.5` | Native Paseo agent tree (`parentAgent`, `status`, `pendingPermissions`) accurately reflects multi-host active tasks and permission prompts with zero `invokePluginRpc` dependency. | `@paseo`, `@live` | Target pending |
-| `PN-04.1` | Sync boundary enforcement guarantees Git carries only `.agentmesh/team.json` and code, peer sync carries zero local paths or credentials, and AI-worker sessions never receive admin or sync keys. | `@core`, `@paseo` | Target pending |
-| `PN-04.2` | Closing the Paseo App/phone leaves daemon-linked Connected Hosts reachable while surfacing `NODE_APP_ONLY_UNAVAILABLE` for App-only hosts without attempting credential export or `paseo.hosts.add()`. | `@paseo`, `@live` | Target pending |
-| `PN-04.3` | Every row in the Section 5.2 Fail-Closed Error Matrix produces its exact error code, zero silent fallback, and actionable recovery message in automated tests. | `@core`, `@paseo` | Target pending |
+| `PN-03.6` | `+` Public `PaseoAgentCreateOptions` maps top-level `cwd`, `config.provider` as single `"provider/model"` string, `config.modeId`, `config.thinkingOptionId`, `config.systemPrompt`, and target-resolved `config.mcpServers` objects. `-` Missing provider/model/mode/effort fails closed (`CAPABILITY_UNAVAILABLE`); missing/unsupported MCP fails closed (`MCP_SERVER_UNAVAILABLE`) with zero silent downgrade or drop. | `@core`, `@paseo`, `@live` | Target pending |
+| `PN-04.1` | Sync isolation guarantees Git carries no secrets/paths/MCP commands, peer sync carries no local paths or authoritative grant overrides, and AI workers never receive admin/sync/relay keys. | `@core`, `@paseo` | Target pending |
+| `PN-04.2` | `-` Background dispatch to a `daemon-linked` host that is `disabled`, `offline`, or `error` fails closed with `NODE_OFFLINE` even while App foreground is online (unimplemented target, moved from `PN-01.2`). `+`/`-` Closing the Paseo App/phone keeps daemon-linked Connected Hosts reachable while surfacing `NODE_APP_ONLY_UNAVAILABLE` for App-only hosts without credential export or `paseo.hosts.add()`. | `@core`, `@paseo`, `@live` | Target pending |
+| `PN-04.3` | Every row in the Section 5.2 Fail-Closed Error Matrix produces its exact error code, zero silent fallback (no Hub, `etcd`, terminal, or prompt fallback), and actionable recovery message. | `@core`, `@paseo` | Target pending |
+| `PN-04.4` | Continuity invariant: single execution authority per protected write, worker stops at lease expiry, and missing exclusive authority, independent recovery evidence, route, or eligible executor blocks automatic takeover fail closed (zero `etcd` or Hub mandate). | `@core`, `@paseo`, `@live` | Target pending |

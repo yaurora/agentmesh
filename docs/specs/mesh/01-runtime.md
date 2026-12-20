@@ -2,6 +2,8 @@
 
 [Modular Map](README.md) · [PRD §4 FR-5.5](../../product/prd.md#fr-5-paseo-plugin-integration--cross-platform-ui) · [PRD §4 FR-8.3](../../product/prd.md#fr-8-setup-config-generation--diagnostics) · [Acceptance Index](../acceptance.md)
 
+> **ADR-0016 scope note (2026-12-20):** For Paseo-native discovery and collaboration ([`paseo-native-mesh.md`](../paseo-native-mesh.md)), mandatory `google/agentmesh` Hub/Router startup is retired by [ADR-0016](../../adr/0016-paseo-native-mesh-and-agent-teams.md). `MS01` remains binding for the legacy/non-Paseo (`acp://`/`a2a://`) managed-node track.
+
 ## Responsibilities
 
 - Acquire `@agentmesh/paseo` from trusted GitHub release provenance so users only install the plugin with no manual setup, path entry, service configuration, key work, daemon steps, or recovery.

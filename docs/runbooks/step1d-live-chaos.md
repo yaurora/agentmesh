@@ -1,5 +1,7 @@
 # Step 1D Live Two-Mac Chaos & Acceptance Runbook (`#77`, `#78`, `#79`, `#3`, `#56`)
 
+> **Scope Note (2026-12-20):** This runbook documents historical live verification for the optional/legacy `google/agentmesh` Delivery Anchor track (`44a2300` S1–S7). It is **not** a mandatory startup or onboarding gate for Paseo-native [ADR-0016](../adr/0016-paseo-native-mesh-and-agent-teams.md).
+
 Use two separate physical Macs across separate NATs on an isolated ephemeral `google/agentmesh` `v0.4.0` mesh: **Mac B** hosts the control plane/router (`agentmesh-one` over Cloudflare Tunnel), Delivery Anchor (`agentmesh-anchor`), Cockpit (`operator`), and failover Worker B; **Mac A** sits on a phone hotspot (separate NAT) and hosts Worker A.
 
 Passing the local simulated contract suite (`test/step1d.test.mjs`, 10/10) validates script wiring only and **never** counts as live S1–S7 acceptance evidence.

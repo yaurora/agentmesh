@@ -2,6 +2,8 @@
 
 [Modular Map](README.md) · [PRD §4 FR-4.2](../../product/prd.md#fr-4-async-delegation-durable-task-correlation--caller-wakeups) · [PRD §4 FR-9.6](../../product/prd.md#fr-9--teams-and-continuity-across-machines-post-release) · [PRD §4 FR-10.3/10.5](../../product/prd.md#fr-10--persistent-agent-teams-across-one-owners-machines-target-plane-3-strategy) · [ADR-0008](../../adr/0008-persistent-agent-teams.md)
 
+> **Scope clarification (2026-12-20):** Standalone single-task delegation requires **no** team or `.agentmesh/team.json` ([ADR-0013](../../adr/0013-mesh-product-boundary.md)); persistent team bindings are optional. Distinguish the **native operation `idempotencyKey`** (durable cross-retry deduplication preventing duplicate worktrees/executions and rejecting changed payloads) from the **per-call correlation `requestId`** (single-request correlation token only, never a substitute for durable operation idempotency).
+
 ## Responsibilities
 
 - Maintain durable Plane 3 persistent team bindings and explicit project/repository remote scope over [Plane 2 delivery](../../adr/0012-delivery-anchor-and-autonomous-failover.md).
@@ -28,7 +30,7 @@
 
 ## Denial, Outage & Recovery
 
-- **Duplicate dispatch vs. payload conflict:** Replaying an identical `(sender, requestId)` request with the exact same normalized payload digest returns the existing recorded attempt idempotently with zero double launch. Reusing the same `(sender, requestId)` key with a **changed payload digest** fails closed immediately and records an integrity conflict.
+- **Duplicate dispatch vs. payload conflict:** On native Paseo dispatch, `idempotencyKey` durably identifies the operation across retries (whereas `requestId` only correlates one call). Replaying an identical operation key (`idempotencyKey` or legacy `(sender, requestId)`) with the exact same normalized payload digest returns the existing recorded attempt idempotently with zero double launch. Reusing the same operation key with a **changed payload digest** fails closed immediately and records an integrity conflict.
 - **Uncertain launch blocks blind retry:** When a dispatch request times out or disconnects before launch confirmation arrives, authority forbids automatic blind retry of that attempt. Operator or watchdog reconciles actual worker state or lets the lease expire (`08`) before allocating a higher fencing epoch.
 - **Worktree and write-scope boundaries:** Any file edit outside task `writeScope` or touching primary checkouts or secret files fails pre-export validation (`07`) and aborts promotion.
 

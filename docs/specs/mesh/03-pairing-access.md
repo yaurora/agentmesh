@@ -2,11 +2,13 @@
 
 [Modular Map](README.md) · [PRD §4 FR-6](../../product/prd.md#fr-6-hybrid-native-paseo-host-pairing-tailscale--paseo-relay) · [PRD §4 FR-7.2/7.3](../../product/prd.md#fr-7-security-policy--trust-boundaries) · [PRD §4 FR-10.1](../../product/prd.md#fr-10--persistent-agent-teams-across-one-owners-machines-target-plane-3-strategy) · [ADR-0009](../../adr/0009-app-introduced-machines.md)
 
+> **ADR-0016 scope note (2026-12-20):** For Paseo-native machines ([`paseo-native-mesh.md`](../paseo-native-mesh.md)), extra owner-identity verification and manual pairing ceremonies on top of Paseo are retired by [ADR-0016](../../adr/0016-paseo-native-mesh-and-agent-teams.md). Receiver-authoritative separation of repository `read` vs. `execute` access and pre-effect revocation rechecks remain mandatory across both Paseo-native and non-Paseo (`acp://`/`a2a://`) tracks.
+
 ## Responsibilities
 
-- Enforce five independent security checks across host onboarding, team collaboration, and external mutations:
-  1. **Mesh enrollment (`02`):** Cryptographic admission into the owner's `google/agentmesh` network.
-  2. **Same-app machine association ([ADR-0009](../../adr/0009-app-introduced-machines.md)):** Fast-path UX connecting two already-enrolled hosts in one Paseo app with no extra trust screen (never replaces enrollment and stays distinct from native Paseo pairing).
+- Enforce five independent security checks across host onboarding, team collaboration, and external mutations (items 1–2 apply to the **legacy/non-Paseo `google/agentmesh` transport** only; Paseo-native hosts reuse Paseo's authenticated connection directly under [ADR-0016](../../adr/0016-paseo-native-mesh-and-agent-teams.md), while items 3–5 remain mandatory across all tracks):
+  1. **Mesh enrollment (`02`, legacy/non-Paseo transport):** Cryptographic admission into the owner's `google/agentmesh` network.
+  2. **Same-app machine association ([ADR-0009](../../adr/0009-app-introduced-machines.md), legacy/non-Paseo transport):** Fast-path UX connecting two already-enrolled hosts in one Paseo app with no extra trust screen (never replaces enrollment and stays distinct from native Paseo pairing).
   3. **Explicit project and repository access:** Scopes which projects and Git remotes an enrolled peer may view or sync.
   4. **Explicit execution consent:** Separate permission authorizing autonomous worker/verifier execution on a peer (never bundled into project access).
   5. **Separate Class B consent:** Explicit human approval binding the exact operation, approved commit, and valid fencing epoch before external mutations (`09`), never generic per-epoch approval.
