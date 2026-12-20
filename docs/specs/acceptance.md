@@ -22,7 +22,7 @@ Apply the [project workflow](../../AGENTS.md#requirements-and-branch-completion)
 
 ## Owner workflow review
 
-The [local integration register](mesh/README.md#implementation-in-progress) distinguishes regression tests from physical acceptance. Re-run `npm run typecheck`, `npm test` and the [isolated daemon probe](../architecture/owner-workflow.md#reproducible-evidence) separately. No result here permits an independent 0.1.3 publication.
+The [local integration register](mesh/README.md#implementation-in-progress) distinguishes regression tests from physical acceptance. Re-run `npm run typecheck`, `npm test` and the [isolated daemon probe](../architecture/owner-workflow.md#reproducible-evidence) separately. The integrated 0.1.3 release requires the [main-only publication checks](../architecture/design.md#standalone-packaging), including clean installation and upgrade from the previous public build. These checks leave physical takeover and iPhone recovery unverified.
 
 [Product priority](../product/prd.md#simplification-priority) · [Design and evidence](../architecture/owner-workflow.md) · [Module map](mesh/README.md). Use these review scenarios alongside the existing module cases. They do not change BDD counts or claim release coverage.
 

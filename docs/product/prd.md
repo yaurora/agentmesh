@@ -39,7 +39,7 @@ The [Agent Mesh redesign](../specs/mesh-team-redesign.md) makes the run the unit
 
 ### Simplification priority
 
-**2026-12-20 · Implementation in progress.** Implement the [ten module contracts](../specs/mesh/README.md#implementation-in-progress) as one owner workflow. Hold the standalone 0.1.3 release, including the directory-only build. The existing main-only publication workflow remains unchanged. A later release needs a reviewed integrated change and the applicable acceptance evidence. No release number is assigned here.
+**2026-12-20 · Integrated plugin release approved.** Publish 0.1.3 from `main` with the combined [owner workflow changes](../specs/mesh/README.md#implementation-in-progress). The directory-only build is superseded. Approval covers Git distribution through the existing release checks. Deployment of the three physical voters and live takeover acceptance remain separate.
 
 Sharing a project with an introduced machine starts with read access only. Allow execution per project on the receiver. Revoking the share clears execution consent. A subsequent share starts read-only again. A lost launch reply must preserve one task. A changed request using the same key must fail with a conflict. A definitive refusal before launch permits correction. A denied A2A operation keeps its denial on replay. Starting new work requires current permission. During a partition, enforce the worker's deadline even when its model is online. A provider outage does not transfer ownership. On return, the phone must distinguish an acknowledged save from a confirmed independent restore and show when whole-host takeover is blocked.
 
