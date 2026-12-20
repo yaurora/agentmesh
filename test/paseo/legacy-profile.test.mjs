@@ -68,6 +68,20 @@ async function fixture(t, { explicit = false, invalid, offline = false, follower
         await mkdir(agents, { recursive: true, mode: 0o700 });
         await writeFile(plist, "existing job", { mode: 0o600 });
       }
+      if (follower.managedPlist) {
+        await mkdir(agents, { recursive: true, mode: 0o700 });
+        const job = {
+          Label: label,
+          KeepAlive: follower.keepAlive ?? true,
+          ProgramArguments: [
+            executable, "run", "--config", config,
+            "--data-dir", follower.plistDataDir ?? legacy,
+            "--ca-cert", join(legacy, "hub.crt"),
+            "--control-plane", url,
+          ],
+        };
+        await writeFile(plist, JSON.stringify(job), { mode: follower.plistMode ?? 0o600 });
+      }
     }
     function launchctl(command, args, options, callback) {
       const uid = process.getuid();
@@ -168,7 +182,16 @@ async function fixture(t, { explicit = false, invalid, offline = false, follower
             calls.push(options);
             return repair(options);
           } : deny("automatic repair") },
-        "node:child_process": { spawn: deny("spawn"), execFile: repair ? plutil : follower ? launchctl : deny("execFile") },
+        "node:child_process": {
+          spawn: deny("spawn"),
+          execFile: repair || follower
+            ? (command, args, options, callback) => {
+              if (command === "/usr/bin/plutil") return plutil(command, args, options, callback);
+              if (command === "/bin/launchctl" && follower) return launchctl(command, args, options, callback);
+              return deny("execFile")();
+            }
+            : deny("execFile"),
+        },
       } });
     t.after(async () => {
       assert.ok(db.equals(await readFile(join(dir, "agent.db"))), "external DB changed");
@@ -528,10 +551,102 @@ test("lost job supervisor refusing respawn leaves the profile unverified without
     assert.equal(state.error?.code, "EXTERNAL_PROFILE_UNVERIFIED");
   });
   await f.host.rpc("mesh.doctor");
+  const refusedDoctor = await f.host.rpc("mesh.doctor");
+  assert.equal(refusedDoctor.checks[0].check, "Node connection");
+  assert.equal(refusedDoctor.checks.find(c => c.check === "Managed follower")?.ok, false);
   assert.equal((await f.host.rpc("mesh.peers")).error?.code, "EXTERNAL_PROFILE_UNVERIFIED");
   assert.equal(f.calls.length, 1);
   assert.equal(f.acquisitions.length, 1);
 });
+
+test("verified dedicated LaunchAgent on a co-located hub restores missing bridge.token without takeover", async t => {
+  const follower = { coLocated: true, managedPlist: true, restored: true };
+  const f = await fixture(t, { invalid: "missing token", offline: true, follower });
+  await t.waitFor(async () => assert.equal((await f.host.rpc("mesh.status")).error?.code, "UNREACHABLE"), { timeout: 5000 });
+  const token = await readFile(join(f.plugin, "bridge.token"), "utf8");
+  assert.match(token, /^[0-9a-f]{64}$/);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.acquisitions.length, 0);
+  await f.listen();
+  await t.waitFor(async () => assert.deepEqual(await f.host.rpc("mesh.status"), ready), { timeout: 9000 });
+  assert.ok(!JSON.stringify(await agreement(f.host, ready)).includes(token));
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.acquisitions.length, 0);
+});
+
+test("verified dedicated LaunchAgent write failure reports BRIDGE_TOKEN_MISSING and allows checked retry", async t => {
+  const follower = { coLocated: true, managedPlist: true, writeDenied: true };
+  const f = await fixture(t, { invalid: "missing token", offline: true, follower });
+  const blocked = await status(t, f.host);
+  assert.equal(blocked.error.code, "BRIDGE_TOKEN_MISSING");
+  assert.deepEqual(await repairRpc(f.host), { state: "missing-token" });
+  const doc = await f.host.rpc("mesh.doctor");
+  assert.equal(doc.checks[0].check, "Node connection");
+  assert.match(doc.checks[0].detail, /Restore bridge token/);
+  assert.equal(doc.checks.find(c => c.check === "Bridge token")?.ok, false);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.acquisitions.length, 0);
+  follower.writeDenied = false;
+  assert.deepEqual(await repairRpc(f.host, restoreToken), { state: "token-restored" });
+  follower.restored = true;
+  await f.listen();
+  await t.waitFor(async () => assert.deepEqual(await f.host.rpc("mesh.status"), ready), { timeout: 9000 });
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.acquisitions.length, 0);
+});
+
+test("verified dedicated LaunchAgent refuses token restoration while the node socket is active", async t => {
+  const f = await fixture(t, { invalid: "missing token", offline: false, follower: { coLocated: true, managedPlist: true } });
+  assert.equal((await status(t, f.host)).error.code, "EXTERNAL_PROFILE_UNVERIFIED");
+  const doc = await f.host.rpc("mesh.doctor");
+  const wire = JSON.stringify(doc);
+  assert.ok(!wire.includes(f.home) && !/CANARY|127\.0\.0\.1|hub\.local|https?:\/\//i.test(wire));
+  assert.equal(doc.checks[0].check, "Node connection");
+  const eligibility = doc.checks.find(c => c.check === "Token recovery eligibility");
+  assert.equal(eligibility?.ok, false);
+  assert.match(eligibility.detail, /active/i);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.acquisitions.length, 0);
+});
+
+for (const [name, overrides] of [
+  ["KeepAlive false", { keepAlive: false }],
+  ["wrong data-dir", { plistDataDir: "/tmp/other-agentmesh-dir" }],
+  ["group-readable mode", { plistMode: 0o644 }],
+]) {
+  test("tampered dedicated LaunchAgent fails closed and surfaces diagnostic: " + name, async t => {
+    const f = await fixture(t, { invalid: "missing token", offline: true,
+      follower: { coLocated: true, managedPlist: true, ...overrides } });
+    assert.equal((await status(t, f.host)).error.code, "EXTERNAL_PROFILE_UNVERIFIED");
+    const doc = await f.host.rpc("mesh.doctor");
+    const wire = JSON.stringify(doc);
+    assert.ok(!wire.includes(f.home) && !/CANARY|127\.0\.0\.1|hub\.local|https?:\/\//i.test(wire));
+    assert.equal(doc.checks[0].check, "Node connection");
+    const eligibility = doc.checks.find(c => c.check === "Token recovery eligibility");
+    assert.equal(eligibility?.ok, false);
+    assert.match(eligibility.detail, /LaunchAgent/i);
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.acquisitions.length, 0);
+  });
+}
+
+for (const [invalid, expectedCheck, extra] of [
+  ["directory mode", "Profile directory", {}],
+  ["database mode", "Node identity database", {}],
+  ["URL", "Node config binding", {}],
+  ["token format", "Bridge token", {}],
+  ["missing token", "Token recovery eligibility", { offline: true, follower: { coLocated: true } }],
+]) {
+  test("mesh.doctor reports exact unverified profile check without leaks: " + invalid, async t => {
+    const f = await fixture(t, { invalid, ...extra });
+    assert.equal((await status(t, f.host)).error.code, "EXTERNAL_PROFILE_UNVERIFIED");
+    const doc = await f.host.rpc("mesh.doctor");
+    const wire = JSON.stringify(doc);
+    assert.ok(!wire.includes(f.home) && !/CANARY|127\.0\.0\.1|hub\.local|https?:\/\//i.test(wire), wire);
+    assert.equal(doc.checks[0].check, "Node connection");
+    assert.equal(doc.checks.find(c => c.check === expectedCheck)?.ok, false);
+  });
+}
 
 test("lost job startup cannot supersede a later explicit node selection", async t => {
   const external = await startNode(t, "unix", "selected-peer");

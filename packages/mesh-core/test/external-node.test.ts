@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { stringify } from "yaml";
-import { externalNodeBindingStatus, MeshError, requireExternalNodeBinding, restoreLegacyBridgeToken } from "../src/index.js";
+import { diagnoseExternalNodeBinding, externalNodeBindingStatus, MeshError, requireExternalNodeBinding, restoreLegacyBridgeToken } from "../src/index.js";
 
 const unix = { skip: process.platform === "win32" };
 
@@ -93,4 +93,72 @@ test("external binding rejects unsafe modes, symlinks and hard-linked files", un
     }
   }
   await verify();
+});
+
+test("diagnoseExternalNodeBinding pinpoints each failing check without leaking private details", unix, async t => {
+  const { dir, config, db, yaml, mcp, save } = await fixture(t);
+  const root = config.tokenPath.slice(0, -"/bridge.token".length);
+  const inspect = async () => {
+    const result = await diagnoseExternalNodeBinding(dir, config);
+    const wire = JSON.stringify(result);
+    assert.ok(!wire.includes(root) && !/canary|127\.0\.0\.1|7123/i.test(wire), wire);
+    return result;
+  };
+  const failed = (result: Awaited<ReturnType<typeof inspect>>, name: string, pattern: RegExp) => {
+    assert.equal(result.status, "unverified");
+    const row = result.checks.find(c => c.check === name);
+    assert.equal(row?.ok, false);
+    assert.match(row!.detail, pattern);
+  };
+
+  assert.equal((await inspect()).status, "verified");
+
+  await chmod(dir, 0o755);
+  failed(await inspect(), "Profile directory", /0700/);
+  await chmod(dir, 0o700);
+
+  await chmod(root, 0o775);
+  failed(await inspect(), "Plugin directory", /group or world write/);
+  await chmod(root, 0o700);
+
+  await chmod(db, 0o644);
+  failed(await inspect(), "Node identity database", /0600/);
+  await chmod(db, 0o600);
+  await rename(db, db + ".real");
+  await symlink(db + ".real", db);
+  failed(await inspect(), "Node identity database", /symlinks/);
+  await rm(db);
+  await rename(db + ".real", db);
+
+  await writeFile(yaml, "canary: [", { mode: 0o600 });
+  failed(await inspect(), "Node config binding", /valid v1alpha1 YAML/);
+  await save([{ ...mcp, command: ["canary"] }]);
+  failed(await inspect(), "Node config binding", /disallowed command, env, or ingress/);
+  await save([{ ...mcp, target_url: "http://127.0.0.1:8000/mcp" }]);
+  failed(await inspect(), "Node config binding", /does not match/);
+  await save([{ ...mcp, name: "other" }]);
+  failed(await inspect(), "Node config binding", /does not match/);
+  await save([mcp, { ...mcp, type: "a2a", name: "other", target_auth_path: "/canary" }]);
+  failed(await inspect(), "Node config binding", /same loopback bridge endpoint/);
+  await save([mcp, { ...mcp }]);
+  failed(await inspect(), "Node config binding", /duplicate service name/);
+  await save([{ type: "mcp", name: "other", target_url: "http://127.0.0.1:9000/mcp", target_auth_path: "/canary" }]);
+  failed(await inspect(), "Node config binding", /missing from agentmesh-node\.yaml/);
+  await chmod(yaml, 0o644);
+  failed(await inspect(), "Node config binding", /0600/);
+  await chmod(yaml, 0o600);
+
+  await save([mcp]);
+  await rm(config.tokenPath);
+  failed(await inspect(), "Bridge token", /does not match the recoverable/);
+  await writeFile(yaml, stringify({ version: "v1alpha1", services: [mcp], labels: {}, attenuation: { policies: ["fixture"] } }), { mode: 0o600 });
+  const missing = await inspect();
+  assert.equal(missing.status, "missing-token");
+  assert.equal(missing.checks.find(c => c.check === "Bridge token")?.ok, false);
+  assert.match(missing.checks.find(c => c.check === "Bridge token")!.detail, /missing on this restricted/);
+  await writeFile(config.tokenPath, "canary", { mode: 0o600 });
+  failed(await inspect(), "Bridge token", /64 lowercase hexadecimal/);
+  await chmod(config.tokenPath, 0o644);
+  failed(await inspect(), "Bridge token", /0600/);
+  await chmod(config.tokenPath, 0o600);
 });

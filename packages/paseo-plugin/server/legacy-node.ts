@@ -127,6 +127,110 @@ async function eligible(dir: string, config: NodeConfig, signal: AbortSignal): P
   return inactiveFollower(dir, signal);
 }
 
+export async function readVerifiedLegacyLaunchAgent(
+  dir: string,
+  signal: AbortSignal,
+): Promise<{ controlPlaneUrl?: string } | null> {
+  if (process.platform !== "darwin" || signal.aborted) return null;
+  const owner = process.geteuid?.();
+  if (owner === undefined) return null;
+  const home = homedir();
+  const executable = join(home, ".local", "bin", "agentmesh-node");
+  const config = join(dir, "agentmesh-node.yaml");
+  const folder = join(home, "Library", "LaunchAgents");
+  const path = join(folder, `${LABEL}.plist`);
+  try {
+    const parent = await lstat(folder);
+    const file = await lstat(path);
+    if (!parent.isDirectory() || parent.uid !== owner || (parent.mode & 0o022) ||
+        !file.isFile() || file.uid !== owner || (file.mode & 0o7777) !== 0o600 ||
+        file.nlink !== 1 || file.size <= 0 || file.size > 65_536) {
+      return null;
+    }
+    const { stdout } = await runExecFile("/usr/bin/plutil", ["-convert", "json", "-o", "-", "--", path], {
+      encoding: "utf8",
+      timeout: 3_000,
+      maxBuffer: 131_072,
+      env: { PATH: "/usr/bin:/bin" },
+      signal,
+    });
+    const after = await lstat(path);
+    if (file.dev !== after.dev || file.ino !== after.ino || file.ctimeMs !== after.ctimeMs) return null;
+    const job = JSON.parse(stdout) as Record<string, unknown>;
+    const args = job.ProgramArguments;
+    if (job.Label !== LABEL || job.KeepAlive !== true || (job.Program !== undefined && job.Program !== executable) ||
+        !Array.isArray(args) || !args.every((arg): arg is string => typeof arg === "string") ||
+        args[0] !== executable || args[1] !== "run") {
+      return null;
+    }
+    const flag = (name: string): string | undefined => {
+      const matches = args.flatMap((arg, i) => {
+        const match = /^--?([^=]+)(?:=(.*))?$/.exec(arg);
+        return match?.[1] === name ? [match[2] ?? args[i + 1]] : [];
+      });
+      return matches.length === 1 && matches[0] ? matches[0] : undefined;
+    };
+    if (flag("data-dir") !== dir || flag("config") !== config || flag("ca-cert") !== join(dir, "hub.crt")) {
+      return null;
+    }
+    const rawUrl = flag("control-plane");
+    return rawUrl ? { controlPlaneUrl: rawUrl.replace(/\/$/, "") } : {};
+  } catch {
+    return null;
+  }
+}
+
+export async function diagnoseLegacyTokenRecovery(
+  dir: string,
+  signal: AbortSignal,
+): Promise<{ eligible: true; mode: "follower" | "managed-launch-agent"; detail: string } | { eligible: false; detail: string }> {
+  if (process.platform !== "darwin" || signal.aborted) {
+    return { eligible: false, detail: "Automatic local bridge token recovery is only supported on macOS." };
+  }
+  if (!(await pinnedCertificate(dir))) {
+    return { eligible: false, detail: "Pinned hub certificate (hub.crt) is missing or does not have safe owner-only permissions." };
+  }
+  if (signal.aborted || (await lastAddressRejection(dir))) {
+    return { eligible: false, detail: "Node rejected a changed control-plane address; resolve the network address mismatch first." };
+  }
+  if (signal.aborted || !(await socketInactive(dir, signal))) {
+    return { eligible: false, detail: "The external node socket is active; bridge.token cannot be replaced while a node is running." };
+  }
+  const plistPath = join(homedir(), "Library", "LaunchAgents", `${LABEL}.plist`);
+  let hasPlist = true;
+  try {
+    await lstat(plistPath);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") hasPlist = false;
+  }
+  if (hasPlist) {
+    const verified = await readVerifiedLegacyLaunchAgent(dir, signal);
+    if (verified) {
+      return {
+        eligible: true,
+        mode: "managed-launch-agent",
+        detail: "Stopped dedicated Paseo LaunchAgent verified; local bridge.token can be restored without taking over the node.",
+      };
+    }
+    return { eligible: false, detail: "Existing node LaunchAgent plist could not be verified as the dedicated Paseo node job." };
+  }
+  if (process.arch !== "arm64") {
+    return { eligible: false, detail: "Automatic unmanaged follower recovery is only supported on Apple Silicon Macs." };
+  }
+  const hubAbsent = await noLocalHub();
+  if (!hubAbsent) {
+    return { eligible: false, detail: "A co-located local hub is present without a verified dedicated node LaunchAgent." };
+  }
+  if (!(await launchAgentMissing(signal))) {
+    return { eligible: false, detail: "An active or unverified external node job is registered with launchd." };
+  }
+  return {
+    eligible: true,
+    mode: "follower",
+    detail: "Stopped unmanaged Apple Silicon follower verified; local bridge.token can be restored.",
+  };
+}
+
 export async function inactiveFollower(dir: string, signal: AbortSignal): Promise<boolean> {
   if (signal.aborted || process.platform !== "darwin" || process.arch !== "arm64") return false;
   if (!(await pinnedCertificate(dir))) return false;

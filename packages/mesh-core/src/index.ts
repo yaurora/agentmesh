@@ -12,7 +12,7 @@ export type { HostProject, HostWorkspace, HostRuntimeAdapter, NativePairingOffer
 export { startInspectionBridge, type PairingPolicy } from "./mcp/bridge.js";
 export { MeshTaskStore, type MeshTaskRecord, type PendingPermission, type GitStatus } from "./tasks/store.js";
 export { TaskCoordinator, type SpawnRequest, type TaskHost, type Worktree } from "./tasks/coordinator.js";
-export { analyzeNodeNetwork, generateNodeConfig, diagnoseNode, externalNodeBindingStatus, requireExternalNodeBinding, restoreLegacyBridgeToken,
+export { analyzeNodeNetwork, generateNodeConfig, diagnoseNode, diagnoseExternalNodeBinding, externalNodeBindingStatus, requireExternalNodeBinding, restoreLegacyBridgeToken,
   type NodeConfig, type Diagnostic, type NodeNetworkInfo,
   type NodeMeshInfo, type NodeNetworkHealth } from "./config/node.js";
 export { A2AClient } from "./a2a/delegation.js";

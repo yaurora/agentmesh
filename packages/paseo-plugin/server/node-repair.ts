@@ -1,14 +1,10 @@
 import { repairLocalEnrollment, requireExternalNodeBinding, type AgentMeshClient } from "@agentmesh/core";
-import { execFile } from "node:child_process";
-import { lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import type { MeshSettings, RepairState } from "../shared/settings";
 import { lastAddressRejection } from "./discovery";
+import { readVerifiedLegacyLaunchAgent } from "./legacy-node";
 import { acquireRuntime } from "./managed-runtime";
-
-const label = "io.github.yaurora.agentmesh.node";
 
 function requireBinding(value: unknown): asserts value {
   if (!value) throw new Error("Cannot verify the local node service.");
@@ -24,31 +20,9 @@ async function destination(dir: string, values: MeshSettings, pluginDir: string,
     values.nodeTransport !== "tcp" && (!values.nodePath || values.nodePath === executable) &&
     (!values.nodeConfigPath || values.nodeConfigPath === config) && await lastAddressRejection(dir));
   await requireExternalNodeBinding(dir, { ...values, tokenPath: join(pluginDir, "bridge.token") });
-  const folder = join(home, "Library", "LaunchAgents");
-  const path = join(folder, label + ".plist");
-  const parent = await lstat(folder), file = await lstat(path);
-  requireBinding(parent.isDirectory() && parent.uid === process.geteuid!() && !(parent.mode & 0o022) &&
-    file.isFile() && file.uid === parent.uid && (file.mode & 0o7777) === 0o600 &&
-    file.nlink === 1 && file.size > 0 && file.size <= 65536);
-  const { stdout } = await promisify(execFile)("/usr/bin/plutil", ["-convert", "json", "-o", "-", "--", path],
-    { encoding: "utf8", timeout: 3000, maxBuffer: 131072, env: { PATH: "/usr/bin:/bin" }, signal });
-  const after = await lstat(path);
-  requireBinding(file.dev === after.dev && file.ino === after.ino && file.ctimeMs === after.ctimeMs);
-  const job = JSON.parse(stdout);
-  const args = job.ProgramArguments;
-  requireBinding(job.Label === label && job.KeepAlive === true && (!job.Program || job.Program === executable) &&
-    Array.isArray(args) && args.every(arg => typeof arg === "string") && args[0] === executable && args[1] === "run");
-  function flag(name: string): string {
-    const matches = (args as string[]).flatMap((arg, i) => {
-      const match = /^--?([^=]+)(?:=(.*))?$/.exec(arg);
-      return match?.[1] === name ? [match[2] ?? args[i + 1]] : [];
-    });
-    requireBinding(matches.length === 1 && matches[0]);
-    return matches[0];
-  }
-  requireBinding(flag("data-dir") === dir && flag("config") === config && flag("ca-cert") === join(dir, "hub.crt"));
-  const url = flag("control-plane").replace(/\/$/, "");
-  requireBinding(/^https:\/\/[a-z0-9][a-z0-9-]{0,62}\.local:\d{1,5}$/i.test(url));
+  const verified = await readVerifiedLegacyLaunchAgent(dir, signal);
+  const url = verified?.controlPlaneUrl;
+  requireBinding(url && /^https:\/\/[a-z0-9][a-z0-9-]{0,62}\.local:\d{1,5}$/i.test(url));
   // Stock compares the saved address case-sensitively, even for mDNS names.
   return url;
 }

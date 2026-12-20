@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   PeerLinks, MeshMachines, TeamStateReplica, ArtifactStore, MeshError,
-  type IntroNotification, type LinkChange, A2AClient, AgentMeshClient,
-  externalNodeBindingStatus, restoreLegacyBridgeToken, startPrivateMesh, startInspectionBridge, MeshTaskStore, TaskCoordinator, type MeshTaskRecord,
+  type Diagnostic, type IntroNotification, type LinkChange, A2AClient, AgentMeshClient,
+  diagnoseExternalNodeBinding, externalNodeBindingStatus, restoreLegacyBridgeToken, startPrivateMesh, startInspectionBridge, MeshTaskStore, TaskCoordinator, type MeshTaskRecord,
 } from "@agentmesh/core";
 import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/server";
 import { lstat } from "node:fs/promises";
@@ -11,9 +11,9 @@ import { isAbsolute, join } from "node:path";
 import { meshSettings, type MeshSettings, type RepairState } from "../shared/settings";
 import { RawMeshMcp } from "./raw-mcp";
 import { NodeRepair } from "./node-repair";
-import { inactiveFollower, LegacyNode } from "./legacy-node";
+import { diagnoseLegacyTokenRecovery, LegacyNode } from "./legacy-node";
 import { acquireRuntime } from "./managed-runtime";
-import { lastAddressRejection, nodeDirectory } from "./discovery";
+import { discoveryStatus, lastAddressRejection, nodeDirectory } from "./discovery";
 import { PaseoRuntimeAdapter } from "./runtime";
 
 async function exists(path: string) {
@@ -33,6 +33,7 @@ export function registerBridge(server: PluginServerContext) {
   const legacyDir = process.platform === "darwin" ? join(homedir(), "Library", "Application Support", "agentmesh-paseo") : undefined;
   const useDefaults = !process.env.AGENTMESH_DATA_DIR?.trim();
   let selectedDir: string | undefined;
+  let checkedLegacyDir: string | undefined;
   const repair = new NodeRepair();
   const legacyNode = new LegacyNode();
   let rejectedAddress = false;
@@ -90,6 +91,7 @@ export function registerBridge(server: PluginServerContext) {
     const current = ++generation;
     failure = undefined;
     selectedDir = undefined;
+    checkedLegacyDir = undefined;
     rejectedAddress = false;
     install?.abort();
     install = undefined;
@@ -134,14 +136,18 @@ export function registerBridge(server: PluginServerContext) {
         if (previous) {
           // A directory name alone never authorizes a connection. Only reuse a
           // static binding to this Paseo home, without editing host settings.
+          checkedLegacyDir = legacyDir;
           stage = "EXTERNAL_PROFILE_UNVERIFIED";
           const config = { ...state.values, tokenPath: join(dataDir, "bridge.token") };
+          let recoveryMode: "follower" | "managed-launch-agent" | undefined;
           if (await externalNodeBindingStatus(legacyDir, config) === "missing-token") {
             if (current !== generation) return;
             bindingCheck = new AbortController();
             const { signal } = bindingCheck;
-            if (!(await inactiveFollower(legacyDir, signal))) throw new Error();
-            // The stopped follower reads the plugin-owned bearer at launch. Recover it
+            const recovery = await diagnoseLegacyTokenRecovery(legacyDir, signal);
+            if (!recovery.eligible) throw new Error();
+            recoveryMode = recovery.mode;
+            // The stopped node reads the plugin-owned bearer at launch. Recover it
             // before discovery, without changing enrollment or replacing an existing file.
             try {
               await restoreLegacyBridgeToken(legacyDir, config, signal);
@@ -154,7 +160,7 @@ export function registerBridge(server: PluginServerContext) {
           if (current !== generation) return;
           stage = "BRIDGE_UNAVAILABLE";
           dir = legacyDir;
-          autoLegacy = process.arch === "arm64";
+          autoLegacy = process.arch === "arm64" && recoveryMode !== "managed-launch-agent";
         } else if (!platformNode && process.arch === "arm64") {
           install = new AbortController();
           const { signal } = install;
@@ -368,6 +374,24 @@ export function registerBridge(server: PluginServerContext) {
       return () => { stateListeners.delete(listener); };
     },
     get client() { return client; },
+    async diagnoseProfile(): Promise<Diagnostic[]> {
+      if (!values || !checkedLegacyDir) return [];
+      const binding = await diagnoseExternalNodeBinding(checkedLegacyDir, { ...values, tokenPath: join(dataDir, "bridge.token") });
+      const rows = [...binding.checks];
+      const currentStatus = discoveryStatus(runtime.discoveryClient);
+      if (binding.status === "missing-token" && !currentStatus.ready && currentStatus.error.code === "EXTERNAL_PROFILE_UNVERIFIED") {
+        const recovery = await diagnoseLegacyTokenRecovery(checkedLegacyDir, new AbortController().signal);
+        rows.push({ check: "Token recovery eligibility", ok: recovery.eligible, detail: recovery.detail });
+      }
+      if (legacyNode.blocked) {
+        rows.push({ check: "Managed follower", ok: false,
+          detail: "The managed node exited unexpectedly; automatic restart is paused to preserve identity." });
+      } else if (client && legacyNode.peerId && client.status().ready && client.status().localPeerId !== legacyNode.peerId) {
+        rows.push({ check: "Managed follower", ok: false,
+          detail: "The active node reported a different peer identity than the managed follower." });
+      }
+      return rows;
+    },
     async repairNode(action: "status" | "repair" | "restore-token"): Promise<RepairState> {
       if (action === "restore-token") {
         if (failure !== "BRIDGE_TOKEN_MISSING") return "unavailable";

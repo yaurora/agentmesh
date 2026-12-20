@@ -179,47 +179,164 @@ function unverifiedBinding() {
   return new MeshError("FORBIDDEN", "External node ownership or static MCP binding could not be verified.", 403);
 }
 
+/** Read-only per-check inspection of a dedicated macOS profile binding. Never creates files or echoes private paths, URLs or values. */
+export async function diagnoseExternalNodeBinding(
+  dataDir: string,
+  config: NodeConfig,
+): Promise<{ status: "verified" | "missing-token" | "unverified"; checks: Diagnostic[] }> {
+  let mcp: ReturnType<typeof services>[number] | undefined;
+  let a2a: ReturnType<typeof services>[number] | undefined;
+  try {
+    [mcp, a2a] = services(config);
+    if (!mcp || !a2a) throw new Error();
+  } catch {
+    return { status: "unverified", checks: [{
+      check: "Node settings", ok: false,
+      detail: "Check distinct service names, valid bridge port and absolute token path.",
+    }] };
+  }
+  if (process.platform === "win32" || !isAbsolute(dataDir)) {
+    return { status: "unverified", checks: [{
+      check: "Profile directory", ok: false,
+      detail: "Dedicated macOS profile verification requires an absolute POSIX path.",
+    }] };
+  }
+
+  const checks: Diagnostic[] = [];
+  const euid = process.geteuid!();
+
+  let profileDirOk = false;
+  try {
+    const dir = await lstat(dataDir);
+    profileDirOk = dir.isDirectory() && dir.uid === euid && (dir.mode & 0o7777) === 0o700;
+  } catch {
+    profileDirOk = false;
+  }
+  checks.push({
+    check: "Profile directory",
+    ok: profileDirOk,
+    detail: profileDirOk
+      ? "Owner-only (0700) directory verified."
+      : "Profile directory must exist as an owner-only (0700) directory, not a symlink.",
+  });
+
+  let tokenDirOk = false;
+  try {
+    const tokenDir = await lstat(dirname(config.tokenPath));
+    tokenDirOk = tokenDir.isDirectory() && tokenDir.uid === euid && !(tokenDir.mode & 0o022);
+  } catch {
+    tokenDirOk = false;
+  }
+  checks.push({
+    check: "Plugin directory",
+    ok: tokenDirOk,
+    detail: tokenDirOk
+      ? "Owner-only plugin directory permissions verified."
+      : "Plugin folder must be an owner-only directory without group or world write permissions.",
+  });
+
+  let dbOk = false;
+  try {
+    await externalFile(join(dataDir, "agent.db"));
+    dbOk = true;
+  } catch {
+    dbOk = false;
+  }
+  checks.push({
+    check: "Node identity database",
+    ok: dbOk,
+    detail: dbOk
+      ? "agent.db ownership and permissions (0600) verified."
+      : "agent.db must be a regular owner-only (0600) file with no symlinks or extra hard links.",
+  });
+
+  let doc: unknown;
+  let configDetail = "Static MCP service binding matches this Paseo installation.";
+  let configOk = false;
+  let yaml: string | undefined;
+  try {
+    yaml = await externalFile(join(dataDir, "agentmesh-node.yaml"), 1_048_576);
+    if (!yaml) throw new Error();
+  } catch {
+    configDetail = "agentmesh-node.yaml must be a regular owner-only (0600) file (<= 1 MiB) with no symlinks or extra hard links.";
+  }
+  if (yaml !== undefined) {
+    try {
+      const document = parseDocument(yaml, { logLevel: "silent" });
+      if (document.errors.length || document.warnings.length) throw new Error();
+      const parsed = document.toJS({ maxAliasCount: 0 });
+      if (parsed?.version !== "v1alpha1" || !Array.isArray(parsed.services)) throw new Error();
+      doc = parsed;
+      const names = new Set<string>();
+      let failure: string | undefined;
+      for (const row of parsed.services) {
+        if (!row || typeof row.name !== "string" || typeof row.type !== "string" || names.has(row.name)) {
+          failure = "Services list contains an invalid entry or duplicate service name.";
+          break;
+        }
+        names.add(row.name);
+        // A generated A2A companion may share the token, never an arbitrary target.
+        const expected = row.name === mcp.name ? mcp : row.target_auth_path === config.tokenPath ? a2a : undefined;
+        if (expected) {
+          if ("command" in row || "env" in row || "ingress" in row) {
+            failure = "Static service entry contains disallowed command, env, or ingress fields.";
+            break;
+          }
+          if (row.type !== expected.type || row.name !== expected.name || row.target_url !== expected.target_url ||
+              row.target_auth_path !== config.tokenPath) {
+            failure = "Static MCP service name, loopback bridge port, or bridge token path does not match this Paseo installation's settings.";
+            break;
+          }
+        } else if (row.target_url === mcp.target_url) {
+          failure = "Another service targets the same loopback bridge endpoint.";
+          break;
+        }
+      }
+      if (!failure && !names.has(mcp.name)) {
+        failure = "Configured MCP service entry is missing from agentmesh-node.yaml.";
+      }
+      if (failure) configDetail = failure;
+      else configOk = true;
+    } catch {
+      configDetail = "agentmesh-node.yaml must be valid v1alpha1 YAML with a services list and no syntax warnings.";
+    }
+  }
+  checks.push({ check: "Node config binding", ok: configOk, detail: configDetail });
+
+  let tokenOk = false;
+  let missingRecoverable = false;
+  let tokenDetail = "Local bridge.token ownership, permissions (0600) and format verified.";
+  try {
+    const token = await externalFile(config.tokenPath, 64);
+    if (!token || !/^[0-9a-f]{64}$/.test(token)) {
+      tokenDetail = "bridge.token must contain exactly 64 lowercase hexadecimal characters with no trailing newline.";
+    } else {
+      tokenOk = true;
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      missingRecoverable = config.tokenPath === join(dirname(config.tokenPath), "bridge.token") &&
+        doc !== undefined && legacyConfig.safeParse(doc).success;
+      tokenDetail = missingRecoverable
+        ? "Local bridge.token is missing on this restricted single-MCP profile."
+        : "Local bridge.token is missing and the saved node config does not match the recoverable single-MCP profile.";
+    } else {
+      tokenDetail = "bridge.token must be a regular owner-only (0600) file (64 bytes) with no symlinks or extra hard links.";
+    }
+  }
+  checks.push({ check: "Bridge token", ok: tokenOk, detail: tokenDetail });
+
+  const priorOk = profileDirOk && tokenDirOk && dbOk && configOk;
+  if (priorOk && tokenOk) return { status: "verified", checks };
+  if (priorOk && missingRecoverable) return { status: "missing-token", checks };
+  return { status: "unverified", checks };
+}
+
 /** Read-only inspection. Only the restricted follower can report a recoverable missing file. */
 export async function externalNodeBindingStatus(dataDir: string, config: NodeConfig): Promise<"verified" | "missing-token"> {
-  try {
-    if (process.platform === "win32" || !isAbsolute(dataDir)) throw new Error();
-    const [mcp, a2a] = services(config);
-    const dir = await lstat(dataDir);
-    const tokenDir = await lstat(dirname(config.tokenPath));
-    if (!dir.isDirectory() || dir.uid !== process.geteuid!() || (dir.mode & 0o7777) !== 0o700 ||
-        !tokenDir.isDirectory() || tokenDir.uid !== dir.uid || (tokenDir.mode & 0o022)) throw new Error();
-    await externalFile(join(dataDir, "agent.db"));
-    const yaml = await externalFile(join(dataDir, "agentmesh-node.yaml"), 1_048_576);
-    if (!yaml || !mcp || !a2a) throw new Error();
-    const document = parseDocument(yaml, { logLevel: "silent" });
-    if (document.errors.length || document.warnings.length) throw new Error();
-    const doc = document.toJS({ maxAliasCount: 0 });
-    if (doc?.version !== "v1alpha1" || !Array.isArray(doc.services)) throw new Error();
-    const names = new Set<string>();
-    for (const row of doc.services) {
-      if (!row || typeof row.name !== "string" || typeof row.type !== "string" || names.has(row.name)) throw new Error();
-      names.add(row.name);
-      // A generated A2A companion may share the token, never an arbitrary target.
-      const expected = row.name === mcp.name ? mcp : row.target_auth_path === config.tokenPath ? a2a : undefined;
-      if (expected) {
-        if (row.type !== expected.type || row.name !== expected.name || row.target_url !== expected.target_url ||
-            row.target_auth_path !== config.tokenPath || "command" in row || "env" in row || "ingress" in row) throw new Error();
-      } else if (row.target_url === mcp.target_url) throw new Error();
-    }
-    if (!names.has(mcp.name)) throw new Error();
-    let token;
-    try { token = await externalFile(config.tokenPath, 64); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT" &&
-          config.tokenPath === join(dirname(config.tokenPath), "bridge.token") &&
-          legacyConfig.safeParse(doc).success) return "missing-token";
-      throw error;
-    }
-    if (!token || !/^[0-9a-f]{64}$/.test(token)) throw new Error();
-    return "verified";
-  } catch {
-    throw unverifiedBinding();
-  }
+  const { status } = await diagnoseExternalNodeBinding(dataDir, config);
+  if (status === "verified" || status === "missing-token") return status;
+  throw unverifiedBinding();
 }
 
 export async function requireExternalNodeBinding(dataDir: string, config: NodeConfig): Promise<void> {

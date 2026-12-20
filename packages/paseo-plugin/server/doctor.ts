@@ -108,7 +108,11 @@ export function registerSetup(server: PluginServerContext, runtime: ReturnType<t
     }
     if (!values || !client) {
       const state = discoveryStatus(runtime.discoveryClient);
-      return { checks: [{ check: "Node connection", ok: false, detail: state.ready ? "Checking the node…" : state.error.message }] };
+      const checks: Diagnostic[] = [{ check: "Node connection", ok: false, detail: state.ready ? "Checking the node…" : state.error.message }];
+      if (values && !state.ready && (state.error.code === "EXTERNAL_PROFILE_UNVERIFIED" || state.error.code === "BRIDGE_TOKEN_MISSING")) {
+        checks.push(...await runtime.diagnoseProfile());
+      }
+      return { checks };
     }
     const [node, host, pairing, diagnostics] = await Promise.all([
       binary("agentmesh-node", values.nodePath), binary("paseo", values.paseoPath),
@@ -138,6 +142,10 @@ export function registerSetup(server: PluginServerContext, runtime: ReturnType<t
       mcp && row.check === "a2a://" + values.a2aServiceName && !row.ok &&
       row.detail === "A2A is unavailable on this node. MCP is checked separately."
         ? { ...row, optional: true as const } : row);
-    return { checks: [node, host, ...checks, ...pairing] };
+    const seen = new Set([node.check, host.check, ...checks.map(row => row.check), ...pairing.map(row => row.check)]);
+    const extra = !status.ready && status.error.code === "EXTERNAL_PROFILE_UNVERIFIED"
+      ? (await runtime.diagnoseProfile()).filter(row => !seen.has(row.check))
+      : [];
+    return { checks: [node, host, ...checks, ...pairing, ...extra] };
   });
 }
