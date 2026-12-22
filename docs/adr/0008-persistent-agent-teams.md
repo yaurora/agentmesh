@@ -1,5 +1,7 @@
 # ADR-0008 — Persistent agent teams across machines
 
+**Superseded for the Paseo plugin.** [ADR-0017](0017-mesh-only-plugin.md) removes team management and replication from the plugin. This record documents the earlier core strategy.
+
 **Accepted · 2026-12-16 · Design target, not implemented.**
 
 **Boundary with [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md) (2026-12-17, Phases 1–3 target; not yet implemented on `9237b84`):** Persistent Agent Teams live in Plane 3 as the first pluggable autonomous organization strategy over Plane 2's delivery network, not as a hard-coupled requirement of the delivery kernel.

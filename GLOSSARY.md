@@ -1,5 +1,7 @@
 # Glossary
 
+**Plugin boundary.** [ADR-0017](docs/adr/0017-mesh-only-plugin.md) limits Agent Mesh in Paseo to machine connections, capabilities, access and authorized task transport. Team terms below describe the caller's domain and historical core records.
+
 Agent Mesh runs individual tasks and optional persistent teams across one owner's machines. These terms separate discovery, project access and execution authority.
 
 ## Language

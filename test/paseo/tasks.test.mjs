@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
-import { serverHost } from "./host.mjs";
+import { hostWithHistory } from "./host.mjs";
 
 const git = { branch: "main", headSha: "abcdef123456", dirty: true, diffStat: "1 file changed, 3 insertions(+)" };
 async function pair(t, notify, coordination, legacyPolicy) {
@@ -37,7 +37,7 @@ async function pair(t, notify, coordination, legacyPolicy) {
   async function host(id) {
     const node = await startNode(t, "tcp", id);
     node.catalog.mcp.push({ peer_id: id === "a" ? "b" : "a", srv_name: "paseo" });
-    const server = await serverHost(t, node.dataDir, {
+    const server = await hostWithHistory(t, node.dataDir, {
       notify, connections: [{ local: id, peerId: id === "a" ? "b" : "a", projects: ["repo"] }],
       async execCommand(command, args) {
         commands.push([command, ...args]);
@@ -248,7 +248,7 @@ test("all four notification outcomes preserve task access and Git refresh never 
   assert.match(warnings[0], /notification limit/);
 });
 
-test("a team plan is durable and visible before dispatch, with explicit dependencies and no extra work", async t => {
+test("an existing plan is visible before dispatch, with explicit dependencies and no extra work", async t => {
   const { a, execute, created } = await pair(t);
   const snapshots = [];
   const stop = await a.server.subscribe("mesh.events", snapshot => snapshots.push(snapshot));
@@ -261,11 +261,10 @@ test("a team plan is durable and visible before dispatch, with explicit dependen
     { id: "build", memberId: "dev", title: "Build", projectId: "repo" },
     { id: "test", memberId: "qa", title: "Verify", projectId: "repo", requires: ["build"] },
   ] };
-  const result = await execute("mesh_plan_run", plan);
-  assert.equal(result.isError, false, result.text);
+  const result = await a.server.seedRun(plan);
   await t.waitFor(() => assert.equal(snapshots.at(-1).runs?.length, 1));
   const [run] = snapshots.at(-1).runs;
-  assert.equal(run.id, result.structuredContent.id);
+  assert.equal(run.id, result.id);
   assert.equal(run.lead, "local-agent");
   assert.equal(run.tasks[0].state, "ready");
   assert.deepEqual(run.tasks[1].waiting, ["build"]);
@@ -274,7 +273,7 @@ test("a team plan is durable and visible before dispatch, with explicit dependen
   assert.equal(created.length, before);
   const cyclic = structuredClone(plan);
   cyclic.tasks[0].requires = ["test"];
-  assert.equal((await execute("mesh_plan_run", cyclic)).isError, true);
+  await assert.rejects(a.server.seedRun(cyclic));
   assert.equal(snapshots.at(-1).runs.length, 1);
 });
 
@@ -282,13 +281,13 @@ test("the operator reviews the exact scheduled run before releasing work", async
   const {a,execute,created} = await pair(t);
   const snapshots = [], count = created.length;
   t.after(await a.server.subscribe("mesh.events", row => snapshots.push(row)));
-  const proposal = await execute("mesh_plan_run", { title: "Ship API",
+  const proposal = await a.server.seedRun({ title: "Ship API",
     schedule: { source: "Spec", digest: "a".repeat(64), maxParallel: 1,
       requirements: [{ id: "auth", text: "Login", criteria: ["invalid credentials rejected"] }] },
     members: [{ id: "dev", role: "Developer", peerId: "b", provider: "codex" }],
     tasks: [{ id: "login", projectId: "repo", title: "Implement login", memberId: "dev",
       baseCommit: "a".repeat(40), criteria: ["invalid credentials rejected"] }] });
-  const request = { runId: proposal.structuredContent.id, revision: 1, action: "approve" };
+  const request = { runId: proposal.id, revision: 1, action: "approve" };
   assert.equal((await a.server.rpc("mesh.plan-action", request)).ok, true);
   await t.waitFor(() => assert.equal(snapshots.at(-1).runs[0]?.approval, "approved"));
   assert.equal((await a.server.rpc("mesh.plan-action", request)).ok, false);
@@ -298,11 +297,11 @@ test("the operator reviews the exact scheduled run before releasing work", async
 test("operator dispatch starts one eligible assignment and refuses a repeated start", async t => {
   const { a, execute, agent, created } = await pair(t);
   agent.refresh = async () => ({ agent: { id: "local-agent", workspaceId: null } });
-  const plan = await execute("mesh_plan_run", {
+  const plan = await a.server.seedRun({
     title: "Review", members: [{ id: "qa", role: "QA", peerId: "b" }],
     tasks: [{ id: "verify", memberId: "qa", title: "Verify", projectId: "repo" }],
   });
-  const input = { runId: plan.structuredContent.id, revision: 1, taskId: "verify", prompt: "Run checks" };
+  const input = { runId: plan.id, revision: 1, taskId: "verify", prompt: "Run checks" };
   const count = created.length;
   assert.deepEqual(await a.server.rpc("mesh.start-assignment", input), { started: true });
   await assert.rejects(a.server.rpc("mesh.start-assignment", input));

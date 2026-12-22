@@ -52,19 +52,17 @@ test("recommendations inspect the remote host's permitted runtime without dispat
   const create = row => host.rpc("mesh.create-run", { title: "Delivery", lead: "local-agent", assignments: [row] });
   await assert.rejects(create({ ...assignment, projectId: "private" }));
   await assert.rejects(create({ ...assignment, provider: "codex" }));
-  const team = await host.rpc("mesh.teams.save", { id: "reviewers", slug: "reviewers", name: "Reviewers",
-    leadMemberId: "nova", members: [{ id: "nova", name: "Nova", role: "Reviewer", providerChoices: [{ provider: "pi" }] }] });
-  const roster = { teamId: team.id, revision: team.revision, memberId: "nova" };
-  await assert.rejects(create({ ...assignment, roster: { ...roster, revision: "stale" } }));
-  const pinned = await create({ ...assignment, provider: undefined, roster });
+  assert.equal(host.hasRpc("mesh.teams.save"), false);
+  await assert.rejects(create({ ...assignment, roster: { teamId: "team", revision: "1", memberId: "nova" } }));
+  await assert.rejects(host.rpc("mesh.create-run", { title: "Multi", lead: "local-agent", assignments: [assignment, assignment] }));
+  await assert.rejects(create({ ...assignment, requires: ["other"] }));
   const scope = { baseCommit: "a".repeat(40), writes: ["src/auth"], contracts: ["contract:auth"] };
   const { id } = await create({ ...assignment, ...scope });
   const status = (await host.open()).tools.find(t => t.name === "mesh_run_status");
   const run = (await host.execute(status, { runId: id })).structuredContent;
-  const selected = (await host.execute(status, { runId: pinned.id })).structuredContent;
-  assert.equal(selected.members[0].provider, "pi");
-  assert.equal(selected.members[0].rosterId, "nova");
-  assert.equal(selected.team.name, "Reviewers");
+  assert.equal(run.members[0].provider, "pi");
+  assert.equal(run.team, undefined);
+  assert.equal(run.members[0].rosterId, undefined);
   assert.equal(run.tasks[0].state, "ready");
   for (const [key, value] of Object.entries(scope)) assert.deepEqual(run.tasks[0][key], value);
   assert.equal(run.tasks[0].attempts.length, 0);

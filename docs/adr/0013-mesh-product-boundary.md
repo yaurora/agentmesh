@@ -8,7 +8,7 @@ Repository Delivery combined project knowledge, milestone assessment and distrib
 
 ## Decision
 
-Agent Mesh owns discovery, identity, trust, capability matching, delegation, coordination, execution isolation, communication, checkpoints, recovery and the return of artifacts and execution evidence. Teams are an optional way to organize agents. A single authorized delegation requires neither a team nor SpecWeft.
+Agent Mesh owns discovery, identity, trust, capability matching, delegation, coordination, execution isolation, communication, checkpoints, recovery and the return of artifacts and execution evidence. Under [ADR-0017](0017-mesh-only-plugin.md), the caller owns all team organization outside the plugin. A single authorized delegation requires neither a team nor SpecWeft.
 
 SpecWeft owns SDLC semantics. Its scope includes project standards, the requirements graph, change impact, task context compilation and the applicability of evidence to a requirement. A caller can supply task inputs, constraints and checks directly. No SpecWeft installation or integration is assumed.
 

@@ -1,5 +1,7 @@
 # Replicate team state across authorized mesh peers
 
+**Scope amendment · 2026-12-22.** [ADR-0017](../adr/0017-mesh-only-plugin.md) retires team organization, replication and the Teams UI for the Paseo plugin. Keep the earlier design as historical context. Applicable task safeguards remain in force.
+
 ## Problem Statement
 
 When the machine that created a team goes offline, other members should not have to wait for it to record progress. If two members work separately, neither should lose valid work or mistake a proposed assignment for permission to act. Today's protected-run copies support coordinator recovery, not independent writers.

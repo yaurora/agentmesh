@@ -1,20 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
-import { serverHost } from "./host.mjs";
+import { hostWithHistory } from "./host.mjs";
 
 test("operator evidence is blocked without verified outputs, and agents cannot attest via a tool", async t => {
   const node = await startNode(t, "tcp", "lead");
   const settings = { nodeTransport: "tcp", nodePort: node.server.address().port, allowedProjectIds: ["alpha"] };
-  const server = await serverHost(t, node.dataDir, { settings });
+  const server = await hostWithHistory(t, node.dataDir, { settings });
   await t.waitFor(async () => assert.equal((await server.rpc("mesh.status")).ready, true));
   const { tools } = await server.open();
   assert.ok(!tools.some(tool => tool.name.includes("quality")));
-  const result = await server.execute(tools.find(tool => tool.name === "mesh_plan_run"), {
+  const result = await server.seedRun({
     title: "Sign in", members: [{ id: "member", role: "Developer", peerId: "builder" }],
     tasks: [{ id: "feature", title: "Login", projectId: "alpha", memberId: "member" }],
   });
-  const runId = result.structuredContent.id;
+  const runId = result.id;
   const evidence = await server.rpc("mesh.quality", { action: "inspect", runId });
   assert.equal(evidence.ready, false);
   assert.match(evidence.reason, /completed/i);
@@ -41,7 +41,7 @@ test("a local operator inspects the verified team revision before a manual verdi
     const settings = { nodeTransport: "tcp", nodePort: node.server.address().port, allowedProjectIds: ["alpha"],
       defaultProvider: "codex", defaultModel: "model" };
     const lead = id === "local";
-    const server = await serverHost(t, node.dataDir, { settings, paseo,
+    const server = await hostWithHistory(t, node.dataDir, { settings, paseo,
       connections: [{ local: id, peerId: lead ? "builder" : "local", projects: lead ? [] : ["alpha"], phase: lead ? "mutual" : "accepted" }],
       async execCommand(command, args) {
         assert.equal(command, "git");
@@ -63,7 +63,7 @@ test("a local operator inspects the verified team revision before a manual verdi
     assert.equal(result.isError, false, result.text);
     return result.structuredContent;
   }
-  const plan = await execute("mesh_plan_run", {
+  const plan = await a.server.seedRun({
     title: "Sign in", members: [{ id: "member", role: "Developer", peerId: "builder" }],
     tasks: [{ id: "feature", title: "Login", projectId: "alpha", memberId: "member",
       baseCommit: base, criteria: ["Login works", "Logout works"] }],

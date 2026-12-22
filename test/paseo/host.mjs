@@ -157,3 +157,21 @@ export async function serverHost(t, dataDir, options = {}) {
     },
   };
 }
+
+/** Seed historical execution records directly in core. No plugin API creates team plans. */
+export async function hostWithHistory(t, dataDir, options = {}) {
+  const core = await import("@agentmesh/core");
+  let coordinator;
+  class WithHistory extends core.TaskCoordinator {
+    constructor(config) { super(config); coordinator = this; }
+  }
+  const server = await serverHost(t, dataDir, { ...options, modules: {
+    ...options.modules, "@agentmesh/core": { ...core, TaskCoordinator: WithHistory },
+  } });
+  return {
+    ...server,
+    seedRun(plan, agent = { id: "local-agent" }) {
+      return coordinator.plan(agent.id, core.teamPlan.parse(plan), agent.workspaceId ?? null);
+    },
+  };
+}

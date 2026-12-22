@@ -55,10 +55,10 @@ const run = {
     { id: "idle", role: "Review", peerId: "linux" }], tasks: [qa, api],
 };
 
-test("the wide team graph traces nested delegation, selects a worker and reflects reported progress", async t => {
+test("the wide task graph traces nested delegation, selects a worker and reflects reported progress", async t => {
   const graph = await panel(t);
   await graph.push([run]);
-  assert.match(graph.text(), /Team lead · codex/);
+  assert.match(graph.text(), /Caller · codex/);
   assert.match(graph.text(), /Delegated by Define API/);
   assert.match(graph.text(), /1 of 2 milestones/);
   assert.match(graph.text(), /Requested · pi/);
@@ -85,10 +85,10 @@ test("machine and prerequisite links preserve selected node and update after the
   assert.match(graph.text(), /Satisfied prerequisite · Define API/);
   assert.equal(graph.button("Inspect Verify · qa").props.accessibilityState.selected, true);
   await graph.push([]);
-  assert.doesNotMatch(graph.text(), /Team lead/);
+  assert.doesNotMatch(graph.text(), /Caller/);
 });
 
-test("a recovered task follows the replacement in Team while its history retains both machines", async t => {
+test("a recovered task follows the replacement in Tasks while its history retains both machines", async t => {
   const graph = await panel(t);
   await graph.render(true);
   await graph.push([run]);

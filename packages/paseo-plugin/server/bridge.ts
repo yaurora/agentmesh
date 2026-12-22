@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
-  PeerLinks, MeshMachines, TeamStateReplica, ArtifactStore, MeshError,
+  PeerLinks, MeshMachines, ArtifactStore, MeshError,
   type Diagnostic, type IntroNotification, type LinkChange, A2AClient, AgentMeshClient,
   diagnoseExternalNodeBinding, externalNodeBindingStatus, restoreLegacyBridgeToken, startPrivateMesh, startInspectionBridge, MeshTaskStore, TaskCoordinator, type MeshTaskRecord,
 } from "@agentmesh/core";
@@ -48,7 +48,6 @@ export function registerBridge(server: PluginServerContext) {
   let tasks: TaskCoordinator | undefined;
   let links: PeerLinks | undefined;
   let machines: MeshMachines | undefined;
-  let teamState: TeamStateReplica | undefined;
   let artifacts: ArtifactStore | undefined;
   let store: MeshTaskStore | undefined;
   const listeners = new Set<(record?: MeshTaskRecord) => void>();
@@ -75,7 +74,6 @@ export function registerBridge(server: PluginServerContext) {
     const stoppedMachines = machines?.stop();
     links = host.links = undefined;
     machines = host.machines = undefined;
-    teamState = undefined;
     for (const listener of listeners) listener();
     client?.stop();
     const closing = bridge?.close();
@@ -220,22 +218,12 @@ export function registerBridge(server: PluginServerContext) {
       nextMachines.subscribe(() => { for (const listener of listeners) listener(); });
       if (!artifacts) artifacts = await ArtifactStore.open(dataDir);
       if (current !== generation) return;
-      const localPeer = managed?.peerId ?? (client.status().ready ? client.status().localPeerId : "local");
-      // A settings reload replaces the admission store even when the node identity is unchanged.
-      const nextTeamState = await TeamStateReplica.open({
-        localPeerId: localPeer || "local",
-        dataDir,
-        access: nextMachines,
-        scopes: ["scope:teams", ...scope().map(id => `project:${id}`)],
-      });
-      if (current !== generation) return;
-      teamState = nextTeamState;
       const coordinator = new TaskCoordinator({ client, host, store, get allowedProjectIds() { return scope(); }, access: nextMachines,
         coordination: state.values.coordination, recovery: state.values.recovery, serviceName: state.values.mcpServiceName });
       links = host.links = nextLinks;
       machines = host.machines = nextMachines;
       const next = managed ? undefined : await startInspectionBridge({
-        links, machines, teamState, artifacts, access: nextMachines,
+        links, machines, artifacts, access: nextMachines,
         client, host, tasks: coordinator, dataDir, port: bridgePort, get allowedProjectIds() { return scope(); }, pairing: state.values.pairing,
       });
       if (current !== generation) return next?.close();
@@ -341,23 +329,7 @@ export function registerBridge(server: PluginServerContext) {
     get a2a() { return a2a; },
     get links() { return links; },
     get machines() { return machines; },
-    get teamState() { return teamState; },
     get artifacts() { return artifacts; },
-    async ensureTeamState() {
-      await settingsLoaded;
-      await pending;
-      const livePeer = client?.status().ready ? client.status().localPeerId : undefined;
-      if (teamState && (!livePeer || teamState.localPeerId === livePeer)) return teamState;
-      const fallbackAccess = machines ?? { admits: () => false, projectsFor: () => [] };
-      const projectIds = [...new Set([...(values?.allowedProjectIds ?? []), ...(links?.sharedProjects() ?? [])])];
-      teamState = await TeamStateReplica.open({
-        localPeerId: livePeer || "local",
-        dataDir,
-        access: fallbackAccess,
-        scopes: ["scope:teams", ...projectIds.map(id => `project:${id}`)],
-      });
-      return teamState;
-    },
     /** Projects this host uses with the mesh: host settings plus every per-machine share. */
     get meshProjects(): string[] { return [...new Set([...(values?.allowedProjectIds ?? []), ...(links?.sharedProjects() ?? [])])]; },
     get tasks() { return tasks; },

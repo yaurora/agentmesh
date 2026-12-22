@@ -92,7 +92,7 @@ test("Pulse Mesh shell renders decisions, themed text, and desktop/mobile naviga
     const ui = await mountMesh(t, { compact, theme });
     assert.doesNotMatch(ui.text(), /AGENT MESH|Plan from a goal/i);
     assert.match(ui.text(), /Overview/);
-    assert.match(ui.text(), /Teams/);
+    assert.doesNotMatch(ui.text(), /Teams|New team|Member library/);
     assert.match(ui.text(), /Machines/);
     assert.match(ui.text(), /Settings/);
     assert.doesNotMatch(ui.text(), /Cockpit/);

@@ -1,8 +1,8 @@
-import { projectTeams } from "./teams";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { MeshTaskRecord } from "@agentmesh/core";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { executionView } from "./tasks";
 import { registerWorkerInspection } from "./placement";
 import { authorityRpc, workspaceRpc, coordinateRpc, createRunRpc, dispatchRpc, planRpc, replanRpc, actionRpc, activityLimit, messageLimit, events, type Task } from "../shared/events";
 import type { registerBridge } from "./bridge";
@@ -36,7 +36,7 @@ async function notify(server: PluginServerContext, record: MeshTaskRecord) {
   const result = await server.notifications.send({
     key: record.meshTaskId + ":" + record.lastSeq + ":" + state,
     title: state === "input_required" ? "Mesh permission requested" : "Mesh task " + state,
-    body: params ? "Review the current assignment in Teams." : Array.from(projectId + " · " + peerId).slice(0, 240).join(""),
+    body: params ? "Review this task in Agent Mesh." : Array.from(projectId + " · " + peerId).slice(0, 240).join(""),
     open: params ? { type: "screen", screenId: "mesh", params } : fits ? open : { type: "screen", screenId: "mesh" },
     data: params ?? (fits ? { agentId: open.agentId } : {}),
   });
@@ -68,14 +68,7 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
       row.direction === "outbound" ? row.callerPeerId === identity.localPeerId :
         row.calleePeerId === identity.localPeerId && runtime.meshProjects.includes(row.projectId)
     ).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(view) : [];
-    const runs = (runtime.tasks?.teams() ?? []).map(run => {
-      if (!run.schedule?.delivery) return run;
-      // Expose roster identity for historical sessions without the retired project metadata.
-      const { delivery, ...schedule } = run.schedule;
-      const name = schedule.source.replace(/^Delivery · /, "");
-      return { ...run, schedule: { ...schedule, source: name },
-        team: { id: delivery.teamId, name, leadMemberId: delivery.leadMemberId } };
-    });
+    const runs = (runtime.tasks?.teams() ?? []).map(executionView);
     return { streamId, revision, tasks, coordination: runtime.tasks?.coordination() ?? [], runs };
   }
   const subscribers = new Set<(value: ReturnType<typeof snapshot>) => void>();
@@ -97,48 +90,23 @@ export function registerEvents(server: PluginServerContext, runtime: ReturnType<
   server.handle(createRunRpc, async ({ title, lead, assignments }, { paseo }) => {
     runtime.host.capture(paseo);
     const { tasks } = runtime;
+    if (!tasks) throw new Error("Task execution is unavailable on this host.");
     const current = await paseo.agents.ref(lead).refresh();
-    if (!tasks || !current || current.agent.id !== lead || current.agent.archivedAt || !current.agent.workspaceId)
+    if (!current || current.agent.id !== lead || current.agent.archivedAt || !current.agent.workspaceId)
       throw new Error("Select an active lead in a local workspace.");
-    const checked = new Map<string, Awaited<ReturnType<typeof worker>>>();
-    for (const row of assignments) {
-      const key = row.peerId + ":" + row.service;
-      const info = checked.get(key) ?? await worker(row.peerId, row.service);
-      checked.set(key, info);
-      if (runtime.machines?.blocksDispatch(row.peerId, row.projectId) !== false ||
-          !info.allowlistedProjects.some(project => project.projectId === row.projectId) ||
-          (info.executionProjects && !info.executionProjects.includes(row.projectId)) ||
-          !info.placement?.providers.length || (row.provider && !info.placement.providers.some(p => p.id === row.provider))) {
-        throw new Error("Check project execution access and the unattended executor on " + row.peerId + ".");
-      }
+    const row = assignments[0]!;
+    const info = await worker(row.peerId, row.service);
+    if (runtime.machines?.blocksDispatch(row.peerId, row.projectId) !== false ||
+        !info.allowlistedProjects.some(project => project.projectId === row.projectId) ||
+        (info.executionProjects && !info.executionProjects.includes(row.projectId)) ||
+        !info.placement?.providers.length || (row.provider && !info.placement.providers.some(p => p.id === row.provider))) {
+      throw new Error("Check project execution access and the unattended executor on " + row.peerId + ".");
     }
-    const roster = assignments.find(row => row.roster)?.roster;
-    const team = roster && projectTeams(await runtime.ensureTeamState()).teams.find(t => t.id === roster.teamId);
-    const members = assignments.map(({ role, peerId, provider, service, roster, projectId }, i) => {
-      const worker = { id: "worker-" + i, role, peerId, provider, service };
-      if (!roster) return worker;
-      const member = team?.members.find(m => m.id === roster.memberId);
-      if (!member || !team || team.revision !== roster.revision || team.id !== roster.teamId ||
-          !runtime.values?.projectBindings.some(p => p.id === projectId && p.teamId === team.id) ||
-          (member.placement.kind === "pinned" && !member.placement.machines.includes(peerId))) {
-        throw new Error("Review the current project team and member placement.");
-      }
-      const eligible = checked.get(peerId + ":" + service)?.placement?.providers ?? [];
-      const choice = member.providerChoices.find(p => (!provider || provider === p.provider) &&
-        eligible.some(e => e.id === p.provider));
-      if (member.providerChoices.length && !choice)
-        throw new Error("No allowed unattended executor for " + member.name + " on " + peerId + ".");
-      if (choice?.model || choice?.effort || member.launchModePolicy.modeId)
-        throw new Error("This worker cannot confirm the member's required model, effort or mode.");
-      return { ...worker, provider: choice?.provider ?? provider, rosterId: member.id };
-    });
     if (tasks !== runtime.tasks) throw new Error("Refresh the mesh connection.");
     const run = await tasks.plan(lead, {
-      title, members,
-      ...(team && { team: { id: team.id, name: team.name, revision: team.revision, leadMemberId: team.leadMemberId } }),
-      tasks: assignments.map(({ title, projectId, requires, parentId, baseCommit, writes, contracts, workReceipts }, i) => ({
-        id: "task-" + i, title, projectId, requires, parentId, baseCommit, writes, contracts, workReceipts, memberId: "worker-" + i,
-      })),
+      title, members: [{ id: "worker-0", role: row.role, peerId: row.peerId, provider: row.provider, service: row.service }],
+      tasks: [{ id: "task-0", title: row.title, projectId: row.projectId, memberId: "worker-0", requires: [],
+        baseCommit: row.baseCommit, writes: row.writes, contracts: row.contracts, workReceipts: row.workReceipts }],
     }, current.agent.workspaceId);
     return { id: run.id };
   });

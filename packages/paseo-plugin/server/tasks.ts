@@ -1,7 +1,5 @@
-import { registerProposal } from "./proposal";
-import { membershipTool } from "./membership";
 import { respondPermissionRpc } from "../shared/tasks";
-import { workScope, assignmentSchema, progressSchema, teamPlan, MeshError, TASK_BLOCKED, type TaskCoordinator } from "@agentmesh/core";
+import { workScope, assignmentSchema, progressSchema, MeshError, TASK_BLOCKED, type TaskCoordinator } from "@agentmesh/core";
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import type { registerBridge } from "./bridge";
@@ -17,6 +15,14 @@ const spawnInput = z.strictObject({
     checkoutSource: z.strictObject({ kind: z.literal("change_request"), forge: id, number: z.int().positive() }).optional(),
   }).optional(),
 }).refine(value => Boolean(value.workspaceId) !== Boolean(value.createWorktree), "Select a workspace or request a worktree.");
+
+// Historical records may still contain a roster. Expose only the execution to the UI and MCP.
+export function executionView(run: ReturnType<TaskCoordinator["teams"]>[number]) {
+  const members = run.members.map(({ rosterId, ...member }) => member);
+  if (!run.schedule?.delivery) return { ...run, members };
+  const { delivery, ...schedule } = run.schedule;
+  return { ...run, members, schedule: { ...schedule, source: "Saved execution" } };
+}
 
 export function registerTasks(server: PluginServerContext, runtime: ReturnType<typeof registerBridge>) {
   function tasks() {
@@ -50,19 +56,15 @@ export function registerTasks(server: PluginServerContext, runtime: ReturnType<t
     return tasks;
   }
   const tools = [
-    registerProposal(server, runtime),
-    tool("mesh_plan_run", "Plan a named team with roles, tasks, parent IDs and prerequisite task IDs. Starts no agents.", teamPlan.omit({ team: true }),
-      (tasks, plan, lead, workspace) => tasks.plan(lead, plan, workspace ?? null)),
-    tool("mesh_run_status", "Inspect your team, assignments, dependencies and progress.", z.strictObject({ runId: z.uuid() }),
+    tool("mesh_run_status", "Inspect the status and progress of your existing execution.", z.strictObject({ runId: z.uuid() }),
       async (tasks, { runId }, lead) => {
         const run = tasks.teams().find(r => r.id === runId && r.lead === lead);
-        if (!run) throw new MeshError("FORBIDDEN", "Check team ownership.");
-        return run;
+        if (!run) throw new MeshError("FORBIDDEN", "Check execution ownership.");
+        return executionView(run);
       }),
     tool("mesh_report_progress", "Report phase and milestones. Set handoff to request a safe checkpoint. Include only approved transfer notes in brief. Set shareWith to authorize a lead peer, or shareTask to relay a consenting child's status.",
       progressSchema.extend({ shareTask: id.optional() }),
       (tasks, { shareTask, ...input }, agent) => tasks.progress(agent, input, shareTask)),
-    membershipTool(runtime),
     tool("mesh_call_a2a", "Delegate to an advertised A2A 1.0 service. For coding peers supply an allowed project ID. Reuse one idempotencyKey for the same submission, including retries.",
       z.strictObject({ peerId: id, serviceName: id, projectId: id.optional(), idempotencyKey: id.optional(), prompt: z.string().trim().min(1).max(48000) }),
       async (_, input, agentId, workspace) => {

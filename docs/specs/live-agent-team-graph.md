@@ -1,5 +1,7 @@
 # Live agent team graph across machines, roles and tasks
 
+**Scope amendment · 2026-12-22.** [ADR-0017](../adr/0017-mesh-only-plugin.md) retires team organization, replication and the Teams UI for the Paseo plugin. Keep the earlier design as historical context. Applicable task safeguards remain in force.
+
 ## Problem Statement
 
 When I ask Codex to lead a change across machines, a list of peers tells me where I could send work. A list of tasks tells me which calls finished. I still cannot tell who is on my team, which agent actually took a task, who is waiting for whom, or whether a quiet machine is still working. A second delegation by a team member is especially hard to follow. Opening separate native sessions to reconstruct this picture defeats the purpose of a single control surface.

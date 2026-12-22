@@ -16,7 +16,6 @@ import { registerTrust } from "./server/trust";
 import { registerMachines } from "./server/machines";
 import { nativeDiscovery, registerPaseoNodes } from "./server/paseo-nodes";
 import { registerProjects } from "./server/projects";
-import { registerTeams } from "./server/teams";
 import { peersRpc, statusRpc } from "./shared/discovery";
 
 const REQUEST_HOOKS = new Set<keyof PluginHooks>([
@@ -77,7 +76,6 @@ export default function contribute(server: PluginServerContext) {
   const stopMachines = registerMachines(server, runtime);
   registerPaseoNodes(server);
   registerProjects(server, runtime);
-  registerTeams(server, runtime);
   registerQuality(server, runtime);
   registerRecovery(server, runtime);
   registerLead(server, runtime);

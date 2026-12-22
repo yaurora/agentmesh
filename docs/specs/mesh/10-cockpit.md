@@ -1,5 +1,7 @@
 # 10 — Cockpit & Lifecycle Views (`MS10`)
 
+**Scope amendment · 2026-12-22.** [ADR-0017](../../adr/0017-mesh-only-plugin.md) retires team organization, replication and the Teams UI for the Paseo plugin. Keep the earlier design as historical context. Applicable task safeguards remain in force.
+
 [Modular Map](README.md) · [PRD §4 FR-5.3](../../product/prd.md#fr-5-paseo-plugin-integration--cross-platform-ui) · [PRD §4 FR-9.5](../../product/prd.md#fr-9--teams-and-continuity-across-machines-post-release)
 
 ## Responsibilities

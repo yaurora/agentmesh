@@ -8,7 +8,6 @@ import { meshSettings } from "../shared/settings";
 import { type Peer, workerRpc } from "../shared/discovery";
 import { manifestRpc } from "../shared/machines";
 import { bindProjectRpc, projectAccessRpc, repositoryRpc, type Grant } from "../shared/projects";
-import { teamsListRpc } from "../shared/teams";
 import type { linksRpc } from "../shared/trust";
 import { workspaceRpc, type Run } from "../shared/events";
 import { VerifiedDeliverables } from "./result";
@@ -243,31 +242,16 @@ export function ProjectOverview(props: Props) {
   const { panel, row, title, heading, note, colors } = styles(props);
   const machines = useMachines(props);
   const allowed = machines.filter(m => m.grant !== "none");
-  const settings = useSettings(meshSettings);
-  const [mode, show] = useState<"access" | "team" | "repo" | "overview">("overview");
-  const [error, fail] = useState("");
+  const [mode, show] = useState<"access" | "repo" | "overview">("overview");
   const inspect = useRpc(repositoryRpc);
   const resolve = useRpc(workspaceRpc);
-  const list = useRpc(teamsListRpc);
   const key = ["agentmesh", host.id, projectId];
   const bound = links.approved?.includes(projectId);
   const repo = useQuery({ queryKey: [...key, repositoryRpc.name], queryFn: () => inspect({ projectId }), enabled: !!bound, gcTime: 0, retry: false });
-  const teams = useQuery({ queryKey: ["agentmesh", host.id, teamsListRpc.name], queryFn: () => list({}), gcTime: 0, retry: 2 });
   const workspace = useQuery({ queryKey: [...key, workspaceRpc.name], queryFn: () => resolve({ projectId }), enabled: !!bound || links.links.some(l => l.state === "trusted" && l.projects.includes(projectId)), gcTime: 0, retry: 2 });
   const name = repo.data?.name ?? links.projects.find(p => p.id === projectId)?.name ?? projectId;
-  const binding = settings.status === "ready" ? settings.values.projectBindings.find(p => p.id === projectId) : undefined;
-  const team = teams.data?.teams.find(t => t.id === binding?.teamId);
   const assignments = runs.flatMap(run => run.tasks.filter(t => t.projectId === projectId).map(task => ({ run, task })));
   const evidence = [...assignments].reverse().find(({ task }) => task.state === "completed" && task.outputHead && !task.stale);
-  async function associate(teamId?: string) {
-    if (settings.status !== "ready" || !bound) return;
-    const projectBindings = [...settings.values.projectBindings.filter(p => p.id !== projectId),
-      { ...(binding ?? { id: projectId, existingScope: true as const }), teamId }];
-    if (!await settings.save({ ...settings.values, projectBindings }, settings.revision))
-      return fail("Team change failed. Refresh the project.");
-    fail("");
-    show("overview");
-  }
   if (mode === "access") return <Access {...props} name={name} machines={machines} cancel={() => show("overview")} />;
   const link = (label: string, onPress: () => void) => <Pressable accessibilityRole="button" onPress={onPress}
     style={{ justifyContent: "center", minHeight: 44 }}><Text style={{ ...title, color: colors.accent }}>{label}</Text></Pressable>;
@@ -323,16 +307,6 @@ export function ProjectOverview(props: Props) {
               {m.grant === "read" ? "Read only" : m.restricted ? "Receiver denies execution" : m.executors.length ? "Can run tasks" : "Execution unavailable"}
             </Text></View>)}
           <Text style={note}>Only machines that allow unattended work can run tasks.</Text>
-        </View>
-        <View style={panel}>
-          <View style={row}><Text style={title}>Team</Text>{bound && link(mode === "team" ? "Cancel" : "Change", () => show(mode === "team" ? "overview" : "team"))}</View>
-          <Text style={note}>{team ? team.name + " · " + team.members.length + " members" : binding?.teamId ? "Team unavailable" : "No team assigned"}</Text>
-          {mode === "team" && <>
-            {teams.isError && <Text style={note}>Teams unavailable</Text>}
-            {teams.data?.teams.map(t => <View key={t.id}>{link(t.name, () => void associate(t.id))}</View>)}
-            {binding?.teamId && link("Remove team", () => void associate())}
-            {!!error && <Text style={note}>{error}</Text>}
-          </>}
         </View>
         {evidence && <View style={panel}>
           <View style={row}><Text style={title}>Latest result</Text>

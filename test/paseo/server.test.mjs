@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { serverHost } from "./host.mjs";
+import { serverHost, hostWithHistory } from "./host.mjs";
 import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
 
 const name = "mesh_discover_peers";
-const taskTools = ["mesh_recommend_workers", "mesh_propose_run", "mesh_plan_run", "mesh_run_status", "mesh_report_progress", "mesh_bind_a2a", "mesh_call_a2a", "mesh_spawn_task", "mesh_send_task", "mesh_task_status", "mesh_cancel_task"];
+const taskTools = ["mesh_recommend_workers", "mesh_run_status", "mesh_report_progress", "mesh_call_a2a", "mesh_spawn_task", "mesh_send_task", "mesh_task_status", "mesh_cancel_task"];
 
 test("tool and RPC share the latest filtered snapshot without fetching during open", { skip: process.platform === "win32" }, async t => {
   const node = await startNode(t, "unix");
@@ -102,20 +102,19 @@ test("cold and failed discovery return actionable errors without blocking local 
   assert.deepEqual(await host.rpc("mesh.peers"), result.structuredContent);
 });
 
-test("a live subscriber recovers a team plan after settings reload without another dispatch",async t => {
+test("a live subscriber recovers an existing execution after settings reload without another dispatch",async t => {
   const node = await startNode(t,"tcp");
   const settings = {nodeTransport:"tcp",nodePort:node.server.address().port};
-  const server = await serverHost(t,node.dataDir,{settings});
+  const server = await hostWithHistory(t,node.dataDir,{settings});
   await t.waitFor(async () => assert.equal((await server.rpc("mesh.status")).ready,true));
-  const tool = (await server.open()).tools.find(item=>item.name==="mesh_plan_run");
-  const plan = await server.execute(tool,{title:"Recovery",members:[{id:"qa",role:"QA",peerId:"builder"}],tasks:[]});
+  const plan = await server.seedRun({title:"Recovery",members:[{id:"qa",role:"QA",peerId:"builder"}],tasks:[]});
   const snapshots = [];
   t.after(await server.subscribe("mesh.events",next => snapshots.push(next)));
-  assert.equal(snapshots.at(-1).runs[0].id,plan.structuredContent.id);
+  assert.equal(snapshots.at(-1).runs[0].id,plan.id);
   const first = snapshots.at(-1);
   snapshots.length = 0;
   await server.update(settings);
-  await t.waitFor(() => assert.equal(snapshots.at(-1)?.runs?.[0]?.id,plan.structuredContent.id),{timeout:1500});
+  await t.waitFor(() => assert.equal(snapshots.at(-1)?.runs?.[0]?.id,plan.id),{timeout:1500});
   assert.equal(first.streamId, snapshots.at(-1).streamId);
   assert.ok(first.revision < snapshots.at(-1).revision);
 });

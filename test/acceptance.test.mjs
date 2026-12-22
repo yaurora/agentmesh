@@ -35,7 +35,7 @@ test("Pulse Mesh covers the active criteria and binds only exact SDK scenarios",
   const ids = ["UI-01", "UI-02", "UI-05", "UI-06", "UI-07", "UI-08", "UI-09"];
   assert.deepEqual([...new Set(ui.map(row => row.criterion))].sort(), ids);
   assert.deepEqual([...new Set(ui.filter(row => row.environment === "visual").map(row => row.criterion))].sort(), ids);
-  assert.equal(ui.filter(row => row.environment === "paseo").length, 7);
+  assert.equal(ui.filter(row => row.environment === "paseo").length, 9);
   for (const row of ui) {
     if (row.environment === "visual") assert.equal(pulseMeshBinding(row), undefined);
     else assert.equal(typeof pulseMeshBinding(row), "function", row.scenario);

@@ -9,7 +9,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useNames } from "./names";
-import { Teams } from "./teams";
+import { ExecutionRuns } from "./execution-runs";
 import { Conversation, type Decision } from "./conversation";
 import { actionRpc, events, type Work, type Run, type Task } from "../shared/events";
 import { respondPermissionRpc } from "../shared/tasks";
@@ -136,7 +136,7 @@ function CurrentTask({ task, theme, navigation, workspaceId, layout }: CardProps
   );
 }
 
-type ListProps = PluginSurfaceProps & { workspaceId?: string; agentId?: string; openInTeams?: (params: Record<string, string>) => void };
+type ListProps = PluginSurfaceProps & { workspaceId?: string; agentId?: string; openInMesh?: (params: Record<string, string>) => void };
 export function Tasks(props: ListProps) {
   return <TaskList {...props} live={useTasks(props.host.id)} />;
 }
@@ -146,18 +146,18 @@ function TaskList({ live: { status, tasks, runs }, ...props }: ListProps & { liv
   const filtered = tasks.filter(t => (!props.agentId || t.agentId === props.agentId) &&
     (!props.workspaceId || !t.workspaceId || t.workspaceId === props.workspaceId));
   const visibleRuns = runs.filter(r => !props.workspaceId || r.workspaceId === props.workspaceId);
-  const showTeams = (!props.agentId || props.workspaceId) && visibleRuns.length > 0;
+  const showRuns = (!props.agentId || props.workspaceId) && visibleRuns.length > 0;
   const assigned = new Set(visibleRuns.flatMap(run => run.tasks.map(task => task.meshTaskId)));
-  const standalone = showTeams ? filtered.filter(t => !assigned.has(t.meshTaskId)) : filtered;
+  const standalone = showRuns ? filtered.filter(t => !assigned.has(t.meshTaskId)) : filtered;
   return <View style={{ gap: 10 }}>
-    {showTeams && <Teams key={props.host.id} {...props} stale={status !== "live"} runs={visibleRuns}
+    {showRuns && <ExecutionRuns key={props.host.id} {...props} stale={status !== "live"} runs={visibleRuns}
       renderTask={id => {
         const task = filtered.find(t => t.meshTaskId === id);
         return task && <TaskCard key={id} {...props} task={task} />;
       }} />}
-    {(!showTeams || standalone.length > 0) && <Text accessibilityRole="header"
-      style={{ fontSize: fontSize?.xl ?? 20, color: colors.foreground, fontWeight: "600" }}>{showTeams ? "Other tasks" : "Tasks"}</Text>}
-    {!showTeams && !filtered.length && <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 }}>
+    {(!showRuns || standalone.length > 0) && <Text accessibilityRole="header"
+      style={{ fontSize: fontSize?.xl ?? 20, color: colors.foreground, fontWeight: "600" }}>{showRuns ? "Other tasks" : "Tasks"}</Text>}
+    {!showRuns && !filtered.length && <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 }}>
       {status === "live" ? "No tasks yet." : status === "connecting" ? "Connecting…" : "Task updates unavailable."}
     </Text>}
     {standalone.map(task => <TaskCard key={task.meshTaskId} {...props} task={task} />)}
@@ -180,8 +180,8 @@ function WorkspaceWork(props: PluginWorkspacePanelProps & { projectId: string })
   const live = useTasks(host.id);
   const tasks = live.tasks.filter(t => t.workspaceId === workspaceId && t.projectId === projectId);
   const runs = live.runs.filter(r => r.workspaceId === workspaceId && r.tasks.every(t => t.projectId === projectId));
-  const toTeams = (params: Record<string, string>) => props.openScreen({ screenId: "mesh", params });
-  return <TaskList {...props} live={{ ...live, tasks, runs }} openInTeams={toTeams} />;
+  const toRun = (params: Record<string, string>) => props.openScreen({ screenId: "mesh", params });
+  return <TaskList {...props} live={{ ...live, tasks, runs }} openInMesh={toRun} />;
 }
 
 function TaskPopover(props: PluginComposerPillPopoverProps) {

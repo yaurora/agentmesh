@@ -1,4 +1,6 @@
-# ADR-0016 — Paseo-native mesh discovery, Git-fingerprint repositories, and agent teams
+# ADR-0016 — Paseo-native discovery, repositories and dispatch
+
+**Amended 2026-12-22.** [ADR-0017](0017-mesh-only-plugin.md) supersedes the team strategy. The discovery, identity, repository and standalone dispatch boundaries remain in force.
 
 **Accepted · 2026-12-20 · Phase 1 (`PN-01`): fixed and locally verified at `637eaa1` (`42` focused pass; `676` full pass / `11` skipped; new `PN-01.2`/`PN-01.3` checks not at `e814b7c`; `@live` pending). Phases 2–3 (`PN-02`–`PN-04`): target specs ([proposed remote Git design](../architecture/owner-workflow.md#proposed-target-scoped-remote-git-design-adr-0016--pn-02), not implemented).**
 
@@ -43,12 +45,9 @@ Primary discovery, live remote capability inspection, and remote execution run n
 - Missing repositories on authorized nodes are auto-cloned **to bind only** (never creating a worktree during clone) via explicit owner action on [App-selected `B` (`useRpc`/`server.handle`)](../architecture/owner-workflow.md#proposed-target-scoped-remote-git-design-adr-0016--pn-02) (proposed, not implemented; no implicit clone from grant, zero new key tier/Hub/listener/private APIs); headless daemon-`A` → `B` (`hosts.client(B)`) remote auto-match and cold clone remain **blocked** (`REMOTE_GIT_ENTRY_UNAVAILABLE`) and show `unknown`, never `missing`, auto-forwarding, or originator-side Git.
 - Local-only folders without a Git remote are bound as local-only with an editable Git remote field reserved; once filled and validated, the plugin initializes/attaches `origin` (failing closed on conflicting `origin`) and promotes to standard Git-managed sync.
 
-### 4. Global Member Library, `.agentmesh/team.json`, and `paseo-agent-team`-Style Collaboration (Phase 3 target)
+### 4. Standalone dispatch (target)
 
-- **Global Member Library:** reusable member definitions storing `name`, `avatar`, `description`, `provider`/`model`/`mode`/`effort`, role workflow prompt, `skills`, `MCP` (**server names only**, resolved locally on the target host into `PaseoAgentCreateOptions.config.mcpServers`), and `plugins`.
-- **Project team definition (optional):** persisted in `<repo>/.agentmesh/team.json` as the primary cross-machine sync mechanism via Git; single-task delegation works without any team file.
-- **Runtime-enforced read-only Planner Agent:** launched via `paseo.agents.create` only when the target provider/mode enforces read-only at runtime (refusing launch otherwise, never relying on prompts alone), using `outputSchema`, a JSON example prompt, and a fence-tolerant JSON extraction fallback to tailor each member's `ownedFolders` and instructions.
-- **Unified idempotent delegation:** persists intent and checks receipts before creating **one** isolated worktree per attempt; reuses sessions by `(taskId, attemptId, memberId)` (never solely `role=<name>`); passes exact `provider`, `model`, `modeId`, `thinkingOptionId`, `systemPrompt`, and resolved `mcpServers` with zero silent downgrade.
+The caller supplies one authorized task. Preserve receipt-based idempotency, per-attempt isolation, exact provider selection and target-side enforcement. The previous member library, project team file and planner proposal are retired under [ADR-0017](0017-mesh-only-plugin.md).
 
 ### 5. Honest Paseo `0.21.3` SDK Boundaries
 
@@ -63,7 +62,7 @@ Design strictly within installed Paseo `0.21.3` capabilities:
 
 - **Phase 1 (`PN-01` — fixed & locally verified at `637eaa1`: `42` focused pass, `676` full pass / `11` skipped; `@live` pending):** non-blocking Paseo-native node discovery and live remote capability inspection with restrictive whole-row daemon selection, App-never-overrides-daemon (`"App connected · Background route unavailable"`), unified `inspectCapabilities` with one shared `5_000 ms` total remote deadline, single-call late `remote.dispose()`, and `query.isPaused` fail-closed hide (new `PN-01.2`/`.3` checks passed at `637eaa1`, not `e814b7c`).
 - **Phase 2 (`PN-02` — target, not yet implemented or live-verified; App-selected `B` proposed, daemon-`A` → `B` blocked on `0.21.3`):** raw URL validation, Git-fingerprint repository registry, separate `read`/`execute` receiver authorization, Node × Directory mapping, binding-only auto-clone, and local-only remote promotion.
-- **Phase 3 (`PN-03`–`PN-04` — target, not yet implemented or live-verified):** reusable global Member Library, `<repo>/.agentmesh/team.json` Git sync, runtime-enforced read-only Planner Agent auto-tailoring, unified idempotent dispatch with target-host MCP resolution and zero silent downgrade, and sync/error boundaries.
+- **Phase 3 (`PN-03.4–6` and `PN-04`, target).** Standalone idempotent dispatch, target-host MCP resolution and sync/error boundaries remain pending.
 
 ## Consequences
 

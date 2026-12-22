@@ -188,7 +188,7 @@ test("old or repeated updates cannot repopulate cleared tasks, and a fresh strea
   assert.match(text(view), /Check changes/);
 });
 
-test("team, machine and dependency views retain selection, progress and workspace isolation", async t => {
+test("task, machine and dependency views retain selection, progress and workspace isolation", async t => {
   const ui = install(t);
   const worker = { id: "dev", role: "Developer", peerId: "builder", provider: "codex" };
   const job = { id: "api", title: "Build API", projectId: "repo", memberId: "dev", state: "working", requires: [],
@@ -210,7 +210,7 @@ test("team, machine and dependency views retain selection, progress and workspac
     await choose("Dependencies");
     assert.match(text(view), /Waiting for Build API/);
     assert.match(text(view), /0 of 2/);
-    await choose("Team");
+    await choose("Tasks");
   }
 });
 
@@ -291,7 +291,7 @@ for (const compact of [false, true]) test("run decision reveals the affected bra
   assert.match(text(view), /Affected · Test checkout/);
   assert.match(text(view), /Single-machine dependency · builder/);
   await press(view, "Review input · Guard retries");
-  for (const mode of ["Machines", "Dependencies", "Team"]) {
+  for (const mode of ["Machines", "Dependencies", "Tasks"]) {
     await press(view, mode);
     assert.match(text(view), /Developer · builder/);
     assert.match(text(view), /Requested · codex/);
@@ -418,7 +418,7 @@ test("Overview and workspace panel resolve the same run and decision", async t =
   const dashboard = await ui.show("mesh");
   await press(dashboard, "Overview");
   await ui.send([task], [decisionRun]);
-  assert.match(text(dashboard), /2 members/);
+  assert.match(text(dashboard), /2 tasks · 2 machines/);
   assert.match(text(dashboard), /Review request/);
   await press(dashboard, "Open assignment · Guard retries");
   assert.match(text(dashboard), /Confirmed · pi/);
@@ -426,7 +426,7 @@ test("Overview and workspace panel resolve the same run and decision", async t =
   const panel = await ui.show("mesh-tasks", true, { openScreen: location => route = location });
   await ui.send([task], [decisionRun]);
   await press(panel, "Review input · Guard retries");
-  await press(panel, "Open in Teams");
+  await press(panel, "Open in Mesh");
   assert.deepEqual(route, { screenId: "mesh", params: { runId: decisionRun.id, taskId: "api", meshTaskId: "task1" } });
 });
 
@@ -470,7 +470,7 @@ for (const compact of [true, false]) test("one result follows a changed lead and
   assert.doesNotMatch(text(view), /No duplicate charge|new-lead|earlier/);
 });
 
-for (const compact of [true, false]) test("Teams reviews the successor's brief and keeps one run after the lead changes · " + compact, async t => {
+for (const compact of [true, false]) test("Task inspector reviews the successor's brief and keeps one run after the lead changes · " + compact, async t => {
   const ui = install(t);
   const view = await ui.show("mesh-tasks", compact);
   await ui.send([task], [decisionRun]);
@@ -509,7 +509,7 @@ for (const compact of [false,true]) test("review a changed placement and preserv
   assert.ok(!button(view, "Check placement · Guard retries"));
 });
 
-for (const compact of [false, true]) test("Teams edits a conversation proposal before approval · " + compact, async t => {
+for (const compact of [false, true]) test("Existing proposals have no team editor · " + compact, async t => {
   const ui = install(t, () => ({ state: "waiting" }));
   const view = await ui.show("mesh-tasks", compact);
   await ui.send([], [{ ...decisionRun, approval: "pending",
@@ -518,19 +518,9 @@ for (const compact of [false, true]) test("Teams edits a conversation proposal b
     tasks: [{ id: "task-0", title: "Protect checkout", memberId: "dev", projectId: "repo", state: "ready",
       requires: [], waiting: [], attempts: [], writes: ["server"], baseCommit: "a".repeat(40), criteria: ["Unit tests"] }] }]);
   await press(view, "Plan · Review assignments");
-  await press(view, "Edit proposal");
-  assert.ok(!button(view, "Approve this plan for one hour"));
-  const role = view.root.findAllByType("TextInput").find(item => item.props.accessibilityLabel === "Role");
-  assert.equal(role.props.value, "Developer");
-  await act(async () => role.props.onChangeText("Backend"));
-  await press(view, "Review changes");
-  assert.match(text(view), /Developer → Backend/);
-  await press(view, "Save for approval");
-  const saves = ui.calls.filter(([name, input]) => name === "mesh.propose-run" && input.save);
-  assert.equal(saves.length, 1);
-  assert.equal(saves[0][1].revision, 1);
-  assert.equal(saves[0][1].runId, decisionRun.id);
-  assert.equal(saves[0][1].roles[0].role, "Backend");
+  assert.ok(!button(view, "Edit proposal"));
+  assert.doesNotMatch(text(view), /Member library|Team lead|Create team/);
+  assert.ok(!ui.calls.some(([name]) => name === "mesh.propose-run"));
   assert.ok(!ui.calls.some(([name]) => name === "mesh.plan-action"));
 });
 
@@ -566,20 +556,18 @@ for (const compact of [true, false]) test("Plan, Live and Result retain the sele
   assert.ok(button(view, "Allow"));
 });
 
-for (const compact of [true, false]) test("named machines and the selected attempt survive returning to Teams · " + compact, async t => {
+for (const compact of [true, false]) test("named machines and the selected attempt survive returning to Tasks · " + compact, async t => {
   const ui = install(t, undefined, [{ peerId: "builder", labels: { host: "Studio" }, services: [{ type: "mcp", name: "paseo" }] }]);
   const view = await ui.show("mesh", compact);
   await ui.send([task], [decisionRun]);
-  await press(view, "Teams");
+  await press(view, "Tasks");
   await press(view, "Live");
-  await press(view, "Inspect session · Guard retries");
-  await press(view, "Inspect assignment");
   assert.match(text(view), /Single-machine dependency · Studio/);
   await press(view, "Review input · Guard retries");
   assert.match(text(view), /Developer · Studio/);
   assert.match(text(view), /Attempt 2 · Studio/);
   await press(view, "Overview");
-  await press(view, "Teams");
+  await press(view, "Tasks");
   assert.match(text(view), /Confirmed · pi/);
   await press(view, "Machine identity");
   assert.match(text(view), /Peer ID · builder/);

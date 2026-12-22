@@ -1,5 +1,7 @@
 # Agent Mesh redesign — teams that survive machine failure
 
+**Scope amendment · 2026-12-22.** [ADR-0017](../adr/0017-mesh-only-plugin.md) retires team organization, replication and the Teams UI for the Paseo plugin. Keep the earlier design as historical context. Applicable task safeguards remain in force.
+
 **Status** — Design direction approved for implementation. This remains a post-release target. The [PRD](../product/prd.md) sets the product direction. The [architecture](../architecture/design.md#44-continuity-across-machines) distinguishes existing host support from the requirements below. This document changes no deployment permissions.
 
 **Implementation status** — The [first increment](../architecture/design.md#first-redesign-increment) covers machine eligibility, live decisions and portable briefs. Independent worker isolation and coordinator succession have harness evidence only. [ADR-0005](../adr/0005-exclusive-coordinator-succession.md) records the authority decision. The [next increment](../architecture/design.md#planning-through-verified-results) covers local planning through results and a persisted host simulation of combined loss. The [Paseo run views](../architecture/design.md#reviewing-a-run-in-paseo) implement Plan, Live and Result with scoped conversation, usage and change inspection. Compact and wide interaction tests and simulated React Native Web previews do not establish native phone acceptance. The end-to-end acceptance criteria below remain product targets until #40.

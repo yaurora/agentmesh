@@ -2,9 +2,9 @@
 
 **Paseo Native is the default.** Agent Mesh uses the open Paseo app and the selected daemon’s Connected Hosts on Windows, Linux, Docker and macOS. [Google AgentMesh](https://github.com/google/agentmesh) is an optional network for existing node, MCP and A2A integrations. See [ADR-0016](docs/adr/0016-paseo-native-mesh-and-agent-teams.md).
 
-Agent Mesh discovers eligible machines, runs authorized tasks and returns results even when work needs to move between hosts. Teams are optional. [Product scope](docs/adr/0013-mesh-product-boundary.md) assigns project knowledge and SDLC decisions to SpecWeft. Mesh works independently.
+Agent Mesh shows which machines are reachable, how they are connected and which providers and models they report. The caller owns planning and team organization. [ADR-0017](docs/adr/0017-mesh-only-plugin.md) defines the plugin boundary.
 
-**Paseo Native discovery.** Open **Overview** or **Machines** once. The plugin automatically includes configured App hosts, reads online hosts’ capabilities over existing connections and merges matching daemon entries by server ID. **App connected** is a foreground connection. **Daemon linked** identifies a saved route on the selected daemon, whose status may differ. MCP discovery lists the daemon directory only. Neither connection grants repository access or execution. [PN-01–04](docs/specs/paseo-native-mesh.md) separates local discovery evidence from the planned repository registry, automatic cloning and team delegation.
+**Paseo Native discovery.** Open **Overview** or **Machines** once. The plugin automatically includes configured App hosts, reads online hosts’ capabilities over existing connections and merges matching daemon entries by server ID. **App connected** is a foreground connection. **Daemon linked** identifies a saved route on the selected daemon, whose status may differ. MCP discovery lists the daemon directory only. Neither connection grants repository access or execution. [PN-01–04](docs/specs/paseo-native-mesh.md) separates local discovery evidence from the planned repository registry, automatic cloning and standalone dispatch.
 
 The [final Pulse Mesh design](docs/design/README.md) is the UI source of truth. Open **Mesh tasks** in Paseo Explorer to inspect work in the current workspace.
 
@@ -49,13 +49,13 @@ Every push to `main` automatically starts the [release checks](docs/architecture
 
 Use **Mesh → Settings → Advanced → Run checks** to verify the connection.
 
-## Team runs in local builds
+## Optional Google AgentMesh tasks
 
-Ask a lead agent to use `mesh_recommend_workers` and `mesh_plan_run`. For a manual assignment, pass the returned run ID, task ID and revision to `mesh_spawn_task`. For a scheduled plan, review the exact requirements, providers, projects and base commits under **Team runs**. Approve it and choose **Release ready tasks** for each batch. The Team, Machines and Dependencies views separate roles, confirmed providers and prerequisites. Workers report milestones with `mesh_report_progress`.
+When the execution network is ready, open **Tasks** to submit a single authorized assignment or inspect an existing attempt. Select the calling agent, machine, service, project and executor. The receiving host checks access. Native discovery alone cannot start a task.
 
 A disconnect preserves the current owner. To enable checkpoint recovery, configure **Approved recovery mappings** on both hosts. For example, the lead uses `worker:alpha:app:local` and the worker uses `lead:alpha:app:local`, substituting real peer IDs, the worker's allowed project ID and the same repository identifier. Use `portable` only when authorized to transfer source files. Select the attempt to request a checkpoint. After a confirmed failure, review the destination and reconcile external effects before confirming a replacement. See [recovery limits](docs/architecture/design.md#42-durable-task-correlation-meshtaskrecord).
 
-In **Teams**, switch between **Plan**, **Live** and **Result**. Select a worker in Live to review shared replies, model usage or recovery. Open **View changes** in Result to review the exact Git candidate. See [what these views can verify](docs/architecture/design.md#reviewing-a-run-in-paseo). Local builds support manual evidence review against the tested revision. [Host integration limits](docs/architecture/design.md#43-distributed-software-delivery) describe the remaining work before live delivery.
+Existing task records retain their progress, recovery and evidence views. No team file or member library is needed. Upgrading leaves prior team data on disk.
 
 ## Local development
 
@@ -107,9 +107,7 @@ To find advertised egress destinations, use `mesh_discover_peers` with `{"type":
 
 - [Product acceptance criteria and traceability](docs/specs/acceptance.md) — Existing requirements and stories mapped to [Gherkin scenarios](docs/specs/bdd/) and independent evidence gates.
 
-- [Persistent agent teams](docs/specs/agent-teams.md) — Target design for teams across the machines in one Paseo app, with placement, repositories, file exchange and machine-native providers.
-- [Distributed team state](docs/specs/distributed-team-state.md) — Offline updates, replica reconciliation and protected execution boundaries.
-- [Agent Mesh redesign](docs/specs/mesh-team-redesign.md) — Product experience, handoff requirements and live acceptance criteria for worker, lead and coordinator loss.
+- [Historical teams](docs/specs/agent-teams.md), [replication](docs/specs/distributed-team-state.md) and [redesign](docs/specs/mesh-team-redesign.md) document earlier core work. Agent Team is outside the plugin.
 - [Agent Mesh capability map](docs/architecture/agentmesh-capabilities.md) — Plugin coverage, operator responsibilities and next integration opportunities.
 
 - [Live agent team graph](docs/specs/live-agent-team-graph.md) and [interrupted task recovery](docs/specs/interrupted-task-recovery.md) — Post-release specifications [#18](https://github.com/yaurora/agentmesh/issues/18) and [#19](https://github.com/yaurora/agentmesh/issues/19).
@@ -132,5 +130,6 @@ To find advertised egress destinations, use `mesh_discover_peers` with `{"type":
   - [ADR-0011 — Hub-free collaboration through Paseo (rejected / superseded by ADR-0012)](docs/adr/0011-hub-free-paseo-collaboration.md)
   - [ADR-0012 — Delivery Anchor and autonomous lease-fenced failover](docs/adr/0012-delivery-anchor-and-autonomous-failover.md)
   - [ADR-0013 — Distributed execution scope](docs/adr/0013-mesh-product-boundary.md)
-  - [ADR-0016 — Paseo-native discovery, repositories and teams](docs/adr/0016-paseo-native-mesh-and-agent-teams.md)
+  - [ADR-0016 — Paseo-native discovery and repositories](docs/adr/0016-paseo-native-mesh-and-agent-teams.md)
+  - [ADR-0017 — Mesh-only plugin](docs/adr/0017-mesh-only-plugin.md)
 - [Agent Context (`AGENTS.md`)](AGENTS.md) — Repo navigation and working rules for coding agents (Antigravity, Codex).

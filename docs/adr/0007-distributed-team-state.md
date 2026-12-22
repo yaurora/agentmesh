@@ -1,5 +1,7 @@
 # ADR-0007 — Fully distributed multi-writer team state
 
+**Superseded for the Paseo plugin.** [ADR-0017](0017-mesh-only-plugin.md) removes team management and replication from the plugin. This record documents the earlier core strategy.
+
 **Accepted · 2026-12-16 · Design target, not deployed.**
 
 **Boundary with [ADR-0012](0012-delivery-anchor-and-autonomous-failover.md) (2026-12-17, Phases 1–3 target; not yet implemented on `9237b84`):** Plane 2 Goal, Run, Task, Attempt, Lease, and Checkpoint state is Anchor-authoritative; Plane 3 team configuration and memory may use multi-writer team state as an optional governance module.

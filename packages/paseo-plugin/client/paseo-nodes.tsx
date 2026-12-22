@@ -1,6 +1,8 @@
-import { Text, View } from "react-native";
+import { useState } from "react";
+import { Pressable, Text, View } from "react-native";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { paseoHostLimit } from "../shared/machines";
 import {
   mergeClientPaseoNodes,
@@ -11,6 +13,8 @@ import {
   type PaseoNodeStatus,
 } from "../shared/paseo-nodes";
 import { readAppCapabilities, useAppNodes } from "./app-nodes";
+import { MachineNetwork, pageSize } from "./machine-map";
+import { RenameMachine, usePaseoNames } from "./names";
 import { PulseButton, StatusPill, type Theme, type Tone } from "./pulse";
 
 const nodeStatus: Record<PaseoNodeStatus, { label: string; tone: Tone }> = {
@@ -73,20 +77,87 @@ function NodeCapabilities({
   </View>;
 }
 
-function AppCapabilities({ hostId, serverId, theme }: { hostId: string; serverId: string; theme: Theme }) {
-  const query = useQuery({
-    queryKey: ["agentmesh", hostId, "app-capabilities", serverId],
-    queryFn: ({ signal }) => readAppCapabilities(serverId, signal),
-    retry: false,
-    gcTime: 0,
-    refetchInterval: 10_000,
-  });
-  if (query.isError || query.isPaused || !query.data) {
-    return <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>
-      {query.isError || query.isPaused ? "Capabilities unavailable" : "Reading capabilities…"}
-    </Text>;
-  }
-  return <NodeCapabilities capabilities={query.data} theme={theme} />;
+type Names = ReturnType<typeof usePaseoNames>;
+function displayName(node: PaseoNodeEntry, names: Names) {
+  return node.serverId ? names.aliases.get(node.serverId) ?? node.name : node.name;
+}
+
+function MachineDetails({ node, theme, names }: { node: PaseoNodeEntry; theme: Theme; names: Names }) {
+  const [open, expand] = useState("");
+  const { colors, fontSize } = theme;
+  const title = { color: colors.foreground, fontSize: fontSize?.base ?? 14, fontWeight: "600" as const };
+  const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
+  const row = { flexDirection: "row" as const, alignItems: "center" as const, gap: 8 };
+  const ready = node.status === "online" && node.enabled;
+  const info = ready ? node.capabilities : undefined;
+  const providers = info?.providers.filter(p => p.ready) ?? [];
+  return <View style={{ backgroundColor: colors.surface2, borderRadius: 14, padding: 16, gap: 12 }}>
+    <View style={row}>
+      <Text accessibilityRole="header" style={{ ...title, flex: 1 }}>{displayName(node, names)}</Text>
+      <StatusPill theme={theme} dot {...statusBadge(node)} />
+    </View>
+    {(!node.serverId || !names.aliases.has(node.serverId)) &&
+      <Text selectable style={detail}>{node.serverId ?? "Server ID unavailable"}</Text>}
+    {node.serverId && <RenameMachine machineId={node.serverId} reported={node.name} theme={theme} preferences={names} />}
+    <Text style={detail}>{node.linkKind === "self" ? "Selected Paseo host" :
+      node.linkKind === "app-only" ? "App only · No background route" : "Saved on the selected daemon"}</Text>
+    {ready && (info && !info.error ? <>
+      <Text style={detail}>{[info.os, info.arch, info.projectCount + (info.projectCount === 1 ? " project" : " projects")].filter(Boolean).join(" · ")}</Text>
+      <Text style={title}>{providers.length ? "Providers" : "No ready providers"}</Text>
+      {providers.map(p => <View key={p.id} style={{ borderTopWidth: 1, borderColor: colors.border, gap: 6 }}>
+        <Pressable accessibilityRole="button" accessibilityLabel={"Inspect provider · " + p.id}
+          accessibilityState={{ expanded: open === p.id }} onPress={() => expand(open === p.id ? "" : p.id)}
+          style={{ ...row, minHeight: 44 }}>
+          <Text style={{ ...title, flex: 1 }}>{p.id}</Text>
+          <Text style={detail}>{p.models.length} {p.models.length === 1 ? "model" : "models"}</Text>
+          <Icon name={open === p.id ? "ChevronUp" : "ChevronDown"} size={16} color={colors.foregroundMuted} />
+        </Pressable>
+        {open === p.id && <>
+          {p.defaultModel && <Text selectable style={detail}>Default · {p.defaultModel}</Text>}
+          {!!p.modes.length && <Text selectable style={detail}>Modes · {p.modes.join(", ")}</Text>}
+          <Text selectable style={detail}>{p.models.join(" · ") || "No selectable models reported"}</Text>
+        </>}
+      </View>)}
+    </> : <Text style={detail}>{info?.error ?? "Reading capabilities…"}</Text>)}
+    <Text style={detail}>Host visibility grants no repository or execution access.</Text>
+  </View>;
+}
+
+function PaseoMap({ theme, nodes, compact, selected, inspect, names }: {
+  names: Names;
+  theme: Theme; nodes: PaseoNodeEntry[]; compact: boolean; selected: string; inspect: (id: string) => void;
+}) {
+  const [width, resize] = useState(0);
+  const side = !compact && width >= 820;
+  const self = nodes[0]!;
+  const peers = nodes.slice(1).filter(n => n.serverId !== null);
+  const index = peers.findIndex(n => n.serverId === selected);
+  const node = peers[index] ?? self;
+  const start = Math.floor(Math.max(0, index) / pageSize) * pageSize;
+  return <View onLayout={event => resize(event.nativeEvent.layout.width)}
+    style={{ flexDirection: side ? "row" : "column", gap: 12 }}>
+    <View style={{ ...(side && { flex: 2 }), gap: 8 }}>
+      <MachineNetwork native theme={theme} label={displayName(self, names)} selected={selected} inspect={inspect}
+        points={peers.slice(start, start + pageSize).map(n => {
+          const active = n.status === "online" && n.enabled;
+          const app = n.linkKind === "app-only";
+          return { id: n.serverId!, name: displayName(n, names), icon: "Server", tone: statusBadge(n).tone,
+            caption: active ? app ? "Via app" : "Via daemon" : statusBadge(n).label,
+            edge: active ? app ? "dotted" : "solid" : undefined };
+        })} />
+      {peers.length > pageSize && <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+        <PulseButton theme={theme} compact label="Previous machines" disabled={!start}
+          onPress={() => inspect(peers[start - pageSize]!.serverId!)} />
+        <PulseButton theme={theme} compact label="Next machines" disabled={start + pageSize >= peers.length}
+          onPress={() => inspect(peers[start + pageSize]!.serverId!)} />
+      </View>}
+    </View>
+    <View style={side ? { flex: 1 } : undefined}>
+      {selected && index < 0
+        ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>Host no longer listed. Select another machine.</Text>
+        : <MachineDetails key={node.serverId} theme={theme} node={node} names={names} />}
+    </View>
+  </View>;
 }
 
 function remoteKey(node: PaseoNodeEntry, index: number): string {
@@ -97,8 +168,14 @@ export function PaseoNodesView({
   host,
   theme,
   layout,
-}: Pick<PluginScreenProps, "host" | "theme" | "layout">) {
+  map,
+  inspect,
+  selected = "",
+}: Pick<PluginScreenProps, "host" | "theme" | "layout"> & {
+  map?: boolean; inspect?: (id: string) => void; selected?: string;
+}) {
   const read = useRpc(paseoNodesRpc);
+  const names = usePaseoNames();
   const client = useQueryClient();
   const query = useQuery({
     queryKey: ["agentmesh", host.id, paseoNodesRpc.name],
@@ -126,7 +203,23 @@ export function PaseoNodesView({
   // Keep every selected daemon route within the existing host limit.
   const appLimit = Math.max(0, paseoHostLimit - merged.filter(node => node.linkKind === "daemon-linked").length);
   let appCount = 0;
-  const remoteNodes = merged.slice(1).filter(node => node.linkKind !== "app-only" || ++appCount <= appLimit);
+  const routes = merged.slice(1).filter(node => node.linkKind !== "app-only" || ++appCount <= appLimit);
+  // Cards and the inspector share the same probe and expire together on disconnect.
+  const appIds = routes.flatMap(n => n.linkKind === "app-only" && n.enabled && n.status === "online" && n.serverId ? [n.serverId] : []);
+  const probes = useQueries({ queries: appIds.map(serverId => ({
+    queryKey: ["agentmesh", host.id, "app-capabilities", serverId],
+    queryFn: ({ signal }: { signal: AbortSignal }) => readAppCapabilities(serverId, signal),
+    retry: false, gcTime: 0, refetchInterval: 10_000,
+  })) });
+  const byId = new Map(appIds.map((id, index) => [id, probes[index]!]));
+  const remoteNodes = routes.map(node => {
+    const probe = node.serverId && byId.get(node.serverId);
+    if (!probe) return node;
+    if (probe.isError || probe.isPaused) return { ...node, capabilities: {
+      error: "Capabilities unavailable", providers: [], projectCount: 0, observedAt: 0,
+    } };
+    return { ...node, capabilities: probe.data };
+  });
   const onlineCount = 1 + remoteNodes.filter(node => node.status === "online" && node.enabled).length;
   const source = sanitizeClientPaseoHostName(host.label, "Selected Paseo daemon");
 
@@ -134,6 +227,15 @@ export function PaseoNodesView({
   const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
   const text = { color: colors.foreground, fontSize: fontSize?.base ?? 14 };
   const row = { flexDirection: "row" as const, alignItems: "center" as const, flexWrap: "wrap" as const, gap: 8 };
+  function inspectAction(node: PaseoNodeEntry) {
+    if (!inspect || !node.serverId || map) return null;
+    const id = node.linkKind === "self" ? "" : node.serverId;
+    return <Pressable accessibilityRole="button" accessibilityLabel={"View machine · " + displayName(node, names)}
+      style={{ ...row, minHeight: 44, alignSelf: "flex-start" }} onPress={() => inspect(id)}>
+      <Text style={{ ...detail, color: colors.foreground, fontWeight: "600" }}>View machine</Text>
+      <Icon name="ArrowUpRight" size={14} color={colors.accent} />
+    </Pressable>;
+  }
   const nodeCard = {
     backgroundColor: colors.surface2,
     borderColor: colors.border,
@@ -153,7 +255,7 @@ export function PaseoNodesView({
   }}>
     <View style={{ ...row, justifyContent: "space-between" }}>
       <View style={row}>
-        <Text accessibilityRole="header" style={{ ...text, fontWeight: "600" }}>Paseo hosts</Text>
+        <Text accessibilityRole="header" style={{ ...text, fontWeight: "600", fontSize: fontSize?.xl ?? 20 }}>{map ? "Machines" : "Paseo hosts"}</Text>
         {snapshot && (
           <StatusPill
             theme={theme}
@@ -194,10 +296,12 @@ export function PaseoNodesView({
         <Text style={detail}>Showing {appLimit} of {appCount} additional app hosts.</Text>
       )}
 
+      {map && inspect && <PaseoMap names={names} theme={theme} nodes={[selfEntry, ...remoteNodes]}
+        selected={selected} inspect={inspect} compact={layout.compact} />}
       <View style={nodeCard}>
         <View style={{ ...row, justifyContent: "space-between" }}>
           <Text style={{ ...text, fontWeight: "600", flexGrow: 1, flexShrink: 1 }} numberOfLines={2}>
-            {selfEntry.name}
+            {displayName(selfEntry, names)}
           </Text>
           <View style={row}>
             <StatusPill theme={theme} tone="accent" label="This machine" />
@@ -207,6 +311,7 @@ export function PaseoNodesView({
         {selfEntry.capabilities && (
           <NodeCapabilities capabilities={selfEntry.capabilities} theme={theme} />
         )}
+        {inspectAction(selfEntry)}
       </View>
 
       {remoteNodes.length === 0 ? (
@@ -214,7 +319,7 @@ export function PaseoNodesView({
       ) : (
         <View style={{
           flexDirection: layout.compact ? "column" : "row",
-          flexWrap: "wrap",
+          flexWrap: layout.compact ? "nowrap" : "wrap",
           gap: 8,
         }}>
           {remoteNodes.map((node, index) => {
@@ -233,7 +338,7 @@ export function PaseoNodesView({
               >
                 <View style={{ ...row, justifyContent: "space-between" }}>
                   <Text style={{ ...text, fontWeight: "600", flexGrow: 1, flexShrink: 1 }} numberOfLines={2}>
-                    {node.name}
+                    {displayName(node, names)}
                   </Text>
                   <View style={row}>
                     <StatusPill theme={theme} dot {...statusBadge(node)} />
@@ -250,15 +355,14 @@ export function PaseoNodesView({
                 {node.capabilities && (
                   <NodeCapabilities capabilities={node.capabilities} theme={theme} />
                 )}
-                {appOnline && node.serverId && (
-                  <AppCapabilities hostId={host.id} serverId={node.serverId} theme={theme} />
-                )}
+                {appOnline && node.serverId && !node.capabilities && <Text style={detail}>Reading capabilities…</Text>}
                 {daemonRouteUnavailable && appName && (
                   <Text style={detail}>App connected · Background route unavailable</Text>
                 )}
                 {appOnly && (
                   <Text style={detail}>App only · No background connection from this daemon</Text>
                 )}
+                {inspectAction(node)}
               </View>
             );
           })}

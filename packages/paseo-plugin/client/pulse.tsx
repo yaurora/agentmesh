@@ -163,7 +163,7 @@ export function BottomSheet({ open, title, onClose, theme, children }: {
 
 const tabIcons: Record<string, string> = {
   Overview: "LayoutDashboard",
-  Teams: "GitBranch",
+  Tasks: "ListChecks",
   Machines: "Server",
   Settings: "Settings",
 };

@@ -9,7 +9,7 @@ import { entry, serverHost } from "./host.mjs";
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 query.notifyManager.setScheduler(queueMicrotask);
 
-test("server persists teams in TeamStateReplica, imports paseo-agent-team JSON, and publishes normalized capability manifest", async t => {
+test("Google integration publishes a normalized capability manifest without registering team services", async t => {
   const node = await startNode(t, "tcp", "mbp");
   const settings = {
     nodeTransport: "tcp",
@@ -46,57 +46,15 @@ test("server persists teams in TeamStateReplica, imports paseo-agent-team JSON, 
   assert.equal(manifest.providers.length, 2);
   assert.doesNotMatch(JSON.stringify(manifest), /\/Users\/me\/private/);
 
-  // Save a persistent team
-  const saved = await host.rpc("mesh.teams.save", {
-    slug: "core-eng",
-    name: "Core Engineering",
-    leadMemberId: "lead",
-    repositories: ["github.com/acme/checkout-api"],
-    members: [
-      { id: "lead", name: "Lead Architect", instructions: "Coordinate.", providerChoices: [{ provider: "claude" }], placement: { kind: "auto" }, maxConcurrent: 2 },
-      { id: "be", name: "Nova", role: "Backend Engineer", avatar: "Code", stack: "PostgreSQL", memoryInstructions: "Remember conventions.", instructions: "Ship API.", reportsTo: "lead", providerChoices: [{ provider: "codex" }], placement: { kind: "auto" }, maxConcurrent: 3 },
-    ],
-  });
-  assert.equal(saved.name, "Core Engineering");
-  const { revision, ...copy } = saved;
-  assert.equal(saved.members[1].stack, "PostgreSQL");
-  assert.equal(saved.members[1].memoryInstructions, "Remember conventions.");
-  const edited = await host.rpc("mesh.teams.save", { ...copy, expectedRevision: revision,
-    members: [copy.members[0], { ...copy.members[1], role: "Reviewer" }] });
-  assert.equal(edited.members[1].role, "Reviewer");
-  await assert.rejects(host.rpc("mesh.teams.save", { ...copy, expectedRevision: revision }));
-  await assert.rejects(host.rpc("mesh.teams.save", { ...copy, members: [copy.members[0], { ...copy.members[1], reportsTo: "be" }] }));
-
-  const competing = await Promise.allSettled(["Left", "Right"].map(name =>
-    host.rpc("mesh.teams.save", { ...copy, expectedRevision: edited.revision, name })));
-  assert.equal(competing.filter(r => r.status === "fulfilled").length, 1);
-  assert.match(competing.find(r => r.status === "rejected").reason.message, /changed/);
-
-  // One-time import from paseo-agent-team JSON
-  const imported = await host.rpc("mesh.teams.import", {
-    raw: {
-      name: "Mobile QA",
-      orchestrator: "qa-lead",
-      roles: [
-        { id: "qa-lead", name: "QA Lead", provider: "claude", instructions: "Verify builds." },
-        { id: "ios", name: "iOS Tester", provider: "codex", folders: ["ios/Tests"] },
-      ],
-    },
-  });
-  assert.equal(imported.team.leadMemberId, "qa-lead");
-  assert.deepEqual(imported.importedFolders["iOS Tester"], ["ios/Tests"]);
-
-  const listed = await host.rpc("mesh.teams.list");
-  assert.equal(listed.teams.length, 2);
-  assert.deepEqual(listed.teams.map(item => item.slug).sort(), ["core-eng", "mobile-qa"]);
+  assert.equal(host.hasRpc("mesh.teams.list"), false);
+  assert.equal(host.hasRpc("mesh.teams.import"), false);
+  assert.equal(host.hasRpc("mesh.teams.save"), false);
+  assert.equal(host.hasRpc("mesh.teams.resolve-conflict"), false);
+  assert.equal(host.hasRpc("mesh.propose-run"), false);
 });
 
-test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 4-tab Inspector, and machine inspector", async t => {
+test("machine and attempt inspection remain available for historical runs without a team library", async t => {
   const client = new query.QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  const resolved = [], saves = [];
-  let revision = "rev-1";
-  const library = { status: "ready", revision: 1, values: { profiles: [] },
-    async save(values) { this.values = values; this.revision++; return true; } };
   let Screen, push;
   const noop = () => () => {};
   const dispose = entry("index.client.tsx", {
@@ -122,31 +80,6 @@ test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 
         }
         if (contract.name === "mesh.status") return { ready: true, localPeerId: "mbp" };
         if (contract.name === "mesh.links") return { links: [], members: [{ peerId: "studio", name: "Mac Studio", service: "paseo" }], projects: [], projectsUnavailable: false, unattended: false };
-        if (contract.name === "mesh.teams.save") { saves.push(contract.input.parse(input)); return {}; }
-        if (contract.name === "mesh.teams.list") {
-          return {
-            teams: [{
-              id: "t1", slug: "core-eng", name: "Core Engineering", leadMemberId: "lead",
-              process: ["plan", "build", "verify"], defaultTools: ["git"], defaultSkills: [],
-              repositories: ["github.com/acme/checkout-api"],
-              members: [{ id: "be", name: "Nova", role: "Backend Engineer", reportsTo: "lead", instructions: "", providerChoices: [], launchModePolicy: {}, requiredTools: [], requiredSkills: [], placement: {kind: "auto"}, maxConcurrent: 2 }, { id: "lead", name: "Lead Architect", instructions: "", providerChoices: [], launchModePolicy: {}, requiredTools: [], requiredSkills: [], placement: { kind: "auto" }, maxConcurrent: 2 }],
-              revision,
-            }],
-            conflicts: resolved.length ? [] : [{
-              entityId: "team:core:be",
-              field: "effort",
-              competing: [
-                { changeId: "c1", authorPeerId: "mbp", value: "high" },
-                { changeId: "c2", authorPeerId: "studio", value: "medium" },
-              ],
-            }],
-            memoryCount: 14,
-          };
-        }
-        if (contract.name === "mesh.teams.resolve-conflict") {
-          resolved.push(input);
-          return { ok: true };
-        }
         if (contract.name === "mesh.task-action") {
           assert.ok(["activity", "exchanges"].includes(input.action));
           return { entries: [], conversation: { worker: "nova", lead: "lead", peerId: "studio",
@@ -160,7 +93,7 @@ test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 
         return contract.output.parse({});
       },
       useAgent: () => null,
-      useSettings: setting => setting.id === "member-library" ? library : { status: "loading" },
+      useSettings: () => ({ status: "loading" }),
     },
   })({
     addScreen(item) { Screen = item.Component; return noop(); },
@@ -200,8 +133,7 @@ test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 
   assert.match(text(), /Mac Studio/);
   assert.match(text(), /darwin · arm64/);
 
-  // Switch to Teams -> Persistent Teams bar + ADR-0007 conflict resolution + 4-tab Inspector
-  await press("Teams");
+  await press("Tasks");
   const snapshot = {
     tasks: [],
     runs: [{
@@ -216,116 +148,9 @@ test("Pulse Mesh client renders persistent teams, ADR-0007 conflict resolution, 
       }],
     }],
   };
-  snapshot.runs.push({ ...snapshot.runs[0], id: "other", title: "Unassigned job", schedule: undefined });
   await act(async () => push(snapshot));
-
-  await t.waitFor(async () => {
-    await act(async () => { await new Promise(r => setImmediate(r)); });
-    assert.match(text(), /Core Engineering/);
-    assert.match(text(), /Team-state edit conflict/);
-  });
-
-  assert.doesNotMatch(text(), /Guard retries|Create team run|Import .agents/);
-  await press("Live");
-  assert.match(text(), /Last 15 minutes/);
-  assert.match(text(), /Guard retries/);
-  assert.doesNotMatch(text(), /Unassigned job/);
-  assert.equal(root.root.findAllByProps({ accessibilityLabel: "Live member · Nova" }).length, 1);
-  assert.doesNotMatch(text(), /Backend Engineer → Lead Architect/);
-  await t.waitFor(async () => {
-    await act(async () => { await new Promise(r => setImmediate(r)); });
-    assert.ok(root.root.findAllByProps({ accessibilityLabel: "lead → Nova" }).length);
-  });
-  assert.equal(root.root.findAllByProps({ accessibilityLabel: "QA → Backend Engineer · Test results" }).length, 0);
-  assert.doesNotMatch(text(), /Checking retry limits/);
-  await press("Inspect session · Guard retries");
-  await t.waitFor(async () => {
-    await act(async () => { await new Promise(r => setImmediate(r)); });
-    assert.match(text(), /Checking retry limits/);
-  });
-  assert.match(text(), /Nova → Sage/);
-  await press("Open worker chat");
-  assert.deepEqual(opened, [{ agentId: "nova", serverId: "paseo-studio" }]);
-  await press("Inspect assignment");
-  assert.doesNotMatch(text(), /Member library|New profile/);
-  await press("Overview");
-  await press("Teams");
-  await press("Back to team");
-  assert.match(text(), /Last 15 minutes/);
-  assert.match(text(), /Current task/);
-  await press("Member library");
-  assert.match(text(), /New profile/);
-  const type = (label, value) => act(async () => root.root.findByProps({ accessibilityLabel: label }).props.onChangeText(value));
-  await press("New profile");
-  await type("Name", "Nova");
-  await type("Role", "Backend");
-  await act(async () => root.root.findByProps({ label: "Preferred executor" }).props.onValueChange("pi"));
-  await press("Save profile");
-  assert.deepEqual(JSON.parse(JSON.stringify(library.values.profiles)), [{ id: library.values.profiles[0].id, name: "Nova", role: "Backend",
-    avatar: "User", providerChoices: [{ provider: "pi" }], requiredSkills: [], requiredTools: [], instructions: "" }]);
-  await press("Edit profile · Nova");
-  await act(async () => root.root.findByProps({ label: "Preferred executor" }).props.onValueChange("claude"));
-  await press("Save profile");
-  assert.deepEqual(library.values.profiles[0].providerChoices.map(p => p.provider), ["claude", "pi"]);
-  await press("Edit profile · Nova");
-  await type("Name", "Old name");
-  await press("Member library");
-  assert.equal(root.root.findByProps({ accessibilityLabel: "Name" }).props.value, "Old name");
-  assert.ok(root.root.findByProps({ accessibilityLabel: "Add to Core Engineering" }).props.disabled);
-  library.revision++;
-  await press("Save profile");
-  assert.equal(library.values.profiles[0].name, "Nova");
-  assert.match(text(), /library changed/i);
-  await press("Org chart");
-  assert.match(text(), /Lead Architect/);
-  await press("Edit team member");
-  await type("Role", "Product lead");
-  revision = "rev-2";
-  await act(async () => { await client.invalidateQueries({queryKey:["agentmesh","mbp","mesh.teams.list"]}); });
-  await press("Save member");
-  assert.equal(saves.length, 0);
-  assert.match(text(), /changed/i);
-  await press("Cancel");
-  await act(async () => root.update(renderScreen(true)));
-  await press("Inspect member · Nova");
-  assert.match(text(), /Lead Architect/);
-  assert.match(text(), /Guard retries/);
-  await press("Edit team member");
-  await press("Mac Studio");
-  await press("Save member");
-  assert.deepEqual(saves.pop().members.find(m => m.id === "be").placement, { kind: "pinned", machines: ["studio"] });
-  await act(async () => root.update(renderScreen(false)));
-  await press("Switch team");
-  await press("New team");
-  await type("Persistent team name", "Payments");
-  await type("Repository ID", "github.com/acme/payments");
-  await press("Review Squad · Implementer + Independent Auditor");
-  assert.equal(saves.length, 0);
-  await press("Choose members");
-  await press("Nova");
-  await press("Create team");
-  assert.equal(saves[0].name, "Payments");
-  assert.deepEqual(saves[0].repositories, ["github.com/acme/payments"]);
-  assert.deepEqual(saves[0].members.map(m => m.name), ["Lead Auditor","Implementer","Nova"]);
-  await press("Switch team");
-  await press("New team");
-  await press("Library members only");
-  await type("Persistent team name", "Library team");
-  await press("Nova");
-  await press("Create team");
-  assert.equal(saves[1].members.length, 1);
-  assert.equal(saves[1].leadMemberId, library.values.profiles[0].id);
-  assert.equal(saves[1].members[0].reportsTo, undefined);
-  await press("Keep high (mbp)");
-  assert.equal(resolved.length, 1);
-  assert.equal(resolved[0].value, "high");
-  assert.deepEqual(resolved[0].parents, ["c1", "c2"]);
-
-  // Open task inspector and switch across Pulse Mesh 4-tab focus bar
-  await press("Live");
-  await press("Inspect session · Guard retries");
-  await press("Inspect assignment");
-
+  await press("Inspect Guard retries · t1");
+  assert.doesNotMatch(text(), /Member library|Import team|New team|Team-state/);
   assert.match(text(), /Provider & Execution/);
   await press("Inspector · Recovery");
   assert.match(text(), /No verified checkpoint/);

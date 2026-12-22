@@ -96,9 +96,7 @@ test("the screen distinguishes startup, failure and zero matches across host swi
   assert.match(visible(view), /FORBIDDEN/);
   assert.match(visible(view), /403/);
   assert.doesNotMatch(visible(view), /No other machines/);
-  await press(view, "Teams");
-  assert.match(visible(view), /Create team run/);
-  assert.match(visible(view), /Discovery unavailable/);
+  assert.doesNotMatch(visible(view), /Teams|Create team run/);
   data = { ready: true, localPeerId: "three", peers: [] };
   await host.render(screen, { ...props(true), host: { id: "three", label: "Third" } });
   await press(view, "Overview");
@@ -155,7 +153,7 @@ test("Mesh identity mismatch requires tapping the confirmation modal before repl
   assert.equal(requests[1].confirmationId, "change1");
 });
 
-test("editing the roster and deleting an earlier role preserves the review dependency", async t => {
+test("the task editor saves one scoped execution without a roster or delegation tree", async t => {
   let saved;
   const host = clientHost(t, async (name, input) => {
     if (name === "mesh.status") return { ready: true, localPeerId: "local" };
@@ -173,80 +171,27 @@ test("editing the roster and deleting an earlier role preserves the review depen
   });
   await press(view, "Overview");
   await expectText(t, view, /No project tasks yet/);
-  await press(view, "Teams");
-  await press(view, "Create team run");
-  await edit("Run title", "Ship the API");
-  await press(view, "Lead agent · Choose an agent in a local workspace");
+  await press(view, "Tasks");
+  await press(view, "New task");
+  assert.doesNotMatch(visible(view), /team|member library|add role|suggest roles/i);
+  await press(view, "Calling agent · Choose an agent in a local workspace");
   await press(view, "Captain · codex");
   await press(view, "Machine · Choose machine");
   await press(view, "builder");
   await expectText(t, view, /Choose project/);
   await press(view, "Shared project · Choose project");
   await press(view, "Sample");
-  await edit("Role", "Optional");
-  await press(view, "Add role");
-  await edit("Role", "Backend", 1);
-  await edit("Task", "Build API", 1);
-  await press(view, "Add reviewer");
-  await edit("Role", "Developer", 1);
-  await press(view, "Remove Optional");
-  await press(view, "Overview");
-  await press(view, "Teams");
-  assert.match(visible(view), /Developer · Build API/);
+  await edit("Task", "Build API");
   await press(view, "Work scope and base commit");
-  const paths = view.root.findAllByType("TextInput").find(item => item.props.accessibilityLabel === "Write paths");
-  assert.ok(!paths.props.maxLength || paths.props.maxLength > 240);
-  await edit("Write paths", "src/../auth");
-  assert.match(visible(view), /repository-relative paths/);
-  await edit("Write paths", "src/auth, test/auth");
-  await press(view, "Create run");
-  assert.deepEqual(saved.assignments[0].writes, ["src/auth", "test/auth"]);
+  await edit("Write paths", "src/lib, test/lib");
+  await press(view, "Review task");
+  await t.waitFor(() => assert.ok(saved));
   assert.equal(saved.lead, "lead");
-  assert.deepEqual(saved.assignments.map(a => [a.role, a.projectId, a.requires]),
-    [["Developer", "repo", []], ["Reviewer", "repo", ["task-0"]]]);
-});
-
-for (const compact of [true,false]) test("goal preview, edits and cancel never dispatch · " + compact, async t => {
-  const calls = [], runId = crypto.randomUUID();
-  const host = clientHost(t, async (name, input) => {
-    if (name === "mesh.status") return { ready: true, localPeerId: "local" };
-    if (name === "mesh.peers") return { ready: true, localPeerId: "local",
-      peers: [{ peerId: "builder", labels: { os: "linux" }, services: [{ type: "mcp", name: "paseo" }] }] };
-    if (name === "mesh.worker") return { peerId: "builder", runtime: "paseo", supportsNativePairing: false,
-      allowlistedProjects: [{ projectId: "repo", name: "Checkout" }],
-      placement: { providers: [{ id: "codex", freeSlots: 1 }], bases: { repo: "a".repeat(40) } } };
-    assert.equal(name, "mesh.propose-run");
-    calls.push(input);
-    return { runId, blockers: [], roles: (input.roles ?? [{ id: "task-0", role: "Developer", peerId: "builder",
-      provider: "codex", title: "Guard retries", check: "No duplicates", writes: ["server"], requires: [] }])
-      .map(role => ({ ...role, reason: "linux · codex · No verified checkpoint" })) };
-  });
-  const view = await host.render(host.screens.get("mesh").Component, props(compact));
-  const edit = (label, text) => act(async () => {
-    view.root.findAllByType("TextInput").find(item => item.props.accessibilityLabel === label).props.onChangeText(text);
-  });
-  await press(view, "Overview");
-  await expectText(t, view, /No project tasks yet/);
-  await press(view, "Teams");
-  await press(view, "Create team run");
-  await press(view, "Suggest roles");
-  await edit("Run title", "Guard retries");
-  await press(view, "Lead agent · Choose an agent in a local workspace");
-  await press(view, "Captain · codex");
-  await press(view, "Project and base · Choose a shared revision");
-  await expectText(t, view, /Checkout/);
-  await press(view, "Checkout · aaaaaaaaaaaa");
-  await press(view, "Preview team");
-  await expectText(t, view, /No verified checkpoint/);
-  await edit("Role", "Engineer");
-  assert.match(visible(view), /Developer → Engineer/);
-  await press(view, "Review changes");
-  await expectText(t, view, /Save for approval/);
-  await press(view, "Cancel");
-  assert.equal(calls.length, 2);
-  assert.equal(calls[1].runId, runId);
-  assert.equal(calls[1].roles[0].role, "Engineer");
-  assert.ok(calls.every(call => !call.save));
+  assert.equal(saved.assignments.length, 1);
+  assert.equal(saved.assignments[0].title, "Build API");
+  assert.deepEqual(saved.assignments[0].writes, ["src/lib", "test/lib"]);
+  assert.deepEqual(saved.assignments[0].requires, []);
+  assert.equal(saved.assignments[0].roster, undefined);
 });
 
 test("personal aliases survive navigation and cancel without changing the verified identity", async t => {

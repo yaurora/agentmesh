@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
-import { entry, serverHost, share } from "./host.mjs";
+import { entry, hostWithHistory, share } from "./host.mjs";
 
 test("routing checks the current worker and shows only its launch request and latest usage report", async t => {
   const snapshot = { id: "worker", workspaceId: "ws", provider: "pi", model: "served",
@@ -21,7 +21,7 @@ test("routing checks the current worker and shows only its launch request and la
     const settings = { nodeTransport: "tcp", nodePort: node.server.address().port,
       allowedProjectIds: ["repo"], defaultProvider: "pi", defaultModel: "requested" };
     const lead = id === "lead";
-    const server = await serverHost(t, node.dataDir, { settings, ...(!lead && { paseo }),
+    const server = await hostWithHistory(t, node.dataDir, { settings, ...(!lead && { paseo }),
       connections: [{ local: id, peerId: lead ? "builder" : "lead", projects: lead ? [] : ["repo"], phase: lead ? "mutual" : "accepted" }] });
     await t.waitFor(async () => assert.equal((await server.rpc("mesh.status")).ready, true));
     return { node, server, settings };
@@ -34,7 +34,7 @@ test("routing checks the current worker and shows only its launch request and la
     assert.equal(result.isError, false, result.text);
     return result.structuredContent;
   }
-  const plan = await execute("mesh_plan_run", {
+  const plan = await a.server.seedRun({
     title: "Check", members: [{ id: "member", role: "Developer", peerId: "builder" }],
     tasks: [{ id: "feature", title: "Login", projectId: "repo", memberId: "member" }],
   });

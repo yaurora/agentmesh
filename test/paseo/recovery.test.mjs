@@ -1,20 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startNode } from "../../packages/mesh-core/dist/test/seam.js";
-import { serverHost } from "./host.mjs";
+import { hostWithHistory } from "./host.mjs";
 
 test("the recovery RPC blocks guessed attempts and confirmation without prior review or resolved effects", async t => {
   const node = await startNode(t, "tcp", "lead");
-  const server = await serverHost(t, node.dataDir, { settings: {
+  const server = await hostWithHistory(t, node.dataDir, { settings: {
     nodeTransport: "tcp", nodePort: node.server.address().port, allowedProjectIds: ["alpha"],
   } });
   await t.waitFor(async () => assert.equal((await server.rpc("mesh.status")).ready, true));
   const { tools } = await server.open();
-  const planned = await server.execute(tools.find(tool => tool.name === "mesh_plan_run"), {
+  const planned = await server.seedRun({
     title: "QA", members: [{ id: "agent", role: "QA", peerId: "builder" }],
     tasks: [{ id: "test", memberId: "agent", projectId: "alpha", title: "Validate" }],
   });
-  const task = { runId: planned.structuredContent.id, taskId: "test", meshTaskId: "unknown", revision: 1 };
+  const task = { runId: planned.id, taskId: "test", meshTaskId: "unknown", revision: 1 };
   assert.ok(!tools.some(tool => /recover|checkpoint/.test(tool.name)));
   await assert.rejects(server.rpc("mesh.recovery", { ...task, action: "capture" }), /current outbound/i);
   await assert.rejects(server.rpc("mesh.recovery", { ...task, action: "inspect" }), /current outbound/i);
@@ -161,7 +161,7 @@ async function recoverWorker(t, mode) {
       },
     };
     const id = node === lead ? "lead" : node === worker ? "builder" : "replacement";
-    const server = await serverHost(t, node.dataDir, { paseo,
+    const server = await hostWithHistory(t, node.dataDir, { paseo,
       connections: peers.map(peerId => ({ local: id, peerId, projects: id === "lead" ? [] : ["alpha"], phase: id === "lead" ? "mutual" : "accepted" })),
       async execCommand(command, args, { cwd }) {
       assert.equal(command, "git");
@@ -189,7 +189,7 @@ async function recoverWorker(t, mode) {
     assert.equal(result.isError, false, result.text);
     return result.structuredContent;
   }
-  const { id: runId, revision } = await execute("mesh_plan_run", {
+  const { id: runId, revision } = await a.server.seedRun({
     title: "Ship", members: [{ id: "dev", role: "Developer", peerId: "builder" }],
     tasks: [{ id: "fix", title: "Fix", projectId: "alpha", memberId: "dev", baseCommit: base, criteria: ["Work preserved"] }],
   });
@@ -317,17 +317,16 @@ test("an operator can review and confirm a failed local lead without transferrin
     }; },
     async list() { return { entries: sessions.map(agent => ({ agent })), pageInfo: { hasMore: false } }; },
   } };
-  const server = await serverHost(t, node.dataDir, { paseo, settings: {
+  const server = await hostWithHistory(t, node.dataDir, { paseo, settings: {
     nodeTransport: "tcp", nodePort: node.server.address().port, allowedProjectIds: ["alpha"],
   } });
   await t.waitFor(async () => assert.equal((await server.rpc("mesh.status")).ready, true));
   const { tools } = await server.open();
   assert.ok(!tools.some(tool => /replace_lead|approve_plan/.test(tool.name)));
-  const plan = tools.find(tool => tool.name === "mesh_plan_run");
-  const { structuredContent: run } = await plan.execute(plan.input.parse({
+  const run = await server.seedRun({
     title: "Protect checkout", members: [{ id: "qa", role: "QA", peerId: "builder" }],
     tasks: [{ id: "test", memberId: "qa", title: "Run checks", projectId: "alpha" }],
-  }), { paseo, agent: previous });
+  }, previous);
   const scope = { runId: run.id, revision: run.revision, previous: previous.id };
   const act = input => server.rpc("mesh.lead", { ...scope, ...input });
   const review = next => act({ action: "review", next });

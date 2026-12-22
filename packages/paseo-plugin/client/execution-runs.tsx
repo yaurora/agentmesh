@@ -5,55 +5,33 @@ import { Icon, SettingsSelect } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { planRpc, replanRpc, type Run } from "../shared/events";
-import { coverage, matches, TaskStatus, TeamGraph, type Filter, type ViewMode } from "./graph";
-import { PendingProposal, StartTask } from "./run-editor";
+import { coverage, matches, TaskStatus, ExecutionGraph, type Filter, type ViewMode } from "./graph";
+import { StartTask } from "./run-editor";
 import { LeadChange } from "./lead";
 import { Recovery } from "./recovery";
 import { ResultReport, VerifiedDeliverables } from "./result";
 import { Routing } from "./routing";
 import { CombinationReview, OutputReview } from "./output-review";
 import { Quality } from "./quality";
-import { PersistentTeamsBar } from "./team-editor";
 import { AccentCard, MicroLabel, PulseButton, StatusPill } from "./pulse";
 
 type Props = PluginSurfaceProps & {
   runs: Run[]; stale: boolean; initialRun?: string; initialTask?: string;
-  machineNames?: ReadonlyMap<string, string>; machineIds?: string[];
-  returnToLive?: { teamId?: string; session?: string };
-  remember?: (run?: string, task?: string, origin?: { teamId?: string; session?: string }) => void;
+  machineNames?: ReadonlyMap<string, string>;
+  remember?: (run?: string, task?: string) => void;
   renderTask?: (id: string) => React.ReactNode;
-  create?: () => void;
-  openInTeams?: (params: Record<string, string>) => void;
+  openInMesh?: (params: Record<string, string>) => void;
 };
 
-export function Teams(props: Props) {
-  const { runs, theme: { colors, fontSize }, create } = props;
+export function ExecutionRuns(props: Props) {
+  const { runs, theme: { colors, fontSize } } = props;
   const [id, select] = useState(props.initialRun ?? "");
   const [liveTask, focus] = useState<string | undefined>(props.initialTask);
-  const teamScreen = !!props.remember;
   const run = id ? runs.find(r => r.id === id) : runs[0];
-  const primary = create && <Pressable accessibilityRole="button" accessibilityLabel="Create team run" onPress={create}
-    style={{ flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 14, paddingVertical: 11,
-      borderRadius: 9, backgroundColor: colors.accent }}>
-    <Icon name="Plus" color={colors.accentForeground} size={16} />
-    <Text style={{ color: colors.accentForeground ?? colors.surface0, fontSize: fontSize?.base ?? 14, fontWeight: "600" }}>Create team run</Text>
-  </Pressable>;
-  if (teamScreen && !id) return <PersistentTeamsBar {...props} createRun={primary}
-    inspect={(runId, task, team, session) => {
-      select(runId);
-      focus(task);
-      props.remember?.(runId, task, { teamId: team, session });
-    }} />;
-  const back = teamScreen && <View style={{ alignItems: "flex-start" }}>
-    <PulseButton theme={props.theme} compact icon="ArrowLeft" label="Back to team"
-      onPress={() => { select(""); focus(undefined); props.remember?.(undefined, undefined, props.returnToLive); }} />
-  </View>;
   if (!run) return <View style={{ gap: 16 }}>
-    {back}
     <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 13 }}>Run unavailable. Check access or refresh.</Text>
   </View>;
   return <View style={{ gap: 16 }}>
-    {back}
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
       <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 220, gap: 6 }}>
         <Text accessibilityRole="header" style={{ color: colors.foreground, fontWeight: "600", fontSize: fontSize?.xl ?? 22 }}>{run.title}</Text>
@@ -69,7 +47,7 @@ export function Teams(props: Props) {
 }
 
 type RunProps = Props & { run: Run };
-const views = { Team: "Network", Machines: "Monitor", Dependencies: "GitBranch" } as const;
+const views = { Tasks: "Network", Machines: "Monitor", Dependencies: "GitBranch" } as const;
 const filters: Filter[] = ["All", "Working", "Attention", "Ready", "Done"];
 
 type RunTask = Run["tasks"][number];
@@ -154,7 +132,7 @@ function RunView(props: RunProps) {
   const [section, navigate] = useState<"Plan" | "Live" | "Result">("Live");
   const current = stale ? "Live" : section;
   const approved = run.approval === "approved" && (run.expiresAt ?? 0) > Date.now();
-  const [mode, change] = useState<ViewMode>("Team");
+  const [mode, change] = useState<ViewMode>("Tasks");
   const [selection, select] = useState(run.id === props.initialRun ? props.initialTask ?? "" : "");
   const [filter, apply] = useState<Filter>("All");
   const [width, resize] = useState(0);
@@ -221,9 +199,9 @@ function RunView(props: RunProps) {
     <View style={{ gap: 14, flexDirection: compact ? "column" : "row", alignItems: "stretch" }}>
       <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: compact ? "auto" : 0, gap: 10, borderRadius: 16,
         backgroundColor: colors.surface1, padding: compact ? 10 : 18 }}>
-        {filter !== "All" && !visible.length ? <Text style={muted}>No matching tasks. Choose All to see the team.</Text> : <>
+        {filter !== "All" && !visible.length ? <Text style={muted}>No matching tasks. Choose All to see every task.</Text> : <>
           {!run.tasks.length && <Text style={muted}>No tasks assigned.</Text>}
-          <TeamGraph {...props} mode={mode} selection={active?.id ?? ""} inlineDetails={compact && inspector} select={focus} filter={filter}
+          <ExecutionGraph {...props} mode={mode} selection={active?.id ?? ""} inlineDetails={compact && inspector} select={focus} filter={filter}
             narrow={compact || width > 0 && width < (active ? 1050 : 730)} />
         </>}
       </View>
@@ -295,9 +273,9 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
         {identity && <Text selectable style={muted}>Peer ID · {peer}</Text>}
       </Pressable>}
       {!stale && <Text style={muted}>{task.projectId}</Text>}
-      {!stale && props.openInTeams && task.meshTaskId && <Pressable accessibilityRole="button" accessibilityLabel="Open in Teams"
-        onPress={() => props.openInTeams?.({ runId: run.id, taskId: task.id, meshTaskId: task.meshTaskId! })} style={{ paddingVertical: 8 }}>
-        <Text style={{ color: colors.accent, fontSize: fontSize?.base ?? 14 }}>Open in Teams</Text>
+      {!stale && props.openInMesh && task.meshTaskId && <Pressable accessibilityRole="button" accessibilityLabel="Open in Mesh"
+        onPress={() => props.openInMesh?.({ runId: run.id, taskId: task.id, meshTaskId: task.meshTaskId! })} style={{ paddingVertical: 8 }}>
+        <Text style={{ color: colors.accent, fontSize: fontSize?.base ?? 14 }}>Open in Mesh</Text>
       </Pressable>}
     </View>
     {!stale && show("Details") && <View style={{ gap: 5, paddingTop: 10, borderTopWidth: 1, borderColor: colors.border }}>
@@ -363,7 +341,6 @@ function Inspector(props: RunProps & { task: Run["tasks"][number]; select: (id: 
 
 function ReviewPlan(props: RunProps & { approved: boolean }) {
   const { run, theme: { colors, fontSize } } = props;
-  const [editing, edit] = useState<number>();
   const apply = useRpc(planRpc);
   const request = useMutation({ mutationFn: (action: "approve" | "pause" | "release" | "cancel") =>
     apply({ runId: run.id, revision: run.revision, action }) });
@@ -389,18 +366,12 @@ function ReviewPlan(props: RunProps & { approved: boolean }) {
     })}
     <Text style={detail}>Open Live to inspect or start an assignment.</Text>
   </View>;
-  const editable = schedule.proposal && run.approval === "pending" && !run.tasks.some(t => t.attempts.length);
-  if (editable && editing === run.revision) return <View style={{ gap: 8 }}>
-    {button("Discard edits", () => edit(undefined))}
-    <PendingProposal {...props} close={() => edit(undefined)} />
-  </View>;
   return <View style={{ gap: 8 }}>
     <Text accessibilityRole="header" style={{ color: colors.foreground, fontWeight: "600" }}>
       {run.cancelRequested ? "Cancellation requested" : approved ? "Approved" : run.approval === "paused" ? "Paused" : "Review assignments"}
     </Text>
       <Text selectable style={detail}>{schedule.source} · Revision {run.revision} · Limit {schedule.maxParallel} concurrent</Text>
       <Text selectable style={detail}>{schedule.digest}</Text>
-      {editable && button("Edit proposal", () => edit(run.revision))}
       <Text style={detail}>First attempts only · No replacement, production write or release authorized.</Text>
       {schedule.requirements.map(r => <Text key={r.id} style={detail}>{r.text} · {r.criteria.join(", ")}</Text>)}
       {run.tasks.map(t => {
