@@ -175,6 +175,11 @@ test("compact and wide settings keep drafts on conflicts, reset invalid values, 
   assert.ok(!action("Save"));
   assert.equal(tree.root.findAllByType("SettingsSelect").length, 0);
   await act(() => action("Advanced").props.onPress());
+  const google = () => tree.root.findAllByType("SettingsSwitch").find(item => item.props.label === "Google AgentMesh");
+  assert.equal(google().props.value, false);
+  assert.equal(input(), undefined);
+  assert.equal(action("Copy YAML"), undefined);
+  await act(() => google().props.onValueChange(true));
   await act(() => action("Set up coordination").props.onPress());
   assert.ok(action("Save").props.disabled);
   await act(() => action("Discard setup").props.onPress());

@@ -62,7 +62,7 @@ fi
 for scenario in clean upgrade; do
   home="$scratch/$scenario/paseo"
   mkdir -p -m 700 "$home"
-  isolated=("${clean[@]}" PASEO_HOME="$home" AGENTMESH_DATA_DIR="$home/isolated-node")
+  isolated=("${clean[@]}" PASEO_HOME="$home")
   listen=$(node -e '
     const server = require("node:net").createServer();
     server.listen(0, "127.0.0.1", () => {
@@ -72,6 +72,8 @@ for scenario in clean upgrade; do
   ')
   printf '{"pluginsEnabled":true,"daemon":{"listen":"%s","relay":{"enabled":false}}}\n' "$listen" > "$home/config.json"
   if [[ $scenario == upgrade ]]; then
+    # Keep the previous build on an isolated explicit Google profile.
+    isolated+=(AGENTMESH_DATA_DIR="$home/isolated-node")
     # Seed a non-default Paseo 0.21.3 settings envelope and approval-only project grant.
     mkdir -p "$home/plugin-settings/agentmesh" "$home/plugins/agentmesh"
     (umask 077
@@ -89,6 +91,11 @@ for scenario in clean upgrade; do
   ' "$listen" || fail "Unexpected daemon version, listener or relay configuration"
 
   "${isolated[@]}" node scripts/check-paseo-git.mjs "$scenario" "$candidate" "$remote" "$previous" "$target"
+  if [[ $scenario == clean ]]; then
+    for file in "$home/plugins/agentmesh"/{bridge.token,private,runtime,runtime-*}; do
+      [[ ! -e "$file" ]] || fail "Clean Paseo Native installation created Google AgentMesh state"
+    done
+  fi
   "${isolated[@]}" paseo daemon stop --home "$home" --timeout 15 --force >/dev/null
   starting=false
 done

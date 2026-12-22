@@ -1,16 +1,19 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { paseoNodeEntrySchema, paseoNodesRpc } from "./paseo-nodes";
 
 const unavailable = z.object({
   ready: z.literal(false),
+  runtime: z.literal("paseo").optional(),
   error: z.object({ code: z.string(), message: z.string(), status: z.number().int().optional() }),
 });
 const ready = z.object({ ready: z.literal(true), localPeerId: z.string(), runtime: z.literal("private").optional() });
+const native = z.object({ ready: z.literal(true), runtime: z.literal("paseo"), self: paseoNodeEntrySchema });
 
 export const statusRpc = defineRpc({
   name: "mesh.status",
   input: z.strictObject({}),
-  output: z.discriminatedUnion("ready", [ready, unavailable]),
+  output: z.union([native, ready, unavailable]),
 });
 
 const type = z.enum(["mcp", "a2a", "acp", "inference", "egress"]);
@@ -27,7 +30,9 @@ export const peersRpc = defineRpc({
     type: type.optional(),
     labels: labels.optional().describe("Require every label to match exactly."),
   }),
-  output: z.discriminatedUnion("ready", [
+  output: z.union([
+    // A Paseo server ID is not a Google peer ID or an advertised service.
+    paseoNodesRpc.output.extend({ ...native.shape, peers: z.tuple([]) }),
     ready.extend({ peers: z.array(peer) }),
     unavailable.extend({ peers: z.tuple([]) }),
   ]),

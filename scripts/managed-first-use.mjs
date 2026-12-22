@@ -42,7 +42,7 @@ try {
     const cleanup = [];
     let client;
     try {
-      const host = await serverHost({ after: fn => cleanup.push(fn) }, null, { home });
+      const host = await serverHost({ after: fn => cleanup.push(fn) }, null, { home, settings: { enableGoogleAgentMesh: true } });
       const deadline = performance.now() + 60000;
       let status;
       do {

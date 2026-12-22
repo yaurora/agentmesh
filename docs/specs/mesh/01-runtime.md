@@ -4,6 +4,8 @@
 
 > **ADR-0016 scope note (2026-12-20):** For Paseo-native discovery and collaboration ([`paseo-native-mesh.md`](../paseo-native-mesh.md)), mandatory `google/agentmesh` Hub/Router startup is retired by [ADR-0016](../../adr/0016-paseo-native-mesh-and-agent-teams.md). `MS01` remains binding for the legacy/non-Paseo (`acp://`/`a2a://`) managed-node track.
 
+**Default since 2026-12-22.** Install and enable the plugin to use [Paseo Native](../paseo-native-mesh.md). Acquisition, local node supervision, credential rotation and bridge setup below apply only to the optional Google integration.
+
 ## Responsibilities
 
 - Acquire `@agentmesh/paseo` from trusted GitHub release provenance so users only install the plugin with no manual setup, path entry, service configuration, key work, daemon steps, or recovery.

@@ -67,7 +67,9 @@ async function fixture(t, { settings, env = null, existing = false, savedPeer, a
     },
   };
   try {
-    const host = await serverHost(t, env === "absent" ? join(home, "absent") : env, { home, platform: "darwin", arch: "arm64", settings, modules });
+    const host = await serverHost(t, env === "absent" ? join(home, "absent") : env, {
+      home, platform: "darwin", arch: "arm64", settings: settings ?? (env === null ? { enableGoogleAgentMesh: true } : undefined), modules,
+    });
     return { host, data, starts, acquisitions, downloads, commands, inspected };
   } finally {
     t.after(() => fs.rm(home, { recursive: true, force: true }));
@@ -83,7 +85,7 @@ async function settled(t, host) {
   return status;
 }
 
-test("clean Mac install automatically starts the private runtime and disposes it", async t => {
+test("opting into Google AgentMesh on a clean Mac starts the private runtime and disposes it", async t => {
   const node = await startNode(t, "unix", "private-peer");
   for (const services of Object.values(node.catalog)) services.length = 0;
   const gate = Promise.withResolvers();
@@ -148,7 +150,7 @@ test("MS01: offline runtime upgrade and rollback verify the selected cache and p
   });
   for (const [index, version] of ["old", "new", "old"].entries()) {
     Object.assign(pins, releasePins(version));
-    if (index) await f.host.update({ nodeTransport: "auto" });
+    if (index) await f.host.update({ enableGoogleAgentMesh: true, nodeTransport: "auto" });
     await t.waitFor(() => assert.equal(f.starts.length, index + 1));
     await t.waitFor(async () => assert.deepEqual(await f.host.rpc("mesh.status"),
       { ready: true, runtime: "private", localPeerId: "saved-peer" }));

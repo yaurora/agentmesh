@@ -138,7 +138,7 @@ async function fixture(t, { explicit = false, invalid, offline = false, follower
     if (!offline) await listen();
     t.mock.method(globalThis, "fetch", deny("download"));
     const settings = explicit ? { bridgePort, nodeDataDir: legacy, nodeConfigPath: config,
-      nodePath: repair ? executable : join(home, "bin", "agentmesh-node") } : { bridgePort };
+      nodePath: repair ? executable : join(home, "bin", "agentmesh-node") } : { bridgePort, enableGoogleAgentMesh: follower?.env ? undefined : true };
     host = await serverHost(t, follower?.env ? legacy : null, { home: paseo, platform: "darwin", arch: "arm64", settings,
       modules: {
         "node:os": { ...os, homedir: () => home },

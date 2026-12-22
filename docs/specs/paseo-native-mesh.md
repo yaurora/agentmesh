@@ -53,6 +53,10 @@ All specifications in this document operate strictly within installed Paseo `0.2
 
 ## 2. PN-01 — Paseo-Native Node Discovery & Connection (Phase 1 — Verified Locally in Working Tree)
 
+**Default startup contract · 2026-12-22.** On macOS, Windows, Linux and Docker, the selected daemon supplies identity and discovery. Enabling the plugin suffices. The optional `enableGoogleAgentMesh` host setting explicitly enables or disables Google startup. If absent, honor an explicit Unix/TCP transport, node path, config path, node data directory, `AGENTMESH_DATA_DIR`, direct Mesh MCP or enabled Anchor. A platform directory, old cache, saved token or configured port alone is insufficient. Disabling the integration stops its owned resources while preserving external services and saved data.
+
+In native mode `mesh.status` returns `runtime: "paseo"`, readiness and the sanitized self entry. `mesh.peers` and `mesh_discover_peers({})` return the same directory as `mesh.paseo-nodes` without capability probes. `nodes` contains self and daemon routes. The Google `peers` list is empty and there is no fabricated local peer ID. A nonempty service filter returns `UNSUPPORTED_FILTER`. A missing or unreadable directory returns `PASEO_HOSTS_UNAVAILABLE`, no hosts and no fallback. A valid empty directory still contains self. Run checks reads the current directory without a Google preflight. Only the discovery tool is contributed for native sessions. Google service tools and diagnostics remain scoped to that opt-in route. The native node view remains available even during a Google outage.
+
 ### 2.1 Implementation File Map
 
 | Layer | File | Responsibility |

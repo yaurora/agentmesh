@@ -8,7 +8,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DEFAULT_ALLOWED_VERIFICATION_BINARIES, configRpc, doctorRpc, repairNodeRpc, isAllowedVerificationBinaryName,
-  meshSettings, pluginUpdateRpc, rolesRpc, type MeshSettings,
+  meshSettings, pluginUpdateRpc, rolesRpc, usesGoogleAgentMesh, type MeshSettings,
 } from "../shared/settings";
 import { anchorIdentityRpc } from "../shared/anchor";
 import { peersRpc } from "../shared/discovery";
@@ -107,7 +107,7 @@ export function Diagnostics({ hostId }: { hostId: string }) {
       error="The credential was renewed, but the original node and router could not be verified. Use Run checks to retry verification." />}
     {state === "connected" && <SettingsRow label="Connection restored"
       hint="The original node is online and connected to a router." />}
-    <SettingsAction label="Check connection" hint="Check the local node and its network connection."
+    <SettingsAction label="Check connection" hint="Check Paseo Connected Hosts or the configured Google AgentMesh node."
       actionLabel={checking ? "Checking…" : "Run checks"} disabled={checking || busy}
       onPress={async () => {
         setChecking(true);
@@ -281,6 +281,7 @@ function AnchorRepoMapEditor({
 type Draft = { revision: string; values: MeshSettings };
 function Editor({ host, layout, theme, showDiagnostics }: SettingsProps) {
   const settings = useSettings(meshSettings);
+  const queries = useQueryClient();
   const generate = useRpc(configRpc);
   const readIdentity = useRpc(anchorIdentityRpc);
   const toast = useToast();
@@ -298,12 +299,14 @@ function Editor({ host, layout, theme, showDiagnostics }: SettingsProps) {
   const discover = useRpc(peersRpc);
   const verify = useRpc(rolesRpc);
   const key = ["agentmesh", host.id, "settings"];
-  const projects = useQuery({ queryKey: [...key, "projects"], enabled: advanced, queryFn: async () =>
-    (await api.projects.list()).projects.map(p => ({ label: p.projectCustomName ?? p.projectDisplayName, value: p.projectId })), retry: false });
   const discovery = useQuery({ queryKey: [...key, "peers"], queryFn: () => discover({}), retry: false,
-    enabled: !!(draft?.values.coordination || (settings.status === "ready" && settings.values.coordination)) || recovery || (settings.status === "ready" && (draft?.values ?? settings.values).pairing.mode !== "off") });
+    enabled: advanced });
+  const google = settings.status === "ready" && usesGoogleAgentMesh(draft?.values ?? settings.values,
+    discovery.data?.ready !== undefined && discovery.data.runtime !== "paseo");
+  const projects = useQuery({ queryKey: [...key, "projects"], enabled: advanced && google, queryFn: async () =>
+    (await api.projects.list()).projects.map(p => ({ label: p.projectCustomName ?? p.projectDisplayName, value: p.projectId })), retry: false });
   const identity = useQuery({
-    queryKey: [...key, "anchor-identity"], enabled: advanced,
+    queryKey: [...key, "anchor-identity"], enabled: advanced && google,
     queryFn: () => readIdentity({}),
     retry: false,
   });
@@ -343,6 +346,8 @@ function Editor({ host, layout, theme, showDiagnostics }: SettingsProps) {
   const save = async () => {
     if (!parsed.success || repoMapInvalid) return;
     if (await settings.save(parsed.data, revision)) {
+      void queries.invalidateQueries({ queryKey: ["agentmesh", host.id, peersRpc.name] });
+      void queries.invalidateQueries({ queryKey: [...key, "peers"] });
       edit(undefined);
       setError("");
       setRepoMapInvalid(false);
@@ -380,8 +385,13 @@ function Editor({ host, layout, theme, showDiagnostics }: SettingsProps) {
     </SettingsCard>
     {about && <PluginUpdates />}
     {advanced && <>
-    {projects.isError && <SettingsAction label="Projects unavailable" actionLabel="Retry" onPress={() => void projects.refetch()} />}
+    {google && projects.isError && <SettingsAction label="Projects unavailable" actionLabel="Retry" onPress={() => void projects.refetch()} />}
     <Diagnostics key={settings.revision} hostId={host.id} />
+    <SettingsCard>
+      <SettingsSwitch label="Google AgentMesh" hint="Optional network for Google AgentMesh services. Paseo Native uses your Connected Hosts without a separate node."
+        value={google} onValueChange={enableGoogleAgentMesh => change({ enableGoogleAgentMesh })} />
+    </SettingsCard>
+    {google && <>
     <SettingsSection title="Remote access" key={"access-" + revision + reset}>
       <SettingsCard>
         <SettingsSelect label="Native Paseo access" hint="Optional access to the host beyond individual tasks."
@@ -592,7 +602,7 @@ function Editor({ host, layout, theme, showDiagnostics }: SettingsProps) {
         onPress={() => change({ coordination: { authority: "", projects: [{ peerId: "", projectId: "", repositoryId: "" }] } })} /> :
         <>
           <CoordinationRules key={revision + reset} policy={values.coordination} peers={peers} projects={projects.data ?? []}
-            local={discovery.data?.ready ? discovery.data.localPeerId : ""} change={coordination => change({ coordination })} />
+            local={discovery.data?.ready && discovery.data.runtime !== "paseo" ? discovery.data.localPeerId : ""} change={coordination => change({ coordination })} />
           {!settings.values.coordination && <SettingsAction label="Coordination draft" actionLabel="Discard setup"
             onPress={() => change({ coordination: undefined })} />}
         </>}
@@ -622,6 +632,7 @@ function Editor({ host, layout, theme, showDiagnostics }: SettingsProps) {
           catch { toast.error("Could not copy the configuration."); }
         }} />
     </SettingsCard>
+    </>}
     </>}
     {draft && <SettingsCard>
       <SettingsAction label="Host settings" actionLabel="Save" disabled={!draft || stale || settings.saving || !parsed.success || repoMapInvalid}

@@ -1,10 +1,10 @@
 # Agent Mesh Bridge (`agentmesh`)
 
-Zero-trust distributed execution and collaboration network for AI agents in **Paseo** (with a reusable mesh core for future **Orca** and CLI adapters), built on [google/agentmesh](https://github.com/google/agentmesh) (`v0.4.0+`) across three planes: **Plane 1** (`google/agentmesh` zero-trust multi-device network), **Plane 2** (`@agentmesh/core` delivery kernel + Delivery Anchor in [ADR-0012](docs/adr/0012-delivery-anchor-and-autonomous-failover.md)), and **Plane 3** (pluggable autonomous organization strategies such as [Persistent Agent Teams](docs/specs/agent-teams.md) + the Pulse Mesh UI).
+**Paseo Native is the default.** Agent Mesh uses the selected daemon’s Connected Hosts on Windows, Linux, Docker and macOS. [Google AgentMesh](https://github.com/google/agentmesh) is an optional network for existing node, MCP and A2A integrations. See [ADR-0016](docs/adr/0016-paseo-native-mesh-and-agent-teams.md).
 
 Agent Mesh discovers eligible machines, runs authorized tasks and returns results even when work needs to move between hosts. Teams are optional. [Product scope](docs/adr/0013-mesh-product-boundary.md) assigns project knowledge and SDLC decisions to SpecWeft. Mesh works independently.
 
-**Paseo-native discovery on this branch.** Open **Machines** to inspect the selected daemon's Connected Hosts and hosts visible in other mounted Paseo views. Discovery works without a Hub or etcd. An App connection can coexist with a disabled background route. Neither grants repository access or execution. [PN-01–04](docs/specs/paseo-native-mesh.md) separates local discovery evidence from the planned repository registry, automatic cloning and team delegation.
+**Paseo Native discovery.** Open **Machines** to inspect the selected daemon's Connected Hosts and hosts visible in other mounted Paseo views. Discovery works without a Hub or etcd. An App connection can coexist with a disabled background route. Neither grants repository access or execution. [PN-01–04](docs/specs/paseo-native-mesh.md) separates local discovery evidence from the planned repository registry, automatic cloning and team delegation.
 
 The [final Pulse Mesh design](docs/design/README.md) is the UI source of truth. Open **Mesh tasks** in Paseo Explorer to inspect work in the current workspace.
 
@@ -24,9 +24,11 @@ Use the [two-machine validation runbook](docs/runbooks/m0.md) for #3. The isolat
 
 ## Install Agent Mesh Bridge from Git
 
-**First launch in this branch.** On an Apple Silicon Mac with no existing node configuration, installing the plugin prepares a private network on that computer. The plugin downloads the pinned AgentMesh v0.4.0 release, verifies the archive and both executables, and manages the local node and router. **LOCAL ONLY** means that this computer is ready. Two separate installations do not yet form a shared network. The [two-Mac first-use gate](docs/specs/acceptance.md#first-use-zero-terminal-onboarding--p0-first-gates-target) remains open.
+**First launch.** Install and enable the plugin in Paseo. Open **Overview** or **Machines** to see this daemon and the hosts it knows. **Settings → Advanced → Run checks** reads the Paseo directory. An empty host list is valid. No extra daemon, Google download, credentials, sidecar container or exposed port is required. Foreground visibility alone does not enable background work or grant repository access.
 
-**Upgrading an existing Mac.** On Apple Silicon, the plugin can restart a [previously enrolled Paseo node](docs/architecture/design.md#persistent-two-mac-discovery) when its login service is gone. This applies to the dedicated, automatically detected profile on a computer that connects to a separate Hub. The plugin verifies the saved binding and certificate, keeps the original identity and permissions, and retries if the original network is offline. Explicitly configured nodes remain externally managed.
+**Google AgentMesh is optional.** Use **Settings → Advanced → Google AgentMesh** to enable or disable the integration. Existing explicit node settings, `AGENTMESH_DATA_DIR`, raw Mesh MCP or an enabled Anchor keep it active until switched off. A saved directory alone does not activate it. Turning it off preserves the files.
+
+**Upgrading a Mac using Google AgentMesh.** On Apple Silicon, the plugin can restart a [previously enrolled Paseo node](docs/architecture/design.md#persistent-two-mac-discovery) when its login service is gone. This applies to the dedicated, automatically detected profile on a computer that connects to a separate Hub. The plugin verifies the saved binding and certificate, keeps the original identity and permissions, and retries if the original network is offline. Explicitly configured nodes remain externally managed.
 
 **First install.** In Paseo 0.21.3 or later, select the host where Agent Mesh should run. Open **Settings → Plugins**, enable plugins, paste `https://github.com/yaurora/agentmesh.git` into **Plugin source** and select **Install plugin**. Review the source before trusting it. Plugin code runs on that host. Your projects can live anywhere.
 
@@ -65,13 +67,15 @@ npm run typecheck
 npm test
 ```
 
-On Apple Silicon macOS, run `node scripts/managed-first-use.mjs /absolute/path/to/extracted-binaries` after the build to test plugin activation, identity preservation and shutdown with a verified local cache. The directory must contain stock v0.4.0 `agentmesh-one` and `agentmesh-node`.
+### Optional Google AgentMesh integration
+
+On Apple Silicon macOS, run `node scripts/managed-first-use.mjs /absolute/path/to/extracted-binaries` after the build to test the opted-in Google runtime, identity preservation and shutdown with a verified local cache. The directory must contain stock v0.4.0 `agentmesh-one` and `agentmesh-node`.
 
 For the separate recovery experiment, run `node scripts/first-use.mjs /absolute/path/to/agentmesh_Darwin_arm64.tar.gz`. It checks the pinned stock v0.4.0 archive digest before extraction, uses disposable peers and removes its lab directory on exit. Inspect `ownerLoss` for takeover with the Anchor online, `anchorLoss` for the failed online read, `replica` for offline restoration and `midRun` for continuation after losing the Anchor during a task.
 
 `npm run build` emits the core package. Create an `AgentMeshClient` with `{ dataDir }` for the platform default or `{ dataDir, transport: "tcp", port: 8080 }` for loopback mTLS. Use `await client.refresh()` for one refresh or `client.start()` and `client.stop()` for polling. Read `client.snapshot()` synchronously. A ready snapshot includes local identity and peer labels on both transports.
 
-Windows defaults to loopback mTLS. Configure the node with its server certificate, server key, trusted client CA and API token. Supply `mesh-ca.pem`, `mesh-client.pem`, `mesh-client-key.pem` and `api-token` in the client's data directory. See [file permissions and listener requirements](docs/architecture/design.md#31-local-agentmesh-node-client-agentmeshclient). Tests generate their own temporary credentials.
+The optional Windows node defaults to loopback mTLS. Configure the node with its server certificate, server key, trusted client CA and API token. Supply `mesh-ca.pem`, `mesh-client.pem`, `mesh-client-key.pem` and `api-token` in the client's data directory. See [file permissions and listener requirements](docs/architecture/design.md#31-local-agentmesh-node-client-agentmeshclient). Tests generate their own temporary credentials.
 
 The plugin reads the daemon's `AGENTMESH_DATA_DIR` or the platform's default `agentmesh` configuration directory. The host settings can override the platform transport and node data directory. Run `npm run build` before running a single Seam 2 test with `node --test test/paseo/server.test.mjs` or `node --test test/paseo/client.test.mjs`. Use `npm run package:paseo` to stage a standalone plugin in `dist/paseo/`. Its server bundle contains the core and runtime dependencies. Check the staged package locally with `(cd dist/paseo && npm ci --omit=dev --ignore-scripts && npm pack --dry-run --ignore-scripts)`. The workspace source directory still needs monorepo dependencies.
 
@@ -84,7 +88,7 @@ Raw MCP injection is opt-in. Follow the [pinned build steps](docs/architecture/d
 ## What this project builds
 
 1. **Reusable Mesh Core (`@agentmesh/core`)** — Host-agnostic client for `agentmesh-node` (`agentmesh.sock` / TCP), peer/service discovery, bidirectional **A2A 1.0** + **MCP** bridge servers, durable async task tracking, completion callbacks, and a `HostRuntimeAdapter` contract.
-2. **Paseo Plugin (`@agentmesh/paseo`, v1 target)** — Turns every Paseo daemon into an authenticated peer on a `google/agentmesh` network:
+2. **Paseo Plugin (`@agentmesh/paseo`)** uses the authenticated host directory. The optional Google integration also supports the following features.
    - Injects mesh tools (`defineAgentTool`) and optional `agentmesh-node mcp-stdio` via `agent.open.before`.
    - Exposes local Paseo projects, worktrees, and agents over `a2a://` and `mcp://` with async completion wakeups and permission forwarding.
    - Adds a cross-platform **Mesh** screen and peer topology UI (Desktop, Web, Mobile).

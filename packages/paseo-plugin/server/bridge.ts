@@ -8,7 +8,7 @@ import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/
 import { lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { meshSettings, type MeshSettings, type RepairState } from "../shared/settings";
+import { meshSettings, usesGoogleAgentMesh, type MeshSettings, type RepairState } from "../shared/settings";
 import { RawMeshMcp } from "./raw-mcp";
 import { NodeRepair } from "./node-repair";
 import { diagnoseLegacyTokenRecovery, LegacyNode } from "./legacy-node";
@@ -101,7 +101,7 @@ export function registerBridge(server: PluginServerContext) {
     managed = undefined;
     const detached = detachActive();
     values = state?.status === "ready" ? state.values : undefined;
-    if (values?.exposeRawMeshMcp) rawMcp.configure(values);
+    if (values?.exposeRawMeshMcp && usesGoogleAgentMesh(values, !useDefaults)) rawMcp.configure(values);
     notifyState();
     let stage: Failure = "BRIDGE_UNAVAILABLE";
     pending = pending.then(async () => {
@@ -118,6 +118,9 @@ export function registerBridge(server: PluginServerContext) {
       const { nodeDataDir, nodeTransport, nodePort, bridgePort } = state.values;
       await host.configure(state.values.paseoPort, state.values.paseoPath);
       if (current !== generation) return;
+      // PN-01 uses the calling Paseo daemon directly. Do not probe old profiles,
+      // touch credentials, open the task store or bind a bridge on this path.
+      if (!usesGoogleAgentMesh(state.values, !useDefaults)) return;
       let dir = nodeDataDir ?? defaultDir;
       let autoLegacy = false;
       // Explicit settings always win. A default directory created after enrollment
@@ -321,6 +324,7 @@ export function registerBridge(server: PluginServerContext) {
       return settingsLoaded.then(() => pending).catch(() => {});
     },
     get values() { return values; },
+    get nativeOnly() { return !!values && !usesGoogleAgentMesh(values, !useDefaults); },
     get nodeDir() { return selectedDir ?? values?.nodeDataDir ?? defaultDir; },
     get privateMode() { return !!install; },
     get privatePeer() { return managed?.peerId; },
@@ -393,6 +397,7 @@ export function registerBridge(server: PluginServerContext) {
       return rows;
     },
     async repairNode(action: "status" | "repair" | "restore-token"): Promise<RepairState> {
+      if (runtime.nativeOnly) return "unavailable";
       if (action === "restore-token") {
         if (failure !== "BRIDGE_TOKEN_MISSING") return "unavailable";
         const previous = generation;

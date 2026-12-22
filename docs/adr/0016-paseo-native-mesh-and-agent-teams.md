@@ -32,6 +32,8 @@ This decision supersedes [ADR-0014](0014-fixed-raft-quorum-for-class-a-failover.
 
 Primary discovery, live remote capability inspection, and remote execution run natively on Paseo Connected Hosts (`paseo.hosts.list()` / `paseo.hosts.observe()` + `paseo.hosts.client(serverId)`) plus the Paseo App multi-host registry, with lightweight Ed25519 peer sync only when needed. No Hub, no `etcd`, and no fallback to terminals, prompts, or undocumented RPCs. Daemon-observed status, `enabled`, and capabilities are never overridden by App foreground visibility; background dispatch always rechecks the originating daemon's direct link.
 
+**Default transport clarification · 2026-12-22.** Paseo Native is the primary route. Clean installs use the owner’s existing Paseo directory on Windows, Linux, Docker and macOS. Even automatic provisioning of a Google node couples basic discovery to unrelated downloads, credentials, storage and ports. Skip that startup entirely. Google AgentMesh remains a selectable integration for its own peers and services. Preserve explicit configurations on upgrade, never infer consent from a directory, and never fall back between networks on failure. Keep Google errors local to that integration. This supersedes the default private-network bootstrap in ADR-0012 for Paseo hosts.
+
 ### 3. Git-Fingerprint Repository Registry (Phase 2 target; App-selected `B` proposed, daemon-`A` → `B` blocked)
 
 - Raw remote URLs MUST pass strict validation (credential-free `https://`, `ssh://`, or SCP-like `[user@]host:path`; reject `http://`, `git://`, `file://`, `ext::`, passwords/tokens, queries, `..`/`%2e%2e`, backslashes, control chars, leading `-`) **before** computing the lowercase `host/owner/repo` fingerprint, saving `cloneUrl`, or invoking Git.

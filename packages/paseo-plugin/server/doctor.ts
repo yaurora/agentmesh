@@ -3,6 +3,7 @@ import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { discoveryStatus } from "./discovery";
+import { nativeDiscovery } from "./paseo-nodes";
 import { pairingChecks } from "./pairing";
 import { configRpc, doctorRpc, gitRevision, pluginGitUrl, pluginUpdateRpc, repairNodeRpc, rolesRpc } from "../shared/settings";
 import type { registerBridge } from "./bridge";
@@ -89,11 +90,19 @@ export function registerSetup(server: PluginServerContext, runtime: ReturnType<t
   const tokenPath = join(runtime.dataDir, "bridge.token");
   server.handle(configRpc, (_, { paseo }) => {
     runtime.host.capture(paseo);
-    if (!runtime.values) throw new Error("Check saved mesh settings.");
+    if (!runtime.values || runtime.nativeOnly) throw new Error("Check saved Google AgentMesh settings.");
     return { yaml: generateNodeConfig({ ...runtime.values, tokenPath }) };
   });
   server.handle(doctorRpc, async (_, { paseo }) => {
     runtime.host.capture(paseo);
+    await runtime.settingsLoaded;
+    if (runtime.nativeOnly) {
+      const directory = await nativeDiscovery(paseo);
+      return { checks: [{ check: "Paseo Connected Hosts", ok: directory.ready,
+        detail: directory.ready
+          ? `Paseo Native connected. ${directory.total} saved ${directory.total === 1 ? "host" : "hosts"} on this daemon.`
+          : directory.error.message }] };
+    }
     const { values, client } = runtime;
     if (runtime.privateMode) {
       await client?.refresh().catch(() => {});

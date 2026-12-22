@@ -64,6 +64,8 @@ export const meshSettings = defineSettings({
       repoMap: z.record(anchorRepoId, z.string().regex(/^[A-Za-z0-9_-]+$/))
         .refine(map => Object.keys(map).length <= 256).default({}),
     }).optional(),
+    // Older installations have no toggle. Preserve deliberate node settings only.
+    enableGoogleAgentMesh: z.boolean().optional(),
     nodeTransport: z.enum(["auto", "unix", "tcp"]).default("auto"),
     nodePort: port.default(8080),
     nodeDataDir: path,
@@ -99,6 +101,11 @@ export const meshSettings = defineSettings({
 });
 
 export type MeshSettings = z.output<typeof meshSettings.schema>;
+
+export function usesGoogleAgentMesh(values: MeshSettings, environmentOverride = false) {
+  return values.enableGoogleAgentMesh ?? Boolean(environmentOverride || values.nodeTransport !== "auto" ||
+    values.nodeDataDir || values.nodeConfigPath || values.nodePath || values.exposeRawMeshMcp || values.anchor?.enabled);
+}
 
 export const configRpc = defineRpc({
   name: "mesh.generate-node-config", input: z.strictObject({}), output: z.object({ yaml: z.string() }),

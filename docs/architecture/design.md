@@ -10,6 +10,8 @@
 
 **Paseo-native path ([ADR-0016](../adr/0016-paseo-native-mesh-and-agent-teams.md), [spec](../specs/paseo-native-mesh.md)).** For the owner's Paseo-connected machines, [ADR-0016](../adr/0016-paseo-native-mesh-and-agent-teams.md) supersedes [ADR-0014](../adr/0014-fixed-raft-quorum-for-class-a-failover.md) (`etcd v3`) and retires mandatory `google/agentmesh` Hub/Router startup blocking: no Hub, no `etcd`, and no fallback to terminals, prompts, or undocumented RPCs. It reuses Paseo's authenticated host connection without extra owner verification, manual pairing ceremonies, or extra trust tiers, retaining only AI-worker isolation and receiver-authoritative per-repository `read` vs. `execute` authorization (revocation blocks retries and open sessions). Phase 1 (`PN-01`: non-blocking Paseo Connected Hosts + App registry discovery and capability inspection) is implemented and locally verified at `637eaa1` (`42` focused pass; `676` full pass / `11` skipped; `@live` multi-machine pending). Phases 2–3 (`PN-02`–`PN-04`) remain approved targets (see [proposed remote Git design](owner-workflow.md#proposed-target-scoped-remote-git-design-adr-0016--pn-02) and [loopback hook probe](owner-workflow.md#reproducible-evidence)). Standalone single-task delegation requires no team ([ADR-0013](../adr/0013-mesh-product-boundary.md)), while non-Paseo `acp://`/`a2a://` peers stay on the separate `google/agentmesh` transport documented in §1–§4.
 
+**Startup boundary · 2026-12-22.** Paseo Native is the default across Windows, Linux, Docker and macOS. The server registers the directory handler independently. After reading host settings, the bridge exits before probing any Google profile unless explicitly selected under [PN-01](../specs/paseo-native-mesh.md). Native status, tool discovery and diagnostics read the caller’s directory. Only the capability view opens eligible routed clients. The native UI never treats a Paseo server ID as a Google peer or a repository grant. A failed optional connection is diagnosed separately and cannot replace the directory. This avoids startup failures from unrelated credential checks and bridge binds.
+
 ---
 
 ## Architecture review before merge
@@ -29,6 +31,8 @@ The [simplification priority](../product/prd.md#simplification-priority) precede
 **Independent Paseo presence.** [The first read-only slice](owner-workflow.md#first-implementation-boundary) uses the existing server handler’s Paseo context. The host list stays available during a bridge outage. Reading a registration performs no routing, remote query, admission, pairing or dispatch. Return the total count and the first 128 registrations to bound the response. Disclose any omitted rows. Directory read failures and invalid responses have distinct sanitized RPC errors. Both hide stale rows and remain separate from a successful empty list and from failures of Mesh discovery.
 
 ## 1. High-Level Topology
+
+The Google service topology below describes the optional integration. The primary Paseo Native route uses the authenticated daemon and App directory as defined in [ADR-0016](../adr/0016-paseo-native-mesh-and-agent-teams.md).
 
 The [product redesign](../specs/mesh-team-redesign.md) introduces a [continuity target](#44-continuity-across-machines) above this transport. A working route between hosts does not establish that a task, its context or its coordinator can move.
 
@@ -823,8 +827,10 @@ Pairing defaults to `off`. The callee requires a trusted caller ID and refreshes
 Verified against Paseo `0.21.3` (`@getpaseo/plugin@0.21.3`, `@getpaseo/client@0.21.3`).
 
 ### 7.1 Server Entry (`index.server.ts`)
+
+The host settings schema is version 3. Clean startup uses `mesh.paseo-nodes` independently of the optional Google wiring below. A disabled Google integration registers no Google task tools or listener.
 - **Startup & `PaseoApi` lifecycle:**
-  - Load non-secret host-scoped settings via `server.registerSettings(meshSettings)` (`scope: "host"`, `version: 1`, complete defaults on `{}`). Keep `bridge.token` strictly in a `0600` daemon-local file outside `defineSettings` (Paseo settings are plain host JSON, not a secret vault).
+  - Load non-secret host-scoped settings via `server.registerSettings(meshSettings)` (`scope: "host"`, `version: 3`, complete defaults on `{}`). Keep `bridge.token` strictly in a `0600` daemon-local file outside `defineSettings` (Paseo settings are plain host JSON, not a secret vault).
   - Resolve and cache the absolute path of `agentmesh-node` (explicit setting override or `PATH` lookup). Use `paseoPath` or the daemon's `PATH` for the `paseo` CLI.
   - Initialize `AgentMeshClient` + `MeshTaskStore`, start the loopback bridge HTTP server (`127.0.0.1:<port>` with bearer token validation), and start the low-frequency background peer-cache refresh & task reconciliation loop.
   - **Headless cold-start `PaseoApi` strategy:** Because `PluginServerContext` in Paseo `0.21.3` does not expose `server.paseo` at `contribute(server)` startup (`paseo` is supplied inside hooks, RPCs, subscriptions, and agent tools), `PaseoRuntimeAdapter` captures the subprocess's shared `PaseoApi` on the first callback and lazily connects a dedicated `@getpaseo/client` instance to the local daemon (resolved via `paseo daemon status --json` or configured loopback endpoint) if an inbound mesh HTTP request arrives before any Paseo callback fires. Both the bridge server and any lazy client are disposed in the async cleanup function returned by `contribute(server)`.

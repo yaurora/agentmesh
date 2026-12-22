@@ -14,7 +14,7 @@ import {
 import { discovery, discoveryStatus } from "./server/discovery";
 import { registerTrust } from "./server/trust";
 import { registerMachines } from "./server/machines";
-import { registerPaseoNodes } from "./server/paseo-nodes";
+import { nativeDiscovery, registerPaseoNodes } from "./server/paseo-nodes";
 import { registerProjects } from "./server/projects";
 import { registerTeams } from "./server/teams";
 import { peersRpc, statusRpc } from "./shared/discovery";
@@ -85,23 +85,31 @@ export default function contribute(server: PluginServerContext) {
   const stopEvents = registerEvents(server, runtime);
   registerPairing(server, runtime);
   const stopAnchor = registerAnchor(hookedServer, runtime);
-  server.handle(statusRpc, (_, { paseo }) => {
+  server.handle(statusRpc, async (_, { paseo }) => {
     runtime.host.capture(paseo);
+    await runtime.settingsLoaded;
+    if (runtime.nativeOnly) {
+      const status = await nativeDiscovery(paseo);
+      return status.ready ? { ready: true as const, runtime: status.runtime, self: status.self } : status;
+    }
     const result = discoveryStatus(runtime.discoveryClient);
     return runtime.privateMode && result.ready ? { ...result, runtime: "private" as const } : result;
   });
-  server.handle(peersRpc, (filter, { paseo }) => {
+  server.handle(peersRpc, async (filter, { paseo }) => {
     runtime.host.capture(paseo);
+    await runtime.settingsLoaded;
+    if (runtime.nativeOnly) return nativeDiscovery(paseo, filter);
     const result = discovery(runtime.discoveryClient, filter);
     return runtime.privateMode && result.ready ? { ...result, runtime: "private" as const } : result;
   });
   const tool = defineAgentTool({
     name: "mesh_discover_peers",
-    description: "Paseo MCP (mcp__paseo): find a named machine or peer before remote work. Call with {} to list peers; check verified host labels, peer IDs and services. Do not run agentmesh-node. Discovery alone grants no access.",
+    description: "Paseo MCP (mcp__paseo): call with {} to find a named machine before remote work. Check Paseo nodes by host name and server ID, or optional Google AgentMesh peers by peer ID and service. Do not run agentmesh-node. Discovery alone grants no access.",
     input: peersRpc.input,
-    execute(filter, { paseo }) {
+    async execute(filter, { paseo }) {
       runtime.host.capture(paseo);
-      const result = discovery(runtime.discoveryClient, filter);
+      await runtime.settingsLoaded;
+      const result = runtime.nativeOnly ? await nativeDiscovery(paseo, filter) : discovery(runtime.discoveryClient, filter);
       return {
         isError: !result.ready,
         text: result.ready ? JSON.stringify(result) : result.error.message,
@@ -123,13 +131,14 @@ export default function contribute(server: PluginServerContext) {
     if (request.purpose === "history" || (!capabilities.tools && request.provider !== "pi")) {
       return opened === request ? undefined : opened;
     }
-    const additions = [tool, placement, ...tasks.tools].filter(candidate =>
+    const additions = (runtime.nativeOnly ? [tool] : [tool, placement, ...tasks.tools]).filter(candidate =>
       !capabilities.disabledTools.includes(candidate.name) && !request.tools.some(existing => existing.name === candidate.name));
     if (!additions.length) return opened === request ? undefined : opened;
     const launch = { ...opened, tools: [...request.tools, ...additions] };
     if (capabilities.appendSystemPrompt && additions.includes(tool)) {
       const snapshot = discoveryStatus(runtime.discoveryClient);
-      const node = snapshot.ready ? `Local mesh peer: ${snapshot.localPeerId}.` : "Mesh discovery is not ready yet.";
+      const node = runtime.nativeOnly ? "Paseo Native discovery lists Connected Hosts in nodes. Check the serverId, enabled flag and online status. Discovery grants no repository or execution access."
+        : snapshot.ready ? `Local mesh peer: ${snapshot.localPeerId}.` : "Mesh discovery is not ready yet.";
       const available = additions.map(candidate => candidate.name).filter(name =>
         ["mesh_recommend_workers", "mesh_spawn_task", "mesh_task_status"].includes(name));
       launch.appendSystemPrompt = [...(request.appendSystemPrompt ?? []),

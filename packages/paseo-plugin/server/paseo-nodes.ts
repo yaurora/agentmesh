@@ -197,68 +197,91 @@ function normalizeServerId(value: unknown): string | null {
 }
 
 export function registerPaseoNodes(server: PluginServerContext) {
-  server.handle(paseoNodesRpc, async ({ includeCapabilities }, { paseo }) => {
-    let directory;
-    try {
-      directory = await paseo.hosts.list();
-    } catch {
-      throw new Error("Paseo host directory unavailable.");
-    }
+  server.handle(paseoNodesRpc, ({ includeCapabilities }, { paseo }) => readPaseoNodes(paseo, includeCapabilities));
+}
 
-    const rawSelf = directory?.self;
-    const selfServerId = normalizeServerId(rawSelf?.serverId);
-    const selfName = sanitizePaseoHostName(
-      typeof rawSelf?.label === "string" ? rawSelf.label : null,
-      "This Paseo host",
-    );
-    const allHosts = Array.isArray(directory?.hosts) ? directory.hosts : [];
-    const rawHosts = allHosts.slice(0, paseoHostLimit);
+export async function readPaseoNodes(paseo: PaseoApi, includeCapabilities: boolean) {
+  let directory;
+  try {
+    directory = await paseo.hosts.list();
+  } catch {
+    throw new Error("Paseo host directory unavailable.");
+  }
 
-    const baseSelf: PaseoNodeEntry = {
-      serverId: selfServerId,
-      name: selfName,
-      status: "online",
-      enabled: true,
-      linkKind: "self",
+  if (!Array.isArray(directory?.hosts)) throw new Error("Paseo host directory unavailable.");
+  const rawSelf = directory.self;
+  const selfServerId = normalizeServerId(rawSelf?.serverId);
+  const selfName = sanitizePaseoHostName(
+    typeof rawSelf?.label === "string" ? rawSelf.label : null,
+    "This Paseo host",
+  );
+  const allHosts = directory.hosts;
+  const rawHosts = allHosts.slice(0, paseoHostLimit);
+
+  const baseSelf: PaseoNodeEntry = {
+    serverId: selfServerId,
+    name: selfName,
+    status: "online",
+    enabled: true,
+    linkKind: "self",
+  };
+  const baseDaemonHosts: PaseoNodeEntry[] = rawHosts.map(host => {
+    const serverId = normalizeServerId(host.serverId);
+    const registrationId = typeof host.registrationId === "string" && host.registrationId.length > 0 && host.registrationId.length <= 128
+      ? host.registrationId
+      : undefined;
+    const fallbackId = (serverId ?? registrationId ?? "node").slice(0, 6);
+    const name = sanitizePaseoHostName(host.label, "Paseo host " + fallbackId);
+    const statusResult = paseoNodeStatusSchema.safeParse(host.status);
+    const status = host.error?.code === "server_id_mismatch" || !statusResult.success ? "error" : statusResult.data;
+    const enabled = host.enabled === true;
+    return {
+      serverId,
+      ...(registrationId ? { registrationId } : {}),
+      name,
+      status,
+      enabled,
+      linkKind: "daemon-linked",
     };
-    const baseDaemonHosts: PaseoNodeEntry[] = rawHosts.map(host => {
-      const serverId = normalizeServerId(host.serverId);
-      const registrationId = typeof host.registrationId === "string" && host.registrationId.length > 0 && host.registrationId.length <= 128
-        ? host.registrationId
-        : undefined;
-      const fallbackId = (serverId ?? registrationId ?? "node").slice(0, 6);
-      const name = sanitizePaseoHostName(host.label, "Paseo host " + fallbackId);
-      const statusResult = paseoNodeStatusSchema.safeParse(host.status);
-      const status = host.error?.code === "server_id_mismatch" || !statusResult.success ? "error" : statusResult.data;
-      const enabled = host.enabled === true;
-      return {
-        serverId,
-        ...(registrationId ? { registrationId } : {}),
-        name,
-        status,
-        enabled,
-        linkKind: "daemon-linked",
-      };
-    });
-
-    const selected = mergePaseoNodes({ self: baseSelf, daemonHosts: baseDaemonHosts });
-    const nodes = await Promise.all(selected.map(async (node): Promise<PaseoNodeEntry> => {
-      if (!includeCapabilities) return node;
-      if (node.linkKind === "self") return { ...node, capabilities: await inspectCapabilities(paseo) };
-      const { serverId } = node;
-      if (node.linkKind !== "daemon-linked" || !node.enabled || node.status !== "online" ||
-          serverId === null || serverId === selfServerId) {
-        return node;
-      }
-      return { ...node, capabilities: await inspectCapabilities(paseo, serverId) };
-    }));
-
-    const self = nodes[0] ?? baseSelf;
-    return paseoNodesRpc.output.parse({
-      observedAt: Date.now(),
-      total: allHosts.length,
-      self,
-      nodes,
-    });
   });
+
+  const selected = mergePaseoNodes({ self: baseSelf, daemonHosts: baseDaemonHosts });
+  const nodes = await Promise.all(selected.map(async (node): Promise<PaseoNodeEntry> => {
+    if (!includeCapabilities) return node;
+    if (node.linkKind === "self") return { ...node, capabilities: await inspectCapabilities(paseo) };
+    const { serverId } = node;
+    if (node.linkKind !== "daemon-linked" || !node.enabled || node.status !== "online" ||
+        serverId === null || serverId === selfServerId) {
+      return node;
+    }
+    return { ...node, capabilities: await inspectCapabilities(paseo, serverId) };
+  }));
+
+  const self = nodes[0] ?? baseSelf;
+  return paseoNodesRpc.output.parse({
+    observedAt: Date.now(),
+    total: allHosts.length,
+    self,
+    nodes,
+  });
+}
+
+// Service filters belong to the optional Google catalog. Do not return
+// unfiltered hosts as matches or grant any execution capability here.
+export async function nativeDiscovery(paseo: PaseoApi, filter: { type?: string; labels?: Record<string, string> } = {}) {
+  const runtime = "paseo" as const;
+  const peers: [] = [];
+  if (filter.type || Object.keys(filter.labels ?? {}).length) {
+    return { ready: false as const, runtime, peers, error: {
+      code: "UNSUPPORTED_FILTER", message: "Paseo hosts have no Google AgentMesh service catalog. Use {} to list hosts.",
+    } };
+  }
+  try {
+    const directory = await readPaseoNodes(paseo, false);
+    return { ready: true as const, runtime, peers, ...directory };
+  } catch {
+    return { ready: false as const, runtime, peers, error: {
+      code: "PASEO_HOSTS_UNAVAILABLE", message: "Paseo host directory unavailable. Reconnect to the selected daemon and retry.",
+    } };
+  }
 }
