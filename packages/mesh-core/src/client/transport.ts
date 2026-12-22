@@ -1,6 +1,6 @@
 import { X509Certificate } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open } from "node:fs/promises";
+import { lstat, open, stat } from "node:fs/promises";
 import { get as httpGet, type IncomingMessage } from "node:http";
 import { get as httpsGet, type RequestOptions } from "node:https";
 import { join } from "node:path";
@@ -15,6 +15,56 @@ export type MeshConnection = { dataDir: string } & (
 const credentials = {
   token: "api-token", key: "mesh-client-key.pem", cert: "mesh-client.pem", ca: "mesh-ca.pem",
 } as const;
+
+function windowsAclMessage(error: unknown): string {
+  const { code, killed } = (error ?? {}) as { code?: string | number | null; killed?: boolean };
+  if (code === "ENOENT") return "PowerShell was not found. Windows credential permissions could not be verified.";
+  if (code === "ETIMEDOUT" || (killed && code == null)) {
+    return "PowerShell timed out while checking Windows credential permissions.";
+  }
+  // windows-acl.ts encodes the file index and reason in the exit code. Never forward process output.
+  if (typeof code === "number" && Number.isInteger(code) && code >= 100) {
+    const offset = code - 100;
+    const names = Object.values(credentials);
+    const index = Math.floor(offset / 4);
+    if (index < names.length) {
+      const name = names[index]!;
+      switch (offset % 4) {
+        case 0: return name + " is not owned by the current Windows user.";
+        case 1: return name + " allows access by another Windows account or group.";
+        case 2: return name + " has no Allow rule for the current Windows user.";
+        case 3: return "Cannot read the Windows ACL for " + name + ".";
+      }
+    }
+  }
+  return "PowerShell could not check Windows credential permissions.";
+}
+
+async function verifyWindowsCredentials(dir: string) {
+  const paths = [];
+  for (const name of Object.values(credentials)) {
+    const path = join(dir, name);
+    const entry = await lstat(path).catch(async (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") {
+        const directory = await stat(dir).catch(() => null);
+        if (!directory?.isDirectory()) {
+          throw new MeshError("PERMISSIONS", "Cannot find the node data directory. Check the selected directory.");
+        }
+        throw new MeshError("PERMISSIONS", "Missing " + name + ". Check the node data directory.");
+      }
+      throw new MeshError("PERMISSIONS", "Cannot inspect " + name + ". Check the node data directory.");
+    });
+    if (!entry.isFile()) {
+      throw new MeshError("PERMISSIONS", name + " must be a regular file. Check the node data directory.");
+    }
+    paths.push(path);
+  }
+  try {
+    await checkOwnerOnly(paths, "verify");
+  } catch (error) {
+    throw new MeshError("PERMISSIONS", windowsAclMessage(error));
+  }
+}
 
 async function credential(dir: string, kind: keyof typeof credentials): Promise<string> {
   const name = credentials[kind];
@@ -35,6 +85,7 @@ async function credential(dir: string, kind: keyof typeof credentials): Promise<
       await file.close();
     }
   } catch {
+    if (process.platform === "win32") throw new MeshError("PERMISSIONS", "Cannot read " + name + ". Check Windows file access.");
     throw new MeshError("PERMISSIONS", `Check ${name} in the node data directory, its owner and permissions (0600 for secrets).`);
   }
 }
@@ -55,13 +106,7 @@ export async function connect(config: MeshConnection): Promise<RequestOptions> {
     }
   }
 
-  if (process.platform === "win32") {
-    try {
-      await checkOwnerOnly(Object.values(credentials).map(name => join(config.dataDir, name)), "verify");
-    } catch {
-      throw new MeshError("PERMISSIONS", "Check PowerShell and owner-only ACLs on api-token and the mesh certificate and key files.");
-    }
-  }
+  if (process.platform === "win32") await verifyWindowsCredentials(config.dataDir);
   const token = (await credential(config.dataDir, "token")).trim();
   if (!/^[!-~]+$/.test(token)) {
     throw new MeshError("INVALID_TOKEN", "Replace the empty or invalid agentmesh-node api-token.");

@@ -6,6 +6,8 @@ const script = `
 $ErrorActionPreference = 'Stop'
 $sid = [System.Security.Principal.SecurityIdentifier]
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+# Four failure codes per input, decoded by the TCP credential preflight.
+$failure = 100
 foreach ($path in (ConvertFrom-Json -InputObject $env:MESH_CREDENTIAL_FILES)) {
   if ($env:MESH_NEW_FILE -eq 'yes') {
     if (Test-Path -LiteralPath $path -PathType Container) {
@@ -18,10 +20,16 @@ foreach ($path in (ConvertFrom-Json -InputObject $env:MESH_CREDENTIAL_FILES)) {
     $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($user,'FullControl','Allow'))
     Set-Acl -LiteralPath $path -AclObject $acl
   }
-  $acl = Get-Acl -LiteralPath $path
-  if ($acl.GetOwner($sid) -ne $user) { exit 1 }
-  $allowed = $acl.GetAccessRules($true, $true, $sid) | Where-Object { $_.AccessControlType -eq 'Allow' }
-  if (!$allowed -or ($allowed | Where-Object { $_.IdentityReference -ne $user })) { exit 1 }
+  try {
+    $acl = Get-Acl -LiteralPath $path
+    if ($acl.GetOwner($sid) -ne $user) { exit $failure }
+    $allowed = $acl.GetAccessRules($true, $true, $sid) | Where-Object { $_.AccessControlType -eq 'Allow' }
+    if (!$allowed) { exit ($failure + 2) }
+    if ($allowed | Where-Object { $_.IdentityReference -ne $user }) { exit ($failure + 1) }
+  } catch {
+    exit ($failure + 3)
+  }
+  $failure += 4
 }
 `;
 
