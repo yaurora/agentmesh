@@ -2,6 +2,6 @@
   "id": "agentmesh",
   "name": "Agent Mesh Bridge",
   "description": "Discover Paseo Connected Hosts and inspect available agent capabilities. Google AgentMesh is optional.",
-  "media": ["assets/peers-wide-light.png", "assets/peers-compact-dark.png", "assets/launch-compact-light.png"],
+  "media": ["assets/machines-wide-light.png", "assets/machines-compact-dark.png", "assets/settings-compact-light.png"],
   "requirements": { "paseo": ">=0.21.3" }
 }

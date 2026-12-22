@@ -1,132 +1,59 @@
-/**
- * Process-local registry of Paseo App-connected hosts.
- * Independent of localPeerId and agentmesh-node.
- * Stores only safe PaseoNodeEntry snapshots — never URLs, passwords, or relay keys.
- */
-import { useSyncExternalStore } from "react";
+import { getPaseoClient, useHosts } from "@getpaseo/plugin/client";
+import { CAPABILITY_TIMEOUT_MS, snapshotProviders } from "../shared/paseo-capabilities";
 import {
+  paseoNodeEntrySchema,
   sanitizeClientPaseoHostName,
   type PaseoNodeCapabilities,
   type PaseoNodeEntry,
 } from "../shared/paseo-nodes";
 
-interface StoredAppNode {
-  readonly entry: PaseoNodeEntry;
-  readonly updatedAt: number;
-}
-
-interface AppNodeStore {
-  readonly entries: Map<string, StoredAppNode>;
-  readonly listeners: Set<() => void>;
-  snapshot: PaseoNodeEntry[];
-}
-
-const REGISTRY_KEY = Symbol.for("agentmesh.paseo.appNodes.v1");
-const EMPTY: PaseoNodeEntry[] = [];
-
-function getStore(
-  target: Record<symbol, unknown> = globalThis as Record<symbol, unknown>,
-): AppNodeStore | undefined {
-  try {
-    const existing = target[REGISTRY_KEY] as Partial<AppNodeStore> | undefined;
-    if (
-      existing &&
-      existing.entries instanceof Map &&
-      existing.listeners instanceof Set &&
-      Array.isArray(existing.snapshot)
-    ) {
-      return existing as AppNodeStore;
-    }
-    const created: AppNodeStore = {
-      entries: new Map<string, StoredAppNode>(),
-      listeners: new Set<() => void>(),
-      snapshot: EMPTY,
-    };
-    target[REGISTRY_KEY] = created;
-    return created;
-  } catch {
-    return undefined;
-  }
-}
-
-function cloneCapabilities(
-  capabilities: PaseoNodeCapabilities | undefined,
-): PaseoNodeCapabilities | undefined {
-  if (!capabilities) return undefined;
-  return {
-    ...(capabilities.os ? { os: capabilities.os } : {}),
-    ...(capabilities.arch ? { arch: capabilities.arch } : {}),
-    providers: capabilities.providers.map(provider => ({
-      id: provider.id,
-      ready: provider.ready,
-      models: [...provider.models],
-      modes: [...provider.modes],
-      ...(provider.defaultModel ? { defaultModel: provider.defaultModel } : {}),
-    })),
-    projectCount: capabilities.projectCount,
-    observedAt: capabilities.observedAt,
-    ...(capabilities.error ? { error: capabilities.error } : {}),
-  };
-}
-
-function sanitizeEntry(hostId: string, entry: PaseoNodeEntry): PaseoNodeEntry {
-  const capabilities = cloneCapabilities(entry.capabilities);
-  return {
-    hostId,
-    serverId: entry.serverId,
-    name: sanitizeClientPaseoHostName(entry.name, "Paseo host"),
-    status: entry.status,
-    enabled: Boolean(entry.enabled),
-    linkKind: "app-only",
-    ...(capabilities ? { capabilities } : {}),
-  };
-}
-
-function rebuildSnapshot(store: AppNodeStore): void {
-  store.snapshot = store.entries.size === 0
-    ? EMPTY
-    : Array.from(store.entries.values(), record => record.entry);
-}
-
-function notify(store: AppNodeStore): void {
-  for (const listener of [...store.listeners]) {
-    listener();
-  }
-}
-
-function subscribe(listener: () => void): () => void {
-  const store = getStore();
-  if (!store) return () => {};
-  store.listeners.add(listener);
-  return () => {
-    store.listeners.delete(listener);
-  };
-}
-
-export function registerAppNode(hostId: string, entry: PaseoNodeEntry): () => void {
-  if (!hostId) return () => {};
-  const store = getStore();
-  if (!store) return () => {};
-  const record: StoredAppNode = {
-    entry: sanitizeEntry(hostId, entry),
-    updatedAt: Date.now(),
-  };
-  store.entries.set(hostId, record);
-  rebuildSnapshot(store);
-  notify(store);
-  return () => {
-    if (store.entries.get(hostId) === record) {
-      store.entries.delete(hostId);
-      rebuildSnapshot(store);
-      notify(store);
-    }
-  };
-}
-
-export function listAppNodes(): PaseoNodeEntry[] {
-  return getStore()?.snapshot ?? EMPTY;
-}
-
+// The picker renders one installation at a time. Subscribe to Paseo's App directory
+// instead of inferring connected hosts from the lifetime of other plugin screens.
 export function useAppNodes(): PaseoNodeEntry[] {
-  return useSyncExternalStore(subscribe, listAppNodes, () => EMPTY);
+  const nodes: PaseoNodeEntry[] = [];
+  for (const { serverId, label, status } of useHosts()) {
+    const node = paseoNodeEntrySchema.safeParse({
+      serverId,
+      hostId: serverId,
+      name: sanitizeClientPaseoHostName(label, "Paseo host"),
+      status: status === "idle" ? "offline" : status,
+      enabled: status === "online",
+      linkKind: "app-only",
+    });
+    if (node.success) nodes.push(node.data);
+  }
+  return nodes;
+}
+
+export async function readAppCapabilities(serverId: string, signal: AbortSignal): Promise<PaseoNodeCapabilities> {
+  let expired = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      expired = true;
+      reject(new Error("Capabilities unavailable"));
+    }, CAPABILITY_TIMEOUT_MS);
+  });
+  async function inspect() {
+    // This handle is shared within the installation. Paseo owns its lifetime.
+    const api = getPaseoClient(serverId);
+    const directory = await api.hosts.list();
+    if (expired || signal.aborted || directory.self?.serverId !== serverId) {
+      throw new Error("Unverified Paseo host");
+    }
+    const [snapshot, projects] = await Promise.all([api.providers.snapshot(), api.projects.list()]);
+    return {
+      providers: snapshotProviders(snapshot.entries),
+      projectCount: Math.min(10_000, projects.projects.length),
+      observedAt: Date.now(),
+    };
+  }
+  try {
+    return await Promise.race([inspect(), timeout]);
+  } catch {
+    // Connection errors can include transport addresses. Keep them out of the query cache.
+    throw new Error("Capabilities unavailable");
+  } finally {
+    clearTimeout(timer);
+  }
 }

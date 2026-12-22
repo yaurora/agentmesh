@@ -5,7 +5,7 @@ import type { Run } from "../shared/events";
 
 type Task = Run["tasks"][number];
 type Theme = PluginSurfaceProps["theme"];
-export type ViewMode = "Team" | "Machines" | "Dependencies";
+export type ViewMode = "Tasks" | "Machines" | "Dependencies";
 export type Filter = "All" | "Working" | "Attention" | "Ready" | "Done";
 
 export function coverage(task: Task) {
@@ -59,7 +59,7 @@ function stages(tasks: Task[]) {
   return groups;
 }
 
-export function TeamGraph({ run, machineNames, stale, theme, layout, mode, filter, selection, select, narrow, navigation, inlineDetails }: Props) {
+export function ExecutionGraph({ run, machineNames, stale, theme, layout, mode, filter, selection, select, narrow, navigation, inlineDetails }: Props) {
   const { colors } = theme;
   const lead = useAgent(run.lead, agent => agent.title);
   const detail = { fontSize: theme.fontSize?.sm ?? 12, color: colors.foregroundMuted };
@@ -135,7 +135,7 @@ export function TeamGraph({ run, machineNames, stale, theme, layout, mode, filte
   const idleRow = (member: Run["members"][number]) => <View key={member.id} style={{ ...stack, padding: 10 }}>
     <Icon name="Moon" size={14} color={detail.color} />
     <Text style={detail}>{member.role} · Idle</Text>
-    {mode === "Team" && <Text style={{ ...detail, flexShrink: 1 }}>{display(member.peerId)}</Text>}
+    {mode === "Tasks" && <Text style={{ ...detail, flexShrink: 1 }}>{display(member.peerId)}</Text>}
   </View>;
   if (mode === "Machines") {
     const peers = new Set([...visible.map(machine), ...idle.map(m => m.peerId)]);
@@ -199,7 +199,7 @@ export function TeamGraph({ run, machineNames, stale, theme, layout, mode, filte
         <Icon name="Workflow" color={colors.accentForeground} size={19} />
       </View>
       <View style={{ flexShrink: 1, gap: 3 }}>
-        <Text style={title} numberOfLines={1}>Team lead · {lead || run.lead}</Text>
+        <Text style={title} numberOfLines={1}>Caller · {lead || run.lead}</Text>
         <Text style={detail} numberOfLines={1}>{display(run.owner)}</Text>
       </View>
       {!stale && navigation && <Pressable accessibilityRole="button" accessibilityLabel="Open lead conversation"

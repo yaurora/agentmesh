@@ -37,12 +37,11 @@ const run = z.object({
     projectId: z.string(), digest: z.string(), head: z.string().optional(), consumers: z.array(z.string()),
     inputs: z.array(z.object({ taskId: z.string(), head: z.string() })),
   })).optional(),
-  team: z.object({ id: z.string(), name: z.string(), leadMemberId: z.string().optional() }).optional(),
   schedule: z.object({
     proposal: z.literal(true).optional(), source: z.string(), digest: z.string(), maxParallel: z.number(),
     requirements: z.array(z.object({ id: z.string(), text: z.string(), criteria: z.array(z.string()) })) }).optional(),
   workspaceId: z.string().nullable(), total: z.number(), completed: z.number(),
-  members: z.array(z.object({ id: z.string(), rosterId: z.string().optional(), role: z.string(), peerId: z.string(), service: z.string().optional(), provider: z.string().optional() })),
+  members: z.array(z.object({ id: z.string(), role: z.string(), peerId: z.string(), service: z.string().optional(), provider: z.string().optional() })),
   tasks: z.array(z.object({
     id: z.string(), memberId: z.string(), projectId: z.string(), parentId: z.string().optional(),
     assignmentRevision: z.int().positive().optional(), protocol: z.enum(["mcp","a2a"]).optional(), meshTaskId: z.string().optional(), agentId: z.string().optional(), confirmedProvider: z.string().optional(),
@@ -136,12 +135,11 @@ export const createRunRpc = defineRpc({
     title, lead: identifier,
     assignments: z.array(z.strictObject({
       peerId: identifier, service: identifier, projectId: identifier, role: title, title,
-      roster: z.strictObject({ teamId: identifier, revision: z.string().min(1).max(128), memberId: identifier }).optional(),
       baseCommit: commitId.optional(),
       workReceipts: z.array(z.uuid()).max(64).optional(),
       writes: writePaths.optional(), contracts: resources.optional(),
-      provider: identifier.optional(), parentId: identifier.optional(), requires: z.array(identifier),
-    })).min(1).max(64),
+      provider: identifier.optional(), requires: z.array(identifier).max(0),
+    })).length(1),
   }),
   output: z.object({ id: z.uuid() }),
 });

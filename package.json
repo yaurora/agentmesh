@@ -1,6 +1,6 @@
 {
   "name": "@agentmesh/paseo",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Discover Paseo Connected Hosts and inspect available agent capabilities. Google AgentMesh is optional.",
   "files": [
     "OVERVIEW.md",

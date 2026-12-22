@@ -1,8 +1,12 @@
-Agent Mesh uses Paseo Native by default. It shows the selected Paseo daemon and its Connected Hosts on Windows, Linux, Docker and macOS. You can inspect machines without setting up an extra network.
+Agent Mesh uses Paseo Native by default. It shows the hosts in your Paseo app alongside the selected daemon’s Connected Hosts on Windows, Linux, Docker and macOS.
 
 ## How it works
 
-Open **Overview** or **Machines** to check host status and available providers. A machine visible through the app can have a disabled background connection. Being online grants no repository access or permission to run tasks.
+Open **Machines** on one host. Agent Mesh automatically uses existing Paseo connections to check online hosts’ providers and project counts. Changes in the app’s host list appear without switching hosts. A host with different names in the two lists appears once when the server IDs match.
+
+**App connected** means the open app supplies the connection. **Daemon linked** means the selected daemon has a saved connection. Its status can be offline or disabled even while the app is connected. Run checks and agent discovery read the selected daemon’s directory only. Being online grants no repository access or permission to run tasks.
+
+The plugin opens directly on the machine map. Select a host to inspect its route, identity and capabilities. A solid line represents an online daemon link. A dotted line uses the open app. Select a provider for reported models and modes. Renaming a machine changes its label on this device only.
 
 ### Optional Google AgentMesh features
 
@@ -10,7 +14,7 @@ The plugin talks to the local mesh node. The node routes requests to a peer, whe
 
 The Mesh screen lists egress destinations for discovery only. Seeing a hostname grants no access.
 
-Teams keeps Plan, Live and Result together. Review scheduled plans before releasing ready tasks. In Live, select a worker to inspect reported progress, recent shared replies, requests and available model usage. In Result, review the checks and authorized committed changes for the exact candidate. Reviewing evidence grants no publication rights.
+When the network is ready, **Tasks** lets you send one authorized assignment or review an existing attempt, including its progress, evidence and recovery options. Team management belongs to the caller. The plugin leaves prior team files untouched.
 
 Checkpoint recovery is off by default. A portable mapping allows source files to leave the worker. Configure matching grants only for trusted peers and repositories. Confirm a replacement only after checking that the original worker stopped and reconciling any external actions.
 
@@ -20,7 +24,7 @@ On Paseo 0.21.3 or later, select your host and open **Settings → Plugins**. En
 
 For each upgrade, review the change under **Settings → Plugins** on that host. Approve it there or decline to keep your existing build. Updating in place keeps settings and project grants. **Advanced → Check for updates** in Agent Mesh settings shows the installed and offered Git revisions separately from the running build’s source revision. If the check says **unknown**, reconnect and check the Git source in Paseo.
 
-The default connection uses Paseo directly. You do not need a Google node, additional credentials, a bridge port or another container. If no other hosts appear, check the selected daemon’s Connected Hosts in Paseo.
+The default connection uses Paseo directly. You do not need a Google node, additional credentials, a bridge port or another container.
 
 The plugin adds mesh tools and discovery instructions to eligible agent sessions. Installation grants no project access and publishes no remote execution service. Use **Settings → Advanced → Run checks** to see the connection state.
 
@@ -40,7 +44,7 @@ Raw MCP access and native host pairing are optional. Agents run on each machine'
 
 ## Data and limits
 
-When Mesh opens, connected hosts in the same Paseo app can exchange peer and server IDs, host labels and service names for discovery. This exchange excludes credentials and pairing links.
+Paseo Native combines the open app's host list with the selected daemon's directory on this device. It does not copy the app's directory to other daemons. The optional Google integration can exchange peer and server IDs, host labels and service names for discovery. This exchange excludes credentials and pairing links.
 
 Prompts, tool results, task summaries, permission requests and Git information may travel to the selected peer and the configured agent providers. The daemon keeps task records locally. Never put credentials in prompts, service descriptions or project labels.
 
@@ -48,8 +52,6 @@ Prompts, tool results, task summaries, permission requests and Git information m
 
 Remote actions require a ready mesh and a trusted caller identity at the receiving bridge. A node that does not forward verified caller identity cannot authorize those actions. Discovery alone grants no project access.
 
-In Machines, select another machine and choose **Connect**. Pick **Ask before each task** or **Run tasks without asking**, and optionally share projects. The other owner gets a notification and accepts or declines. Accepting can share their projects too, and projects with the same Git repository are preselected. The trust level applies in both directions. Each pair of machines keeps its own list of shared projects.
+In **Machines**, select a peer and choose **Connect** and **Send request**. The other owner can accept or decline. Connecting shares no projects. Matching Git repositories grant no access.
 
-**Run tasks without asking** starts Codex with Full Access in shared projects. Full Access removes per-tool prompts, and its commands can reach files outside that project and the network. Either owner can lower the level, change their shared projects or disconnect at any time. Raising the level needs a new connection. Disconnecting blocks new tasks. Stop existing workers separately.
-
-Connecting machines requires membership in the same mesh and approval for the work they will share.
+Project overview manages **Read repository** and **Run tasks** separately. The receiving host checks its own policy and executor availability before starting work. Disconnecting blocks new tasks. Existing workers must be stopped separately.

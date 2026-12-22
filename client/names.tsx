@@ -14,6 +14,29 @@ const names = defineSettings({
   })).default([]) }),
 });
 
+// Paseo server IDs and Google peer IDs are independent, even on the same device.
+const paseoNames = defineSettings({
+  id: "paseo-machine-names", scope: "device", version: 1,
+  schema: z.strictObject({ entries: z.array(z.strictObject({
+    serverId: z.string().regex(/^[\w-][\w.-]{0,127}$/), name: alias,
+  })).default([]) }),
+});
+
+export function usePaseoNames() {
+  const settings = useSettings(paseoNames);
+  const entries = settings.status === "ready" ? settings.values.entries ?? [] : [];
+  return {
+    aliases: new Map(entries.map(item => [item.serverId, item.name])),
+    saving: settings.saving,
+    async save(serverId: string, name?: string) {
+      if (settings.status !== "ready" || settings.saving) return false;
+      const next = entries.filter(item => item.serverId !== serverId);
+      if (name) next.push({ serverId, name });
+      return settings.save({ entries: next }, settings.revision);
+    },
+  };
+}
+
 export function useNames() {
   const settings = useSettings(names);
   const entries = settings.status === "ready" ? settings.values.entries ?? [] : [];
@@ -29,21 +52,21 @@ export function useNames() {
   };
 }
 
-export function RenameMachine({ theme, peerId, reported, preferences }: {
-  theme: Theme; peerId: string; reported: string; preferences: ReturnType<typeof useNames>;
+export function RenameMachine({ theme, machineId, reported, preferences }: {
+  theme: Theme; machineId: string; reported: string; preferences: ReturnType<typeof useNames>;
 }) {
   const [draft, edit] = useState<string>();
   const [error, fail] = useState(false);
-  const current = preferences.aliases.get(peerId);
+  const current = preferences.aliases.get(machineId);
   const style = { color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 13 };
   const parsed = alias.safeParse(draft);
   async function save(value?: string) {
-    const ok = await preferences.save(peerId, value);
+    const ok = await preferences.save(machineId, value);
     fail(!ok);
     if (ok) edit(undefined);
   }
   return <View style={{ gap: 6 }}>
-    {(current || draft !== undefined) && <Text selectable style={style}>Reported name · {reported} · {peerId}</Text>}
+    {(current || draft !== undefined) && <Text selectable style={style}>Reported name · {reported} · {machineId}</Text>}
     {draft === undefined ? <PulseButton compact theme={theme} label="Rename machine" icon="Pencil"
       onPress={() => { fail(false); edit(current ?? reported); }} /> : <>
       <Text style={style}>Friendly name · Only on this device</Text>
