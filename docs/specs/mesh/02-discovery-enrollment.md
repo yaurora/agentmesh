@@ -2,6 +2,8 @@
 
 [Modular Map](README.md) · [PRD §4 FR-1.3](../../product/prd.md#fr-1-reusable-mesh-core-agentmeshcore--hostruntimeadapter) · [PRD §4 FR-8.3](../../product/prd.md#fr-8-setup-config-generation--diagnostics)
 
+> **ADR-0016 scope note (2026-12-20):** For Paseo-native discovery ([`PN-01`](../paseo-native-mesh.md)), mandatory `google/agentmesh` Hub/Router startup and extra owner-enrollment steps are retired by [ADR-0016](../../adr/0016-paseo-native-mesh-and-agent-teams.md). `MS02` remains binding for the legacy/non-Paseo (`acp://`/`a2a://`) track.
+
 ## Responsibilities
 
 - Keep unauthenticated Paseo host presence strictly separate from authenticated `google/agentmesh` service discovery.

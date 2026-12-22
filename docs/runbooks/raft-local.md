@@ -1,4 +1,6 @@
-# MS08 local Raft validation
+# MS08 local Raft validation *(Historical — Superseded by ADR-0016)*
+
+> **Historical / Superseded (2026-12-20):** [ADR-0016](../adr/0016-paseo-native-mesh-and-agent-teams.md) superseded [ADR-0014](../adr/0014-fixed-raft-quorum-for-class-a-failover.md) (`etcd v3` three-voter Raft). This runbook documents an isolated historical development harness only and is **not** an active onboarding, deployment, or release gate. No `etcd` cluster is required or approved for deployment.
 
 This is an isolated development test for [ADR-0014](../adr/0014-fixed-raft-quorum-for-class-a-failover.md). It does not configure the owner's machines, install a plugin or authorize publication.
 

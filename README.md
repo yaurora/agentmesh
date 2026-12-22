@@ -4,6 +4,8 @@ Zero-trust distributed execution and collaboration network for AI agents in **Pa
 
 Agent Mesh discovers eligible machines, runs authorized tasks and returns results even when work needs to move between hosts. Teams are optional. [Product scope](docs/adr/0013-mesh-product-boundary.md) assigns project knowledge and SDLC decisions to SpecWeft. Mesh works independently.
 
+**Paseo-native discovery on this branch.** Open **Machines** to inspect the selected daemon's Connected Hosts and hosts visible in other mounted Paseo views. Discovery works without a Hub or etcd. An App connection can coexist with a disabled background route. Neither grants repository access or execution. [PN-01–04](docs/specs/paseo-native-mesh.md) separates local discovery evidence from the planned repository registry, automatic cloning and team delegation.
+
 The [final Pulse Mesh design](docs/design/README.md) is the UI source of truth. Open **Mesh tasks** in Paseo Explorer to inspect work in the current workspace.
 
 **Continuity today.** The [two-Mac test](docs/architecture/design.md#step-1d-live-two-mac-chaos-evidence-2026-12-17) demonstrated automatic worker takeover while the Delivery Anchor remained online. The current Anchor holds the authoritative task record and Git milestones. Losing its host blocks automatic reassignment. The [decentralization goal](docs/adr/0012-delivery-anchor-and-autonomous-failover.md) includes losing the machine that created the network and stored progress.
@@ -14,7 +16,7 @@ The mid-run experiment protects one isolated coding task. Each milestone automat
 
 > **Development status** — The workspace includes discovery, MCP and A2A delegation, task tracking, permission forwarding, native pairing and standalone packaging. Local contract tests use simulated hosts. [Two Macs on one LAN](docs/architecture/design.md#two-mac-relay-validation) passed the #3 transport and Paseo prompt checks via a router relay. [Release checks (#17)](docs/architecture/design.md#two-mac-release-checks-for-17) confirmed live delegation, remote permission denial, wakeups, A2A and native relay pairing. Direct Tailscale pairing, human visual sign-off, separate-NAT validation and live Windows ACL checks remain open.
 >
-> **Task delegation requires the [peer-binding patch](docs/architecture/design.md#peer-bound-task-credentials)** on the issuing and serving nodes. Stock discovery remains available. The pinned stock node rejects the new task token request, so delegated MCP and A2A calls stop before dispatch.
+> **Legacy MCP and A2A delegation requires the [peer-binding patch](docs/architecture/design.md#peer-bound-task-credentials)** on the issuing and serving nodes. Stock discovery remains available. The pinned stock node rejects the new task token request, so delegated MCP and A2A calls stop before dispatch.
 >
 > **Before exposing remote execution or pairing**, verify on a real mesh that the node authenticates both backend routes, strips any caller-supplied `X-Peer-Id` and forwards only the authenticated peer ID. The backend bearer proves access to the local bridge. It cannot identify an individual remote peer. Until verified, keep the bridge unpublished, project access empty and pairing off.
 
@@ -95,6 +97,8 @@ To find advertised egress destinations, use `mesh_discover_peers` with `{"type":
 
 - [End-to-end product specifications](docs/specs/mesh/README.md) — Follow a project from first enrollment to verified delivery. Each module describes its handoff, failure behavior and acceptance checks. These are targets. See the [acceptance index](docs/specs/acceptance.md) for evidence requirements.
 
+- [Remote Git design and SDK evidence](docs/architecture/owner-workflow.md#proposed-target-scoped-remote-git-design-adr-0016--pn-02) — How the selected host would prepare its own checkout and which headless operations still need verification.
+
 - [Implementation gaps at `0d319bc`](docs/architecture/implementation-gaps.md) — Source, harness and release evidence by acceptance criterion.
 
 - [Product acceptance criteria and traceability](docs/specs/acceptance.md) — Existing requirements and stories mapped to [Gherkin scenarios](docs/specs/bdd/) and independent evidence gates.
@@ -123,4 +127,6 @@ To find advertised egress destinations, use `mesh_discover_peers` with `{"type":
   - [ADR-0010 — Run agents on each machine's own providers](docs/adr/0010-machine-native-providers.md)
   - [ADR-0011 — Hub-free collaboration through Paseo (rejected / superseded by ADR-0012)](docs/adr/0011-hub-free-paseo-collaboration.md)
   - [ADR-0012 — Delivery Anchor and autonomous lease-fenced failover](docs/adr/0012-delivery-anchor-and-autonomous-failover.md)
+  - [ADR-0013 — Distributed execution scope](docs/adr/0013-mesh-product-boundary.md)
+  - [ADR-0016 — Paseo-native discovery, repositories and teams](docs/adr/0016-paseo-native-mesh-and-agent-teams.md)
 - [Agent Context (`AGENTS.md`)](AGENTS.md) — Repo navigation and working rules for coding agents (Antigravity, Codex).

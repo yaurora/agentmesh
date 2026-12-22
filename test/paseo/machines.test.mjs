@@ -30,6 +30,10 @@ async function render(t, invoke, compact = false, settings) {
       useRpc: contract => async input => {
         const args = contract.input.parse(input);
         if (contract.name === "mesh.paseo-hosts") return contract.output.parse({ observedAt: Date.now(), total: 0, hosts: [] });
+        if (contract.name === "mesh.paseo-nodes") {
+          const self = { serverId: "srv_local", name: "Laptop", status: "online", enabled: true, linkKind: "self" };
+          return contract.output.parse({ observedAt: Date.now(), total: 0, self, nodes: [self] });
+        }
         return contract.output.parse(await invoke(contract.name, args));
       },
     },

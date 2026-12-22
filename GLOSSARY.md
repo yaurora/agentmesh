@@ -1,21 +1,24 @@
 # Glossary
 
-Agent Mesh runs persistent agent teams across one owner's machines. These terms separate machines, teams, what a team records and what may actually be done.
+Agent Mesh runs individual tasks and optional persistent teams across one owner's machines. These terms separate discovery, project access and execution authority.
 
 ## Language
 
 ### Machines
 
 **Mesh machine**:
-An enrolled Paseo host running Agent Mesh whose identity has been verified through app introduction. The relationship permits machine discovery. Project access, execution and external writes require their own grants. See [ADR-0009](docs/adr/0009-app-introduced-machines.md).
+A machine available to Agent Mesh. Under [ADR-0016](docs/adr/0016-paseo-native-mesh-and-agent-teams.md), Paseo authenticates the owner's hosts. A resolved `serverId` identifies a Paseo host across views. Names and registration handles cannot substitute for it. Project access, execution and external writes require their own grants.
 _Avoid_: Peer (for this meaning), connected machine, trusted machine
+
+**Daemon-linked and App-only**:
+A daemon-linked host has a registration on the selected daemon. Its background route can be offline or disabled even while the App sees the same host. An App-only host is visible through a mounted App view without a matching daemon registration. Neither observation authorizes work.
 
 **Capability manifest**:
 What a mesh machine declares it can offer: providers and models, tools, skills, hardware and the repositories it has bound.
 _Avoid_: Labels, profile
 
 **Enrollment**:
-Admission of a node to a Google AgentMesh network. The node proves possession of its key and receives a credential bound to that key. A host listed in Paseo can still be awaiting [enrollment](docs/specs/mesh/02-discovery-enrollment.md).
+Admission of a node to a Google AgentMesh network. The node proves possession of its key and receives a credential bound to that key. [Enrollment](docs/specs/mesh/02-discovery-enrollment.md) applies to that transport. Paseo-native discovery uses Paseo's existing authenticated connection.
 
 ### Teams
 
@@ -29,7 +32,7 @@ _Avoid_: Agent (for this meaning), role session
 
 **Lead**:
 The team member that receives the goal, assigns tasks and reviews results. Leading grants no execution authority.
-_Avoid_: Orchestrator, manager
+The [Paseo-native Orchestrator](docs/specs/paseo-native-mesh.md) delegates tasks to role sessions. A role label alone never identifies an authorized attempt.
 
 **Session**:
 One running agent acting for a team member on one machine with one provider, working in its own worktree.
@@ -58,7 +61,7 @@ One authorized execution or verification of a task by a specific worker. A repla
 ### Repositories
 
 **Repository ID**:
-The machine-independent identity of a project, taken from its normalized Git remote rather than its local path.
+For Git-managed projects, the normalized fingerprint of a validated Git remote. A local-only folder has an opaque `local/<id>` until promotion. Matching an ID never grants access.
 _Avoid_: Project path, project name
 
 **Project instructions**:
@@ -82,6 +85,9 @@ A team-state record suggesting who should perform a task. Competing proposals co
 _Avoid_: Assignment, claim
 
 ### Authority
+
+**Repository node authorization**:
+The owner's permitted operations for a repository on a specific node. Sharing read access alone cannot start a worker. The receiver enforces current permissions even when a sender has an older copy.
 
 **Execution authority**:
 Permission to perform a specific action within an approved scope. It does not follow from access to team records or from a report line.

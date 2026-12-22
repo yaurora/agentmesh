@@ -14,6 +14,7 @@ import {
 import { discovery, discoveryStatus } from "./server/discovery";
 import { registerTrust } from "./server/trust";
 import { registerMachines } from "./server/machines";
+import { registerPaseoNodes } from "./server/paseo-nodes";
 import { registerProjects } from "./server/projects";
 import { registerTeams } from "./server/teams";
 import { peersRpc, statusRpc } from "./shared/discovery";
@@ -74,6 +75,7 @@ export default function contribute(server: PluginServerContext) {
   const runtime = registerBridge(server);
   const stopTrust = registerTrust(server, runtime);
   const stopMachines = registerMachines(server, runtime);
+  registerPaseoNodes(server);
   registerProjects(server, runtime);
   registerTeams(server, runtime);
   registerQuality(server, runtime);

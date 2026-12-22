@@ -2,6 +2,8 @@
 
 [Modular Map](README.md) · [PRD §4 FR-7.1](../../product/prd.md#fr-7-security-policy--trust-boundaries) · [PRD §4 FR-8.3](../../product/prd.md#fr-8-setup-config-generation--diagnostics) · [PRD §5](../../product/prd.md#5-non-functional-requirements)
 
+> **ADR-0016 scope note (2026-12-20):** The `google/agentmesh` control-plane/router contract below (`agentmesh-one`, `/mesh/` router attachment, `503` vs. `502`, `#85` node roaming) applies to the **legacy/non-Paseo `google/agentmesh` transport** only. Paseo-native discovery and capability inspection run over Paseo Connected Hosts and App multi-host visibility (`PN-01` in [`paseo-native-mesh.md`](../paseo-native-mesh.md)).
+
 ## Responsibilities
 
 - Maintain authenticated P2P and NAT-traversed relay connectivity across ordinary consumer NATs and carrier networks.

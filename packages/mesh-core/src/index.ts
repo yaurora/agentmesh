@@ -23,6 +23,7 @@ export * from "./delivery/quality.js";
 export * from "./delivery/integration.js";
 export * from "./delivery/placement.js";
 export * from "./delivery/manifest.js";
+export * from "./delivery/paseo-nodes.js";
 export * from "./delivery/teams.js";
 export * from "./delivery/admission.js";
 export * from "./delivery/coordination.js";

@@ -1,5 +1,7 @@
 # Step 2D Live Two-Mac Chaos & Visual Acceptance Runbook (`#82`, `#83`, `#84`, `#55`, `#56`)
 
+> **Scope Note (2026-12-20):** This runbook covers the optional/legacy `google/agentmesh` Delivery Anchor track and is **not** a mandatory startup or onboarding gate for Paseo-native [ADR-0016](../adr/0016-paseo-native-mesh-and-agent-teams.md).
+
 > **Target Runbook — Live two-Mac execution pending (not yet live-verified).**
 > Passing the local Seam 1 contract suite (`test/step2d.test.mjs`, `13/13`) validates script and protocol wiring against an in-memory harness only; it **never** counts as live V1–V7 or `#55` Paseo Cockpit UI acceptance evidence.
 

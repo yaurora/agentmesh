@@ -10,7 +10,7 @@ import { AddProject, ProjectOverview } from "./projects";
 import { Teams } from "./teams";
 import { machineName } from "./machines";
 import { useNames } from "./names";
-import { PaseoHosts } from "./paseo-hosts";
+import { PaseoNodesView } from "./paseo-nodes";
 import { MachineMap } from "./machine-map";
 import { MeshSettingsScreen } from "./settings";
 import { RunEditor, type Target } from "./run-editor";
@@ -164,6 +164,7 @@ function Dashboard(props: PluginScreenProps) {
         {ready && <PulseButton theme={theme} icon="Plus" label="Add project" primary compact onPress={() => viewProject({ mode: "add" })} />}
       </View>}
 
+      {tab === "Machines" && <PaseoNodesView host={host} theme={theme} layout={layout} />}
       {privateNetwork && (tab === "Overview" || tab === "Machines") &&
         <Text style={detail}>Private network ready on this computer. Mesh execution is local only.</Text>}
       {tab === "Machines" && ready && <>
@@ -180,12 +181,13 @@ function Dashboard(props: PluginScreenProps) {
         <Text style={title}>{failed ? "Mesh unavailable" : "Looking for machines…"}</Text>
         <Text style={detail}>{isError ? "Check the Paseo host connection." : error?.message ?? "Reading the latest mesh status…"}</Text>
         {error && failed && <Text selectable style={detail}>{error.code} {error.status}</Text>}
-        {tab === "Overview" && failed && <PulseButton theme={theme} compact label="View Paseo hosts" onPress={() => switchTo("Machines")} />}
-        {failed && <PulseButton theme={theme} compact primary label="Open settings" onPress={() => switchTo("Settings")} />}
-        <PulseButton theme={theme} compact label={isFetching ? "Refreshing…" : "Refresh"} onPress={() => void refetch()} />
+        <View style={row}>
+          {tab === "Overview" && failed && <PulseButton theme={theme} compact label="View Paseo hosts" onPress={() => switchTo("Machines")} />}
+          {failed && <PulseButton theme={theme} compact primary label="Open settings" onPress={() => switchTo("Settings")} />}
+          <PulseButton theme={theme} compact label={isFetching ? "Refreshing…" : "Refresh"} onPress={() => void refetch()} />
+        </View>
       </AccentCard>}
 
-      {tab === "Machines" && <PaseoHosts host={host} theme={theme} />}
       {tab === "Overview" && !projectView && <CockpitScreen {...props} initialGoalId={routedGoal} initialEscalationId={routedEscalation} openSettings={() => switchTo("Settings")} />}
 
       {tab === "Machines" && work.length > 0 && <View style={card}>
@@ -318,12 +320,12 @@ function Dashboard(props: PluginScreenProps) {
       </>}
 
       {tab === "Teams" && <>
-        {!ready && <Text style={detail}>Discovery unavailable. Check Machines to restore access.</Text>}
+        {!ready && <Text style={detail}>Discovery unavailable · Paseo nodes remain active.</Text>}
         {unavailable ? <View style={card}>
           <Text style={title}>This attempt is no longer current or access is unavailable.</Text>
           {current && <PulseButton theme={theme} compact label="View current assignment" onPress={() => openTeam(focus.run, focus.task)} />}
           <PulseButton theme={theme} compact label="Open Teams" onPress={() => openTeam()} />
-        </View> : <Teams create={mutatingLocked ? undefined : () => plan({ peerId: "", service: "" })} {...props} runs={live.runs} stale={staleStream || !ready}
+        </View> : <Teams create={mutatingLocked ? undefined : () => plan({ peerId: "", service: "" })} {...props} runs={live.runs} stale={staleStream}
           machineIds={relationships?.members?.filter(m => !m.disconnected &&
             peers.some(p => p.peerId === m.peerId && p.services.some(s => s.type === "mcp" && s.name === m.service))).map(m => m.peerId)}
           machineNames={names} returnToLive={focus.origin} remember={(run, task, origin) => select({ run, task,

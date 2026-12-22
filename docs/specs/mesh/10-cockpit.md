@@ -9,7 +9,7 @@
 - Show every run's live trajectory, current durability state (`saved`, `synced`, `recoverable`, `verified`, `delivered`), plain-language failure/pause reason, and concrete actionable next step (recovery guidance on runtime, policy, router, lease, or verification blockers).
 - Keep Cockpit strictly free of secret material (tokens, private keys, `.env` secrets, raw internal IPs).
 - Preserve remote delivery progress, inbox items, and pending reviews transparently when Paseo Desktop or Mobile closes and reopens.
-- Communicate honest host-topology expectations across `1`-node, `2`-node, and the approved [ADR-0014](../../adr/0014-fixed-raft-quorum-for-class-a-failover.md) fixed 2-of-3 physical Raft cohort (MacBook, Windows, NAS via `etcd v3` over Tailscale mTLS for MS08 Class A only, no deployment or live evidence yet) without overpromising unavailable failover.
+- Communicate honest host-topology expectations across `1`-node, `2`-node, and multi-host topologies without overpromising unavailable failover (*[ADR-0014](../../adr/0014-fixed-raft-quorum-for-class-a-failover.md)'s fixed 2-of-3 `etcd v3` cohort is historical and superseded by [ADR-0016](../../adr/0016-paseo-native-mesh-and-agent-teams.md)*).
 
 ### Task-scoped recovery evidence
 
@@ -42,7 +42,7 @@ When the selected daemon is reachable, distinguish registered host presence, the
 - **Topology honesty (`1`, `2`, `3+` hosts):**
   - *`1` node:* Local task runs with local worktree checks, explicit `saved` state only, and visible warning that no cross-host recovery exists.
   - *`2` nodes:* Supports distinct-peer verification (`09`) and Class A continuity when authoritative storage survives on the unaffected host, while warning truthfully that two-host partitions cannot prove exclusive autonomous takeover if the host holding creator/authority disappears.
-  - *`3` fixed voters ([ADR-0014](../../adr/0014-fixed-raft-quorum-for-class-a-failover.md)):* MacBook, Windows desktop, and Linux NAS run `etcd v3` over Tailscale mTLS for MS08 Class A failover only (no phone or extra container voting, not deployed or live-verified yet). Takeover requires `2 of 3` voters plus restore-eligible data and executor, a verified route, and elapsed grace, and one surviving vote blocks.
+  - *`3+` hosts:* Automatic Class A takeover stays blocked fail closed unless exclusive decision authority, restore-eligible independent data, an eligible executor, a verified route, and elapsed grace all hold. *(Historical note: [ADR-0014](../../adr/0014-fixed-raft-quorum-for-class-a-failover.md)'s fixed 2-of-3 `etcd v3` voter cohort was superseded by [ADR-0016](../../adr/0016-paseo-native-mesh-and-agent-teams.md); no `etcd` cluster is mandated.)*
 - **Zero secret surface:** Sanitized inspection renders digests, lengths, redacted refs, and public peer labels only.
 
 ## Module Handoff
