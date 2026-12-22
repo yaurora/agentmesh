@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate as flush } from "node:timers/promises";
 import { onlineManager } from "@tanstack/react-query";
-import { act } from "react";
+import { act, useSyncExternalStore } from "react";
 import { mergePaseoNodes } from "@agentmesh/core";
 import { mergeClientPaseoNodes } from "../../packages/paseo-plugin/shared/paseo-nodes.ts";
 import { clientHost, expectText, press, props, visible } from "./client-host.mjs";
@@ -22,6 +22,20 @@ function capabilities(provider, count) {
       { provider: "inactive", enabled: false, status: "ready", models: [], modes: [] },
     ] }) },
     projects: { list: async () => ({ projects: Array.from({ length: count }, () => ({ projectRootPath: "/CANARY" })) }) },
+  };
+}
+
+// The host picker mounts one selected screen. Its App directory changes independently.
+function appDirectory(initial, getPaseoClient = assert.fail) {
+  let hosts = initial;
+  const listeners = new Set();
+  const subscribe = listener => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  return {
+    sdk: { useHosts: () => useSyncExternalStore(subscribe, () => hosts), getPaseoClient },
+    update: next => act(async () => { hosts = next; listeners.forEach(listener => listener()); }),
   };
 }
 
@@ -217,9 +231,91 @@ test("PN-01: reversed duplicate ties agree across Core and client without granti
   assert.match(remote.name, /^Desk /);
 });
 
+test("PN-01: App-only probes check identity, isolate errors and reacquire the App API on refresh", async t => {
+  let recovered = false;
+  const borrowed = [], reads = [];
+  const app = appDirectory([
+    { serverId: "self", label: "Laptop", status: "online" },
+    { serverId: "worker", label: "Worker", status: "online" },
+    { serverId: "failure", label: "ssh://CANARY", status: "online" },
+    { serverId: "waiting", label: "Starting", status: "connecting" },
+    { serverId: "sleep", label: "Idle", status: "idle" },
+  ], id => {
+    borrowed.push(id);
+    if (id === "failure") throw new Error("ssh://CANARY");
+    return {
+      hosts: { list: async () => ({ self: { serverId: recovered ? id : "another-server" } }) },
+      get providers() { reads.push(id); return capabilities("workerProvider", 2).providers; },
+      projects: capabilities("workerProvider", 2).projects,
+    };
+  });
+  const server = await serverHost(t, null, { paseo: {
+    hosts: { list: async () => ({ self: { serverId: "self", label: "Laptop" }, hosts: [] }) },
+  } });
+  const ui = clientHost(t, server.rpc, app.sdk);
+  const view = await ui.render(ui.screens.get("mesh").Component, props(false));
+  await expectText(t, view, /Capabilities unavailable.*Capabilities unavailable/);
+  assert.doesNotMatch(visible(view), /CANARY|ssh:|workerProvider/);
+  assert.deepEqual(borrowed.splice(0).sort(), ["failure", "worker"]);
+  assert.deepEqual(reads, []);
+  recovered = true;
+  await press(view, "Refresh hosts");
+  await expectText(t, view, /Worker.*workerProvider.*2 projects/);
+  assert.deepEqual(borrowed.sort(), ["failure", "worker"]);
+  assert.deepEqual(reads, ["worker"]);
+  assert.match(visible(view), /Paseo host .*Capabilities unavailable/);
+  assert.doesNotMatch(visible(view), /CANARY|ssh:/);
+});
+
 for (const compact of [true, false]) {
+  test("PN-01: one selected screen follows four App hosts and borrows only online App-only clients · " + compact, async t => {
+    const appHosts = [
+      { serverId: "local", label: "Laptop", status: "online" },
+      { serverId: "relay", label: "Studio", status: "online" },
+      { serverId: "win", label: "Windows", status: "online" },
+      { serverId: "container", label: "Container", status: "online" },
+    ];
+    const borrowed = [];
+    const app = appDirectory(appHosts, id => {
+      borrowed.push(id);
+      return { ...capabilities(id + "Provider", 7), hosts: { list: async () => ({ self: { serverId: id } }) } };
+    });
+    const server = await serverHost(t, null, { paseo: {
+      ...capabilities("localProvider", 1),
+      hosts: {
+        list: async () => ({ self: { serverId: "local", label: "Laptop" }, hosts: [host("relay", "mac-a")] }),
+        client: async () => ({ ...capabilities("relayProvider", 6), async dispose() {} }),
+      },
+    } });
+    const ui = clientHost(t, server.rpc, app.sdk);
+    const view = await ui.render(ui.screens.get("mesh").Component, props(compact));
+    for (const tab of ["Overview", "Machines"]) {
+      if (tab === "Machines") await press(view, tab);
+      await expectText(t, view, /4 online/);
+      await expectText(t, view, /Container.*containerProvider \(2 models\).*7 projects/);
+      await expectText(t, view, /Windows.*winProvider \(2 models\).*7 projects/);
+      assert.match(visible(view), /mac-a/);
+      assert.match(visible(view), /Studio/);
+      assert.equal(visible(view).match(/Daemon linked/g)?.length, 1);
+      assert.equal(visible(view).match(/App connected/g)?.length, 2);
+      assert.doesNotMatch(visible(view), /CANARY|hidden|inactive/);
+      assert.deepEqual(borrowed.splice(0).sort(), ["container", "win"]);
+    }
+    await app.update([...appHosts.slice(0, 2), { ...appHosts[2], status: "offline" }]);
+    await expectText(t, view, /2 online/);
+    assert.match(visible(view), /Windows.*Unreachable/);
+    assert.doesNotMatch(visible(view), /Container|App connected|winProvider|7 projects/);
+    assert.deepEqual(borrowed, []);
+    await app.update(appHosts.slice(0, 3));
+    await expectText(t, view, /3 online.*Windows.*winProvider/);
+    assert.deepEqual(borrowed, ["win"]);
+    assert.deepEqual((await server.rpc("mesh.peers")).nodes.map(n => n.serverId), ["local", "relay"]);
+  });
+
   for (const status of ["offline", "disabled"]) {
     test("PN-01: App presence preserves " + status + " daemon route (" + (compact ? "compact" : "wide") + ")", async t => {
+      const borrowed = [];
+      const directory = appDirectory([], id => { borrowed.push(id); throw new Error("Unexpected App probe"); });
       async function mount(id, name, remote = []) {
         const self = { serverId: id, name, status: "online", enabled: true, linkKind: "self" };
         if (id === "remote") self.capabilities = {
@@ -229,7 +325,7 @@ for (const compact of [true, false]) {
           if (rpc === "mesh.peers") return { ready: false, peers: [] };
           assert.equal(rpc, "mesh.paseo-nodes");
           return { observedAt: Date.now(), self, nodes: [self, ...remote], total: remote.length };
-        });
+        }, directory.sdk);
         const view = await client.render(client.screens.get("mesh").Component,
           { ...props(compact), host: { id: "app-" + id, label: name } });
         await press(view, "Machines");
@@ -244,18 +340,26 @@ for (const compact of [true, false]) {
       await expectText(t, view, route);
       const app = await mount("remote", "App desktop");
       await expectText(t, app.view, /appProvider.*17 projects/);
+      await directory.update([{ serverId: "remote", label: "App desktop", status: "online" }]);
       await expectText(t, view, /App connected · Background route unavailable/);
       assert.match(visible(view), route);
       assert.match(visible(view), /1 online/);
       assert.doesNotMatch(visible(view), /App desktop|appProvider|17 projects/);
       await app.client.render(() => null, {});
+      assert.match(visible(view), /App connected · Background route unavailable/);
+      assert.deepEqual(borrowed, []);
+      await directory.update([]);
       assert.match(visible(view), route);
       assert.doesNotMatch(visible(view), /App connected|Background route unavailable/);
     });
   }
 
-  test("Machines merges mounted Paseo nodes by server ID without Mesh (" + (compact ? "compact" : "wide") + ")", async t => {
+  test("Machines follows the App directory across views by server ID without Mesh (" + (compact ? "compact" : "wide") + ")", async t => {
     let failed = false;
+    const laptop = { serverId: "first", label: "Laptop", status: "online" };
+    const directory = appDirectory([laptop], id => ({
+      ...capabilities("otherCodex", 4), hosts: { list: async () => ({ self: { serverId: id } }) },
+    }));
     async function mount(id, label, hosts) {
       const server = await serverHost(t, undefined, { paseo: {
         ...capabilities("codex", 2),
@@ -268,7 +372,7 @@ for (const compact of [true, false]) {
         if (name === "mesh.peers") return { ready: false, peers: [], error: { code: "UNREADY", message: "No hub" } };
         if (name === "mesh.paseo-nodes" && id === "first" && failed) throw new Error("ssh://CANARY");
         return server.rpc(name, input);
-      });
+      }, directory.sdk);
       const view = await client.render(client.screens.get("mesh").Component,
         { ...props(compact), host: { id: "app-" + id, label } });
       await press(view, "Machines");
@@ -279,12 +383,15 @@ for (const compact of [true, false]) {
     await expectText(t, view, /Daemon linked.*claude \(2 models\).*3 projects/);
     assert.match(visible(view), /codex \(2 models\).*2 projects/);
     assert.doesNotMatch(visible(view), /inactive|App connected/);
+    await directory.update([laptop, { serverId: "second", label: "Twin", status: "online" }]);
     const second = await mount("second", "Twin", [host("first", "Linked laptop")]);
     await expectText(t, view, /App connected/);
     assert.equal(visible(view).match(/\bTwin\b/g)?.length, 2);
     assert.match(visible(second.view), /Linked laptop.*Daemon linked/);
     assert.doesNotMatch(visible(second.view), /App connected/);
     await second.client.render(() => null, {});
+    assert.match(visible(view), /App connected.*otherCodex/);
+    await directory.update([laptop]);
     await expectText(t, view, /2 online/);
     assert.doesNotMatch(visible(view), /App connected/);
     assert.equal(visible(view).match(/\bTwin\b/g)?.length, 1);

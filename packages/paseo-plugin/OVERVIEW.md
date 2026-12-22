@@ -1,8 +1,10 @@
-Agent Mesh uses Paseo Native by default. It shows the selected Paseo daemon and its Connected Hosts on Windows, Linux, Docker and macOS. You can inspect machines without setting up an extra network.
+Agent Mesh uses Paseo Native by default. It shows the hosts in your Paseo app alongside the selected daemon’s Connected Hosts on Windows, Linux, Docker and macOS.
 
 ## How it works
 
-Open **Overview** or **Machines** to check host status and available providers. A machine visible through the app can have a disabled background connection. Being online grants no repository access or permission to run tasks.
+Open **Overview** or **Machines** on one host. Agent Mesh automatically uses existing Paseo connections to check online hosts’ providers and project counts. Changes in the app’s host list appear without switching hosts. A host with different names in the two lists appears once when the server IDs match.
+
+**App connected** means the open app supplies the connection. **Daemon linked** means the selected daemon has a saved connection. Its status can be offline or disabled even while the app is connected. Run checks and agent discovery read the selected daemon’s directory only. Being online grants no repository access or permission to run tasks.
 
 ### Optional Google AgentMesh features
 
@@ -20,7 +22,7 @@ On Paseo 0.21.3 or later, select your host and open **Settings → Plugins**. En
 
 For each upgrade, review the change under **Settings → Plugins** on that host. Approve it there or decline to keep your existing build. Updating in place keeps settings and project grants. **Advanced → Check for updates** in Agent Mesh settings shows the installed and offered Git revisions separately from the running build’s source revision. If the check says **unknown**, reconnect and check the Git source in Paseo.
 
-The default connection uses Paseo directly. You do not need a Google node, additional credentials, a bridge port or another container. If no other hosts appear, check the selected daemon’s Connected Hosts in Paseo.
+The default connection uses Paseo directly. You do not need a Google node, additional credentials, a bridge port or another container.
 
 The plugin adds mesh tools and discovery instructions to eligible agent sessions. Installation grants no project access and publishes no remote execution service. Use **Settings → Advanced → Run checks** to see the connection state.
 

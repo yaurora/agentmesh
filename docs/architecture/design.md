@@ -12,6 +12,8 @@
 
 **Startup boundary · 2026-12-22.** Paseo Native is the default across Windows, Linux, Docker and macOS. The server registers the directory handler independently. After reading host settings, the bridge exits before probing any Google profile unless explicitly selected under [PN-01](../specs/paseo-native-mesh.md). Native status, tool discovery and diagnostics read the caller’s directory. Only the capability view opens eligible routed clients. The native UI never treats a Paseo server ID as a Google peer or a repository grant. A failed optional connection is diagnosed separately and cannot replace the directory. This avoids startup failures from unrelated credential checks and bridge binds.
 
+**Foreground discovery.** The host picker mounts a selected installation. In 0.1.6, counting other mounted screens underreported the App directory. Overview and Machines now subscribe to `useHosts()` and merge those rows with `mesh.paseo-nodes` by `serverId`. An online App-only row borrows `getPaseoClient(serverId)`, checks the target’s self ID, then reads providers and project count. This uses the authenticated connection in the open App. The client never sends the App directory to the server. Matching daemon links retain their own status, permissions and capabilities, including denial or loss of the route. See [PN-01](../specs/paseo-native-mesh.md#24-app-multi-host-registry-clientapp-nodests).
+
 ---
 
 ## Architecture review before merge

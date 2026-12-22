@@ -22,7 +22,8 @@ export function entry(file, modules, platform = process.platform, arch = process
   if (ui) modules = {
     ...modules,
     "@getpaseo/plugin/client/ui": { Icon: "Icon", ProviderIcon: "ProviderIcon", TextInput: "TextInput", ...ui },
-    "@getpaseo/plugin/client": { useWorkspaceLayout: () => ({ open: denied }), useAgent: () => null, useSettings: () => ({ status: "loading" }), ...modules["@getpaseo/plugin/client"] },
+    "@getpaseo/plugin/client": { useWorkspaceLayout: () => ({ open: denied }), useAgent: () => null, useSettings: () => ({ status: "loading" }),
+      useHosts: () => [], getPaseoClient: denied, ...modules["@getpaseo/plugin/client"] },
   };
   const load = name => Object.hasOwn(modules, name) ? modules[name] : require(name);
   new Function("module", "require", result.outputFiles[0].text)(module, load);

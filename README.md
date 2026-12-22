@@ -1,10 +1,10 @@
 # Agent Mesh Bridge (`agentmesh`)
 
-**Paseo Native is the default.** Agent Mesh uses the selected daemon’s Connected Hosts on Windows, Linux, Docker and macOS. [Google AgentMesh](https://github.com/google/agentmesh) is an optional network for existing node, MCP and A2A integrations. See [ADR-0016](docs/adr/0016-paseo-native-mesh-and-agent-teams.md).
+**Paseo Native is the default.** Agent Mesh uses the open Paseo app and the selected daemon’s Connected Hosts on Windows, Linux, Docker and macOS. [Google AgentMesh](https://github.com/google/agentmesh) is an optional network for existing node, MCP and A2A integrations. See [ADR-0016](docs/adr/0016-paseo-native-mesh-and-agent-teams.md).
 
 Agent Mesh discovers eligible machines, runs authorized tasks and returns results even when work needs to move between hosts. Teams are optional. [Product scope](docs/adr/0013-mesh-product-boundary.md) assigns project knowledge and SDLC decisions to SpecWeft. Mesh works independently.
 
-**Paseo Native discovery.** Open **Machines** to inspect the selected daemon's Connected Hosts and hosts visible in other mounted Paseo views. Discovery works without a Hub or etcd. An App connection can coexist with a disabled background route. Neither grants repository access or execution. [PN-01–04](docs/specs/paseo-native-mesh.md) separates local discovery evidence from the planned repository registry, automatic cloning and team delegation.
+**Paseo Native discovery.** Open **Overview** or **Machines** once. The plugin automatically includes configured App hosts, reads online hosts’ capabilities over existing connections and merges matching daemon entries by server ID. **App connected** is a foreground connection. **Daemon linked** identifies a saved route on the selected daemon, whose status may differ. MCP discovery lists the daemon directory only. Neither connection grants repository access or execution. [PN-01–04](docs/specs/paseo-native-mesh.md) separates local discovery evidence from the planned repository registry, automatic cloning and team delegation.
 
 The [final Pulse Mesh design](docs/design/README.md) is the UI source of truth. Open **Mesh tasks** in Paseo Explorer to inspect work in the current workspace.
 

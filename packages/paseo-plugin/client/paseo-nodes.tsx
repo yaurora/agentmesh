@@ -1,7 +1,6 @@
-import { useEffect } from "react";
 import { Text, View } from "react-native";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { paseoHostLimit } from "../shared/machines";
 import {
   mergeClientPaseoNodes,
@@ -11,7 +10,7 @@ import {
   type PaseoNodeEntry,
   type PaseoNodeStatus,
 } from "../shared/paseo-nodes";
-import { registerAppNode, useAppNodes } from "./app-nodes";
+import { readAppCapabilities, useAppNodes } from "./app-nodes";
 import { PulseButton, StatusPill, type Theme, type Tone } from "./pulse";
 
 const nodeStatus: Record<PaseoNodeStatus, { label: string; tone: Tone }> = {
@@ -68,8 +67,26 @@ function NodeCapabilities({
     ) : (
       <Text style={detail}>No ready providers</Text>
     )}
-    <Text style={detail}>{capabilities.projectCount} projects</Text>
+    {!capabilities.error && <Text style={detail}>
+      {capabilities.projectCount} {capabilities.projectCount === 1 ? "project" : "projects"}
+    </Text>}
   </View>;
+}
+
+function AppCapabilities({ hostId, serverId, theme }: { hostId: string; serverId: string; theme: Theme }) {
+  const query = useQuery({
+    queryKey: ["agentmesh", hostId, "app-capabilities", serverId],
+    queryFn: ({ signal }) => readAppCapabilities(serverId, signal),
+    retry: false,
+    gcTime: 0,
+    refetchInterval: 10_000,
+  });
+  if (query.isError || query.isPaused || !query.data) {
+    return <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>
+      {query.isError || query.isPaused ? "Capabilities unavailable" : "Reading capabilities…"}
+    </Text>;
+  }
+  return <NodeCapabilities capabilities={query.data} theme={theme} />;
 }
 
 function remoteKey(node: PaseoNodeEntry, index: number): string {
@@ -82,6 +99,7 @@ export function PaseoNodesView({
   layout,
 }: Pick<PluginScreenProps, "host" | "theme" | "layout">) {
   const read = useRpc(paseoNodesRpc);
+  const client = useQueryClient();
   const query = useQuery({
     queryKey: ["agentmesh", host.id, paseoNodesRpc.name],
     queryFn: () => read({ includeCapabilities: true }),
@@ -91,37 +109,25 @@ export function PaseoNodesView({
   });
   const unavailable = query.isError || query.isPaused;
   const snapshot = unavailable ? undefined : query.data;
-  const selfNode = snapshot?.self;
-
-  useEffect(() => {
-    if (!selfNode) return;
-    return registerAppNode(host.id, {
-      ...selfNode,
-      hostId: host.id,
-      name: sanitizeClientPaseoHostName(host.label, selfNode.name),
-      linkKind: "app-only",
-      status: "online",
-      enabled: true,
-    });
-  }, [host.id, host.label, selfNode]);
-
   const appNodes = useAppNodes();
-  const otherAppNodes = appNodes.filter(node => node.hostId !== host.id);
-  const appServerIds = new Set(
-    otherAppNodes
+  const onlineAppNames = new Map(
+    appNodes
       .filter(node => node.serverId !== null && node.status === "online" && node.enabled)
-      .map(node => node.serverId as string),
+      .map(node => [node.serverId, node.name]),
   );
   const merged = snapshot
     ? mergeClientPaseoNodes({
         self: { ...snapshot.self, hostId: host.id },
         daemonHosts: snapshot.nodes.filter(node => node.linkKind !== "self"),
-        appHosts: otherAppNodes,
+        appHosts: appNodes,
       })
     : [];
   const selfEntry = merged[0];
-  const remoteNodes = merged.slice(1);
-  const onlineCount = merged.filter(node => node.status === "online" && node.enabled).length;
+  // Keep every selected daemon route within the existing host limit.
+  const appLimit = Math.max(0, paseoHostLimit - merged.filter(node => node.linkKind === "daemon-linked").length);
+  let appCount = 0;
+  const remoteNodes = merged.slice(1).filter(node => node.linkKind !== "app-only" || ++appCount <= appLimit);
+  const onlineCount = 1 + remoteNodes.filter(node => node.status === "online" && node.enabled).length;
   const source = sanitizeClientPaseoHostName(host.label, "Selected Paseo daemon");
 
   const { colors, fontSize } = theme;
@@ -162,7 +168,10 @@ export function PaseoNodesView({
         compact
         label="Refresh hosts"
         disabled={query.isFetching}
-        onPress={() => void query.refetch()}
+        onPress={() => {
+          void query.refetch();
+          void client.refetchQueries({ queryKey: ["agentmesh", host.id, "app-capabilities"], type: "active" });
+        }}
       />
     </View>
 
@@ -180,6 +189,9 @@ export function PaseoNodesView({
         <Text style={detail}>
           Showing the first {paseoHostLimit} of {snapshot.total} saved hosts.
         </Text>
+      )}
+      {appCount > appLimit && (
+        <Text style={detail}>Showing {appLimit} of {appCount} additional app hosts.</Text>
       )}
 
       <View style={nodeCard}>
@@ -208,8 +220,9 @@ export function PaseoNodesView({
           {remoteNodes.map((node, index) => {
             const daemonRouteUnavailable =
               node.linkKind === "daemon-linked" && (node.status !== "online" || !node.enabled);
-            const appVisibleOnDaemonRow =
-              daemonRouteUnavailable && node.serverId !== null && appServerIds.has(node.serverId);
+            const appName = onlineAppNames.get(node.serverId);
+            const appOnly = node.linkKind === "app-only";
+            const appOnline = appOnly && node.status === "online" && node.enabled;
             return (
               <View
                 key={remoteKey(node, index)}
@@ -227,20 +240,24 @@ export function PaseoNodesView({
                     <StatusPill
                       theme={theme}
                       tone={node.linkKind === "daemon-linked" ? "accent" : "neutral"}
-                      label={node.linkKind === "daemon-linked" ? "Daemon linked" : "App connected"}
+                      label={appOnly ? (appOnline ? "App connected" : "App host") : "Daemon linked"}
                     />
                   </View>
                 </View>
+                {!appOnly && !daemonRouteUnavailable && appName && appName !== node.name && (
+                  <Text style={detail}>In Paseo · {appName}</Text>
+                )}
                 {node.capabilities && (
                   <NodeCapabilities capabilities={node.capabilities} theme={theme} />
                 )}
-                {appVisibleOnDaemonRow && (
+                {appOnline && node.serverId && (
+                  <AppCapabilities hostId={host.id} serverId={node.serverId} theme={theme} />
+                )}
+                {daemonRouteUnavailable && appName && (
                   <Text style={detail}>App connected · Background route unavailable</Text>
                 )}
-                {node.linkKind === "app-only" && (
-                  <Text style={detail}>
-                    Connected via Paseo App. Link in Paseo Connected Hosts for phone-off handoff.
-                  </Text>
+                {appOnly && (
+                  <Text style={detail}>App only · No background connection from this daemon</Text>
                 )}
               </View>
             );
