@@ -10,7 +10,7 @@ import { AddProject, ProjectOverview } from "./projects";
 import { Teams } from "./teams";
 import { machineName } from "./machines";
 import { useNames } from "./names";
-import { PaseoHosts } from "./paseo-hosts";
+import { PaseoNodesView } from "./paseo-nodes";
 import { MachineMap } from "./machine-map";
 import { MeshSettingsScreen } from "./settings";
 import { RunEditor, type Target } from "./run-editor";
@@ -60,7 +60,9 @@ function Dashboard(props: PluginScreenProps) {
       return result && !result.ready && result.error.code === "STARTING" ? 1000 : 10_000;
     },
   });
-  const ready = !isError && data?.ready;
+  const native = data?.runtime === "paseo";
+  // Only the optional Google catalog provides peer IDs, services and links.
+  const ready = !isError && data?.ready && data.runtime !== "paseo";
   const privateNetwork = ready && data.runtime === "private";
   const localPeerId = ready && !privateNetwork ? data.localPeerId : undefined;
   const peers = ready ? data.peers.filter(peer => peer.peerId !== data.localPeerId) : [];
@@ -102,7 +104,7 @@ function Dashboard(props: PluginScreenProps) {
   const disconnected = live.disconnected || live.status === "error" || live.status === "closed";
   const staleStream = live.status !== "live";
   const error = data && !data.ready ? data.error : undefined;
-  const failed = isError || (error && error.code !== "STARTING");
+  const failed = !native && (isError || (error && error.code !== "STARTING"));
   const mutatingLocked = disconnected;
 
   function openTeam(run?: string, task?: string, attempt?: string) {
@@ -158,35 +160,39 @@ function Dashboard(props: PluginScreenProps) {
           runs={projects.get(projectId) ?? []} tasks={live.tasks.filter(t => t.projectId === projectId && !assigned.has(t.meshTaskId))}
           open={openProject} close={() => viewProject(undefined)} refresh={refreshLinks} inspect={openTeam} /> :
         <PulseButton theme={theme} label={linksFailed ? "Projects unavailable · Retry" : "Loading project…"} onPress={() => void refreshLinks()} />)}
-      {tab === "Overview" && !projectView && <View style={{ ...row, justifyContent: "space-between" }}>
+      {tab === "Overview" && !projectView && !native && <View style={{ ...row, justifyContent: "space-between" }}>
         <Text accessibilityRole="header" style={{ ...section, flexGrow: 1 }}>Projects</Text>
         {ready && (privateNetwork || !staleStream) && <StatusPill theme={theme} dot tone="success" label={privateNetwork ? "LOCAL ONLY" : lastConfirmed ? "Live · " + lastConfirmed : "Live"} />}
         {ready && <PulseButton theme={theme} icon="Plus" label="Add project" primary compact onPress={() => viewProject({ mode: "add" })} />}
       </View>}
 
+      {(tab === "Machines" || (tab === "Overview" && (native || failed))) && <PaseoNodesView host={host} theme={theme} layout={layout} />}
       {privateNetwork && (tab === "Overview" || tab === "Machines") &&
         <Text style={detail}>Private network ready on this computer. Mesh execution is local only.</Text>}
       {tab === "Machines" && ready && <>
         <MachineMap {...props} openProject={openProject} discover={async () => {
           const next = await refetch();
-          if (!next.isSuccess || !next.data.ready || next.data.localPeerId !== data.localPeerId) return;
+          if (!next.isSuccess || !next.data.ready || next.data.runtime === "paseo" || next.data.localPeerId !== data.localPeerId) return;
           return next.data.peers.filter(p => p.peerId !== data.localPeerId && !peers.some(previous => previous.peerId === p.peerId));
         }} preferences={preferences} key={data.localPeerId + (focusPeer ?? "")} peers={peers} caller={data.localPeerId} focus={focusPeer}
           runs={live.runs} stale={staleStream} openTeam={openTeam}
           delegate={target => { if (mutatingLocked) return; plan(target); switchTo("Teams"); }} />
       </>}
 
-      {!ready && (tab === "Overview" || tab === "Machines") && <AccentCard theme={theme} tone={failed ? "danger" : "warning"}>
-        <Text style={title}>{failed ? "Mesh unavailable" : "Looking for machines…"}</Text>
+      {!native && error?.code === "STARTING" && (tab === "Overview" || tab === "Machines") &&
+        <Text style={detail}>Google AgentMesh · {error.message}</Text>}
+      {failed && (tab === "Overview" || tab === "Machines") && <AccentCard theme={theme} tone="warning">
+        <Text style={title}>{isError ? "Paseo connection" : error?.code === "INVALID_SETTINGS" ? "Host settings" : "Optional Google AgentMesh connection"}</Text>
         <Text style={detail}>{isError ? "Check the Paseo host connection." : error?.message ?? "Reading the latest mesh status…"}</Text>
-        {error && failed && <Text selectable style={detail}>{error.code} {error.status}</Text>}
-        {tab === "Overview" && failed && <PulseButton theme={theme} compact label="View Paseo hosts" onPress={() => switchTo("Machines")} />}
-        {failed && <PulseButton theme={theme} compact primary label="Open settings" onPress={() => switchTo("Settings")} />}
-        <PulseButton theme={theme} compact label={isFetching ? "Refreshing…" : "Refresh"} onPress={() => void refetch()} />
+        {error && <Text selectable style={detail}>{error.code} {error.status}</Text>}
+        <View style={row}>
+          {tab === "Overview" && <PulseButton theme={theme} compact label="View Paseo hosts" onPress={() => switchTo("Machines")} />}
+          <PulseButton theme={theme} compact primary label="Open settings" onPress={() => switchTo("Settings")} />
+          <PulseButton theme={theme} compact label={isFetching ? "Refreshing…" : "Refresh"} onPress={() => void refetch()} />
+        </View>
       </AccentCard>}
 
-      {tab === "Machines" && <PaseoHosts host={host} theme={theme} />}
-      {tab === "Overview" && !projectView && <CockpitScreen {...props} initialGoalId={routedGoal} initialEscalationId={routedEscalation} openSettings={() => switchTo("Settings")} />}
+      {tab === "Overview" && !projectView && !native && <CockpitScreen {...props} initialGoalId={routedGoal} initialEscalationId={routedEscalation} openSettings={() => switchTo("Settings")} />}
 
       {tab === "Machines" && work.length > 0 && <View style={card}>
         <MicroLabel theme={theme}>Reserved work by machine</MicroLabel>
@@ -206,7 +212,7 @@ function Dashboard(props: PluginScreenProps) {
         })}
       </>}
 
-      {tab === "Overview" && !projectView && <>
+      {tab === "Overview" && !projectView && !native && <>
         {!!(requests.length || conflicts.length || approvals.length || issues.length) && <Text accessibilityRole="header" style={title}>Needs attention</Text>}
         {requests.map(link => <AccentCard key={link.peerId + link.service} theme={theme} tone="accent">
           <Text style={title}>{names.get(link.peerId) ?? link.name} wants to connect</Text>
@@ -318,12 +324,12 @@ function Dashboard(props: PluginScreenProps) {
       </>}
 
       {tab === "Teams" && <>
-        {!ready && <Text style={detail}>Discovery unavailable. Check Machines to restore access.</Text>}
+        {failed && <Text style={detail}>Google AgentMesh · Discovery unavailable. Check Paseo hosts in Machines.</Text>}
         {unavailable ? <View style={card}>
           <Text style={title}>This attempt is no longer current or access is unavailable.</Text>
           {current && <PulseButton theme={theme} compact label="View current assignment" onPress={() => openTeam(focus.run, focus.task)} />}
           <PulseButton theme={theme} compact label="Open Teams" onPress={() => openTeam()} />
-        </View> : <Teams create={mutatingLocked ? undefined : () => plan({ peerId: "", service: "" })} {...props} runs={live.runs} stale={staleStream || !ready}
+        </View> : <Teams create={mutatingLocked ? undefined : () => plan({ peerId: "", service: "" })} {...props} runs={live.runs} stale={staleStream}
           machineIds={relationships?.members?.filter(m => !m.disconnected &&
             peers.some(p => p.peerId === m.peerId && p.services.some(s => s.type === "mcp" && s.name === m.service))).map(m => m.peerId)}
           machineNames={names} returnToLive={focus.origin} remember={(run, task, origin) => select({ run, task,
