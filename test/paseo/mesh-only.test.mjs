@@ -48,7 +48,7 @@ test("Paseo Native neither registers team endpoints nor reads or changes histori
   await assert.rejects(access(host.tokenFile), { code: "ENOENT" });
 });
 
-for (const compact of [false, true]) test("Native Mesh overview, map, identity and provider details · " + (compact ? "compact" : "wide"), async t => {
+for (const compact of [false, true]) test("Native Mesh landing page, map, identity and provider details · " + (compact ? "compact" : "wide"), async t => {
   const server = await serverHost(t, null, { paseo });
   const app = [self, ...hosts, { serverId: "srv.qa", label: "QA" }, { serverId: "srv_studio", label: "Studio" }];
   const calls = [], probes = [];
@@ -65,9 +65,11 @@ for (const compact of [false, true]) test("Native Mesh overview, map, identity a
   const view = await ui.render(ui.screens.get("mesh").Component, props(compact));
   await expectText(t, view, /4 online.*QA.*codex/);
   const tabs = () => view.root.findAllByType("Pressable").filter(p => p.props.accessibilityRole === "tab").map(p => p.props.accessibilityLabel);
-  assert.deepEqual(tabs(), ["Overview", "Machines", "Settings"]);
-  assert.doesNotMatch(visible(view), /Teams|Create team|Member library|Add project|Reconnecting|private/);
-  await press(view, "View machine · QA");
+  assert.deepEqual(tabs(), ["Machines", "Settings"]);
+  assert.doesNotMatch(visible(view), /Overview|Teams|Create team|Member library|Add project|Reconnecting|private/);
+  assert.equal(view.root.findAllByType("Pressable").find(p => p.props.accessibilityRole === "tab" &&
+    p.props.accessibilityState.selected).props.accessibilityLabel, "Machines");
+  await press(view, "Inspect machine · QA");
   await expectText(t, view, /Via app.*srv.qa/);
   await press(view, "Inspect provider · codex");
   assert.match(visible(view), /Default · srv.qa-model.*Modes · review/);
@@ -83,7 +85,7 @@ for (const compact of [false, true]) test("Native Mesh overview, map, identity a
   assert.doesNotMatch(visible(view), /srv.qa-model/);
   await press(view, "Inspect this machine");
   await expectText(t, view, /srv_laptop/);
-  await press(view, "Overview");
+  await press(view, "Inspect machine · QA Laptop");
   await expectText(t, view, /QA Laptop/);
   assert.deepEqual([...new Set(probes)].sort(), ["srv.qa", "srv_studio"]);
   assert.deepEqual([...new Set(calls)].sort(), ["mesh.paseo-nodes", "mesh.peers"]);

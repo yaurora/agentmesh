@@ -26,7 +26,7 @@ function install(t, authorityStatus, peers = []) {
   const contribute = entry("index.client.tsx", {
     "@tanstack/react-query": query,
     "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
-    "@getpaseo/plugin/client/ui": { ComposerPill: "ComposerPill", ScrollView: "ScrollView", SettingsInput: "SettingsInput", useToast: () => ({}) },
+    "@getpaseo/plugin/client/ui": { ComposerPill: "ComposerPill", ScrollView: "ScrollView", SettingsInput: "SettingsInput", SettingsSelect: "SettingsSelect", useToast: () => ({}) },
     "@getpaseo/plugin/client": {
       useWorkspaceLayout: () => ({ open: target => opened.push(target) }),
       useWorkspace: (id, select) => select({ id, name: "Workspace", projectId: "repo" }),
@@ -40,6 +40,11 @@ function install(t, authorityStatus, peers = []) {
         return { status };
       },
       useRpc: contract => async input => {
+        if (contract.name === "mesh.paseo-nodes") {
+          const self = { serverId: "local", name: "Laptop", linkKind: "self", enabled: true, status: "online" };
+          return { self, nodes: [self], observedAt: 1 };
+        }
+        if (contract.name === "mesh.links") return { links: [], projects: [], projectsUnavailable: false, unattended: false };
         if (contract.name === "mesh.workspace") return { workspaceId: input.projectId === "mobile" ? "mobile-ws" : "workspace1" };
         calls.push([contract.name, input]);
         if (contract.name === "mesh.run-authority") return contract.output.parse(authorityStatus(input));
@@ -78,8 +83,6 @@ function install(t, authorityStatus, peers = []) {
         if (contract.name === "mesh.worker") return contract.output.parse({ peerId: "builder", runtime: "paseo",
           allowlistedProjects: [{ projectId: "repo", name: "Repo" }], supportsNativePairing: false,
           placement: { bases: { repo: "a".repeat(40) }, providers: [{ id: "codex", freeSlots: 1 }] } });
-        if (contract.name === "mesh.propose-run") return contract.output.parse({ runId: input.runId, blockers: [],
-          roles: input.roles.map(role => ({ ...role, reason: "Verified project and capacity" })) });
         return { ok: true };
       },
     },
@@ -225,7 +228,7 @@ for (const compact of [true,false]) test("coordination shows the blocker and req
     session: "requester", blockedBy: ["first"], state: "blocked" };
   await ui.send([], [], { coordination: [owner,waiting] });
   const press = label => act(async () => view.root.findAllByType("Pressable").find(n => n.props.accessibilityLabel === label).props.onPress());
-  await press("Overview");
+  await press("Tasks");
   assert.match(text(view), /Review overlap/);
   await press("Review overlap");
   assert.match(text(view), /owner/);
@@ -401,10 +404,11 @@ test("a stale worker cannot approve a pending request but an independently saved
   assert.ok(!button(view, "Request checkpoint"));
 });
 
-test("Overview shows a single summary per project and opens its own workspace", async t => {
+test("Tasks shows a single summary per project and opens its own workspace", async t => {
   const ui = install(t);
   const opened = [];
   const view = await ui.show("mesh", false, { navigation: { openWorkspace: ref => opened.push(ref) } });
+  await press(view, "Tasks");
   const mobile = { ...decisionRun.tasks[0], projectId: "mobile" };
   await ui.send([], [{ ...decisionRun, tasks: [mobile, decisionRun.tasks[1]] }, { ...decisionRun, id: "more" }]);
   const links = view.root.findAllByType("Pressable").filter(b => b.props.accessibilityLabel === "Open tasks");
@@ -413,10 +417,10 @@ test("Overview shows a single summary per project and opens its own workspace", 
   assert.deepEqual(opened, [{ workspaceId: "mobile-ws" }]);
 });
 
-test("Overview and workspace panel resolve the same run and decision", async t => {
+test("Tasks and workspace panel resolve the same run and decision", async t => {
   const ui = install(t);
   const dashboard = await ui.show("mesh");
-  await press(dashboard, "Overview");
+  await press(dashboard, "Tasks");
   await ui.send([task], [decisionRun]);
   assert.match(text(dashboard), /2 tasks · 2 machines/);
   assert.match(text(dashboard), /Review request/);
@@ -566,7 +570,7 @@ for (const compact of [true, false]) test("named machines and the selected attem
   await press(view, "Review input · Guard retries");
   assert.match(text(view), /Developer · Studio/);
   assert.match(text(view), /Attempt 2 · Studio/);
-  await press(view, "Overview");
+  await press(view, "Machines");
   await press(view, "Tasks");
   assert.match(text(view), /Confirmed · pi/);
   await press(view, "Machine identity");

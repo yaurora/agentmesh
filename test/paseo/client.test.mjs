@@ -65,7 +65,7 @@ test("wide and compact Mesh screens show the local ID, verified labels and adver
   }
 });
 
-test("Overview and Machines surface a blocked discovery with a direct path to Settings on mobile and desktop", async t => {
+test("Machines surfaces a blocked discovery with a direct path to Settings on mobile and desktop", async t => {
   const host = clientHost(t, async () => ({ ready: false, peers: [], error: {
     code: "BRIDGE_TOKEN_MISSING", message: "Choose Restore bridge token in Settings to retry discovery.",
   } }));
@@ -73,12 +73,10 @@ test("Overview and Machines surface a blocked discovery with a direct path to Se
     const view = await host.render(host.screens.get("mesh").Component,
       { ...props(compact), host: { id: compact ? "phone" : "desktop" } });
     await expectText(t, view, /BRIDGE_TOKEN_MISSING/);
-    for (const tab of ["Overview", "Machines"]) {
-      await press(view, tab);
-      assert.match(visible(view), /Restore bridge token/);
-      assert.match(visible(view), /Open settings/);
-      assert.doesNotMatch(visible(view), /Add a machine|No other machines|Checking mesh/);
-    }
+    assert.doesNotMatch(visible(view), /Overview/);
+    assert.match(visible(view), /Restore bridge token/);
+    assert.match(visible(view), /Open settings/);
+    assert.doesNotMatch(visible(view), /Add a machine|No other machines|Checking mesh/);
   }
 });
 
@@ -87,11 +85,9 @@ test("the screen distinguishes startup, failure and zero matches across host swi
   const host = clientHost(t, async () => data);
   const screen = host.screens.get("mesh").Component;
   const view = await host.render(screen, props(false));
-  await press(view, "Overview");
   await expectText(t, view, /starting/i);
   data = { ready: false, peers: [], error: { code: "FORBIDDEN", status: 403, message: "Check mesh policy." } };
   await host.render(screen, { ...props(true), host: { id: "two", label: "Second" } });
-  await press(view, "Overview");
   await expectText(t, view, /Check mesh policy/);
   assert.match(visible(view), /FORBIDDEN/);
   assert.match(visible(view), /403/);
@@ -99,13 +95,11 @@ test("the screen distinguishes startup, failure and zero matches across host swi
   assert.doesNotMatch(visible(view), /Teams|Create team run/);
   data = { ready: true, localPeerId: "three", peers: [] };
   await host.render(screen, { ...props(true), host: { id: "three", label: "Third" } });
-  await press(view, "Overview");
   await press(view, "Machines");
   await expectText(t, view, /No other machines/);
   assert.doesNotMatch(visible(view), /Check mesh policy/);
   data = { ready: true, runtime: "private", localPeerId: "four", peers: [] };
   await host.render(screen, { ...props(true), host: { id: "four", label: "Fourth" } });
-  await press(view, "Overview");
   await expectText(t, view, /LOCAL ONLY/);
   assert.match(visible(view), /Private network ready/);
 });
@@ -169,9 +163,8 @@ test("the task editor saves one scoped execution without a roster or delegation 
   const edit = (label, text, index = 0) => act(async () => {
     view.root.findAllByType("TextInput").filter(item => item.props.accessibilityLabel === label)[index].props.onChangeText(text);
   });
-  await press(view, "Overview");
-  await expectText(t, view, /No project tasks yet/);
   await press(view, "Tasks");
+  await expectText(t, view, /No project tasks yet/);
   await press(view, "New task");
   assert.doesNotMatch(visible(view), /team|member library|add role|suggest roles/i);
   await press(view, "Calling agent · Choose an agent in a local workspace");
@@ -204,7 +197,7 @@ test("personal aliases survive navigation and cancel without changing the verifi
   await press(view, "Rename machine");
   await act(() => view.root.findByProps({ accessibilityLabel: "Friendly name" }).props.onChangeText("Build Mac"));
   await press(view, "Save name");
-  await press(view, "Overview");
+  await press(view, "Tasks");
   await press(view, "Machines");
   await press(view, "Inspect machine · Build Mac");
   await press(view, "Rename machine");

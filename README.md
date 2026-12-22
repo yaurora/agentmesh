@@ -4,7 +4,7 @@
 
 Agent Mesh shows which machines are reachable, how they are connected and which providers and models they report. The caller owns planning and team organization. [ADR-0017](docs/adr/0017-mesh-only-plugin.md) defines the plugin boundary.
 
-**Paseo Native discovery.** Open **Overview** or **Machines** once. The plugin automatically includes configured App hosts, reads online hosts’ capabilities over existing connections and merges matching daemon entries by server ID. **App connected** is a foreground connection. **Daemon linked** identifies a saved route on the selected daemon, whose status may differ. MCP discovery lists the daemon directory only. Neither connection grants repository access or execution. [PN-01–04](docs/specs/paseo-native-mesh.md) separates local discovery evidence from the planned repository registry, automatic cloning and standalone dispatch.
+**Paseo Native discovery.** The plugin opens on **Machines**. The plugin automatically includes configured App hosts, reads online hosts’ capabilities over existing connections and merges matching daemon entries by server ID. **App connected** is a foreground connection. **Daemon linked** identifies a saved route on the selected daemon, whose status may differ. MCP discovery lists the daemon directory only. Neither connection grants repository access or execution. [PN-01–04](docs/specs/paseo-native-mesh.md) separates local discovery evidence from the planned repository registry, automatic cloning and standalone dispatch.
 
 The [final Pulse Mesh design](docs/design/README.md) is the UI source of truth. Open **Mesh tasks** in Paseo Explorer to inspect work in the current workspace.
 
@@ -24,7 +24,7 @@ Use the [two-machine validation runbook](docs/runbooks/m0.md) for #3. The isolat
 
 ## Install Agent Mesh Bridge from Git
 
-**First launch.** Install and enable the plugin in Paseo. Open **Overview** or **Machines** to see this daemon and the hosts it knows. **Settings → Advanced → Run checks** reads the Paseo directory. An empty host list is valid. No extra daemon, Google download, credentials, sidecar container or exposed port is required. Foreground visibility alone does not enable background work or grant repository access.
+**First launch.** Install and enable the plugin in Paseo. Open **Machines** to see this daemon and the hosts it knows. **Settings → Advanced → Run checks** reads the Paseo directory. An empty host list is valid. No extra daemon, Google download, credentials, sidecar container or exposed port is required. Foreground visibility alone does not enable background work or grant repository access.
 
 **Google AgentMesh is optional.** Use **Settings → Advanced → Google AgentMesh** to enable or disable the integration. Existing explicit node settings, `AGENTMESH_DATA_DIR`, raw Mesh MCP or an enabled Anchor keep it active until switched off. A saved directory alone does not activate it. Turning it off preserves the files.
 

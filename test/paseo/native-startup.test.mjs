@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import * as core from "@agentmesh/core";
 import { serverHost } from "./host.mjs";
-import { clientHost, expectText, press, props, visible } from "./client-host.mjs";
+import { clientHost, expectText, props, visible } from "./client-host.mjs";
 
 const directory = {
   self: { serverId: "srv_local", label: "Local" },
@@ -104,15 +104,13 @@ test("PN-01: caller directory failure is distinct from empty and never falls bac
 });
 
 for (const compact of [false, true]) {
-  test("PN-01: native Overview and Machines display Paseo hosts without the old outage card · " + compact, async t => {
+  test("PN-01: native Machines shows Paseo hosts on entry without the old outage card · " + compact, async t => {
     const { host, blocked } = await fixture(t, compact ? "win32" : "linux");
     const ui = clientHost(t, host.rpc);
     const view = await ui.render(ui.screens.get("mesh").Component, props(compact));
-    for (const tab of ["Overview", "Machines"]) {
-      if (tab === "Machines") await press(view, tab);
-      await expectText(t, view, /Build Linux/);
-      assert.doesNotMatch(visible(view), /Mesh unavailable|BRIDGE_UNAVAILABLE|PERMISSIONS|Google AgentMesh|bridge.token|PowerShell|Looking for machines/);
-    }
+    assert.doesNotMatch(visible(view), /Overview/);
+    await expectText(t, view, /Build Linux/);
+    assert.doesNotMatch(visible(view), /Mesh unavailable|BRIDGE_UNAVAILABLE|PERMISSIONS|Google AgentMesh|bridge.token|PowerShell|Looking for machines/);
     assert.deepEqual(blocked, []);
   });
 }

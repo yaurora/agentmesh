@@ -71,7 +71,7 @@ export function AddProject(props: PluginScreenProps & Pick<Props, "open" | "clos
       await props.refresh();
       props.open(projectId);
     } catch (e) {
-      if (phase === "refresh") return fail("Project saved. Reopen Overview to refresh the project.");
+      if (phase === "refresh") return fail("Project saved. Reopen Tasks to refresh the project.");
       if (phase === "settings") {
         choose("link");
         return fail("Could not save project settings. Reload and link the existing folder.");

@@ -58,7 +58,7 @@ for (const compact of [true, false]) {
       : server.rpc(name, input));
     const view = await host.render(host.screens.get("mesh").Component, props(compact));
     await expectText(t, view, /LEGACY_HUB_UNAVAILABLE/);
-    await press(view, "View Paseo hosts");
+    assert.doesNotMatch(visible(view), /Overview|View Paseo hosts/);
     await expectText(t, view, /Build Mac.*Online.*QA.*Unreachable/);
     assert.match(visible(view), /Paseo hosts.*Checked/);
     assert.match(visible(view), /Mesh route unavailable/);

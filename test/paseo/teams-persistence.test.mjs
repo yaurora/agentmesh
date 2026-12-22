@@ -68,7 +68,7 @@ test("machine and attempt inspection remain available for historical runs withou
     },
     "@getpaseo/plugin/client": {
       useSubscription(contract, _, onEvent) {
-        push = payload => onEvent(contract.event.parse(payload));
+        if (contract.name === "mesh.events") push = payload => onEvent(contract.event.parse(payload));
         return { status: "live" };
       },
       useRpc: contract => async input => {

@@ -23,8 +23,8 @@ import { introduceMachineRpc } from "../shared/machines";
 import { registerAppHost } from "./intro";
 import { linksRpc } from "../shared/trust";
 
-const tabs = ["Overview", "Machines", "Settings"] as const;
-const taskTabs = ["Overview", "Machines", "Tasks", "Settings"] as const;
+const tabs = ["Machines", "Settings"] as const;
+const taskTabs = ["Machines", "Tasks", "Settings"] as const;
 type Tab = typeof taskTabs[number];
 
 export function MeshScreen(props: PluginScreenProps) {
@@ -40,12 +40,11 @@ function Dashboard(props: PluginScreenProps) {
   const routedGoal = isUuid(route?.goalId) ? route.goalId : undefined;
   const routedEscalation = isUuid(route?.escalationId) ? route.escalationId : undefined;
   const [requestedTab, switchTo] = useState<Tab>(
-    linked || planLink ? "Tasks" : routedPeer ? "Machines" : "Overview",
+    linked || planLink || routedGoal ? "Tasks" : "Machines",
   );
   const [projectView, viewProject] = useState<{ mode: "add" } | { mode: "project"; id: string }>();
   const projectId = projectView?.mode === "project" ? projectView.id : undefined;
-  const openProject = (id: string) => { viewProject({ mode: "project", id }); switchTo("Overview"); };
-  const [focusPeer, focusOn] = useState(routedPeer);
+  const [runKey, changeRun] = useState(0);
   const [paseoSelection, selectPaseoHost] = useState("");
   const [editor, plan] = useState<Target>();
   const [focus, select] = useState<{ run?: string; task?: string; attempt?: string }>(linked
@@ -65,7 +64,8 @@ function Dashboard(props: PluginScreenProps) {
   const native = data?.runtime === "paseo";
   // Only the optional Google catalog provides peer IDs, services and links.
   const ready = !isError && data?.ready && data.runtime !== "paseo";
-  const tab = native && requestedTab === "Tasks" ? "Overview" : requestedTab;
+  const tab = native && requestedTab === "Tasks" ? "Machines" : requestedTab;
+  const taskHome = tab === "Tasks" && !projectView && !focus.run;
   const privateNetwork = ready && data.runtime === "private";
   const localPeerId = ready && !privateNetwork ? data.localPeerId : undefined;
   const peers = ready ? data.peers.filter(peer => peer.peerId !== data.localPeerId) : [];
@@ -92,10 +92,9 @@ function Dashboard(props: PluginScreenProps) {
   for (const [id, name] of preferences.aliases) names.set(id, name);
   const readLinks = useRpc(linksRpc);
   const { data: relationships, refetch: refreshLinks, isError: linksFailed } = useQuery({
-    queryKey: ["agentmesh", host.id, "requests", ready ? data.localPeerId : ""], enabled: !!ready && (tab === "Overview" || tab === "Tasks"),
+    queryKey: ["agentmesh", host.id, "requests", ready ? data.localPeerId : ""], enabled: !!ready && tab === "Tasks",
     queryFn: () => readLinks({ local: ready ? data.localPeerId : "" }), retry: 2, retryDelay: 500, gcTime: 0, refetchInterval: 10_000,
   });
-  const requests = (relationships?.links ?? []).filter(link => link.phase === "incoming");
   const { colors, fontSize } = theme;
   const padding = layout.compact ? 12 : 20;
   const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
@@ -110,7 +109,15 @@ function Dashboard(props: PluginScreenProps) {
   const failed = !native && (isError || (error && error.code !== "STARTING"));
   const mutatingLocked = disconnected;
 
+  function openProject(id: string) {
+    plan(undefined);
+    viewProject({ mode: "project", id });
+    switchTo("Tasks");
+  }
+
   function openRun(run?: string, task?: string, attempt?: string) {
+    viewProject(undefined);
+    changeRun(value => value + 1);
     select({ run, task, attempt });
     plan(undefined);
     switchTo("Tasks");
@@ -155,49 +162,51 @@ function Dashboard(props: PluginScreenProps) {
       {!native && disconnected && <StaleLockBanner theme={theme} lastConfirmed={lastConfirmed} onRetry={() => { live.retry(); void refetch(); }} />}
       {!native && !disconnected && staleStream && <Text style={detail}>Reconnecting · showing last confirmed task status</Text>}
 
-      {tab === "Overview" && projectView?.mode === "add" && ready &&
+      {tab === "Tasks" && projectView?.mode === "add" && ready &&
         <AddProject {...props} open={openProject} close={() => viewProject(undefined)} refresh={refreshLinks} />}
-      {tab === "Overview" && projectId !== undefined && ready && (
+      {tab === "Tasks" && projectId !== undefined && ready && (
         relationships && !linksFailed ? <ProjectOverview {...props} key={data.localPeerId + ":" + projectId}
           local={data.localPeerId} peers={peers} names={names} links={relationships} projectId={projectId}
           runs={projects.get(projectId) ?? []} tasks={live.tasks.filter(t => t.projectId === projectId && !assigned.has(t.meshTaskId))}
           open={openProject} close={() => viewProject(undefined)} refresh={refreshLinks} inspect={openRun} /> :
         <PulseButton theme={theme} label={linksFailed ? "Projects unavailable · Retry" : "Loading project…"} onPress={() => void refreshLinks()} />)}
-      {tab === "Overview" && !projectView && !native && <View style={{ ...row, justifyContent: "space-between" }}>
-        <Text accessibilityRole="header" style={{ ...section, flexGrow: 1 }}>Projects</Text>
-        {ready && (privateNetwork || !staleStream) && <StatusPill theme={theme} dot tone="success" label={privateNetwork ? "LOCAL ONLY" : lastConfirmed ? "Live · " + lastConfirmed : "Live"} />}
-        {ready && <PulseButton theme={theme} icon="Plus" label="Add project" primary compact onPress={() => viewProject({ mode: "add" })} />}
-      </View>}
-
-      {(tab === "Machines" || (tab === "Overview" && !projectView && (native || failed))) && <PaseoNodesView
-        host={host} theme={theme} layout={layout} map={native && tab === "Machines"} selected={paseoSelection}
-        inspect={native ? id => { selectPaseoHost(id); switchTo("Machines"); } : undefined} />}
-      {privateNetwork && (tab === "Overview" || tab === "Machines") &&
-        <Text style={detail}>Private network ready on this computer. Mesh execution is local only.</Text>}
+      {tab === "Machines" && <PaseoNodesView
+        host={host} theme={theme} layout={layout} map={native} selected={paseoSelection}
+        inspect={selectPaseoHost} />}
+      {privateNetwork && tab === "Machines" &&
+        <Text style={detail}>LOCAL ONLY · Private network ready on this computer. Mesh execution is local only.</Text>}
       {tab === "Machines" && ready && <>
         <MachineMap {...props} openProject={openProject} discover={async () => {
           const next = await refetch();
           if (!next.isSuccess || !next.data.ready || next.data.runtime === "paseo" || next.data.localPeerId !== data.localPeerId) return;
           return next.data.peers.filter(p => p.peerId !== data.localPeerId && !peers.some(previous => previous.peerId === p.peerId));
-        }} preferences={preferences} key={data.localPeerId + (focusPeer ?? "")} peers={peers} caller={data.localPeerId} focus={focusPeer}
+        }} preferences={preferences} key={data.localPeerId} peers={peers} caller={data.localPeerId} focus={routedPeer}
           runs={live.runs} stale={staleStream} openRun={openRun}
           delegate={target => { if (mutatingLocked) return; plan(target); switchTo("Tasks"); }} />
       </>}
 
-      {!native && error?.code === "STARTING" && (tab === "Overview" || tab === "Machines") &&
+      {!native && error?.code === "STARTING" && tab === "Machines" &&
         <Text style={detail}>Google AgentMesh · {error.message}</Text>}
-      {failed && (tab === "Overview" || tab === "Machines") && <AccentCard theme={theme} tone="warning">
+      {failed && tab === "Machines" && <AccentCard theme={theme} tone="warning">
         <Text style={title}>{isError ? "Paseo connection" : error?.code === "INVALID_SETTINGS" ? "Host settings" : "Optional Google AgentMesh connection"}</Text>
         <Text style={detail}>{isError ? "Check the Paseo host connection." : error?.message ?? "Reading the latest mesh status…"}</Text>
         {error && <Text selectable style={detail}>{error.code} {error.status}</Text>}
         <View style={row}>
-          {tab === "Overview" && <PulseButton theme={theme} compact label="View Paseo hosts" onPress={() => switchTo("Machines")} />}
           <PulseButton theme={theme} compact primary label="Open settings" onPress={() => switchTo("Settings")} />
           <PulseButton theme={theme} compact label={isFetching ? "Refreshing…" : "Refresh"} onPress={() => void refetch()} />
         </View>
       </AccentCard>}
 
-      {tab === "Overview" && !projectView && !native && <CockpitScreen {...props} initialGoalId={routedGoal} initialEscalationId={routedEscalation} openSettings={() => switchTo("Settings")} />}
+      {tab === "Tasks" && !projectView && ready && <View style={{ ...row, justifyContent: "space-between" }}>
+        {focus.run ? <PulseButton theme={theme} compact label="All tasks" onPress={() => openRun()} /> :
+          <Text accessibilityRole="header" style={{ ...section, flexGrow: 1 }}>Mesh tasks</Text>}
+        {(privateNetwork || !staleStream) && <StatusPill theme={theme} dot tone="success"
+          label={privateNetwork ? "LOCAL ONLY" : lastConfirmed ? "Live · " + lastConfirmed : "Live"} />}
+        {!focus.run && <PulseButton theme={theme} compact label="Add project" onPress={() => viewProject({ mode: "add" })} />}
+        <PulseButton theme={theme} primary compact label="New task" icon="Plus" disabled={mutatingLocked}
+          onPress={() => plan({ peerId: "", service: "" })} />
+      </View>}
+      {taskHome && <CockpitScreen {...props} initialGoalId={routedGoal} initialEscalationId={routedEscalation} openSettings={() => switchTo("Settings")} />}
 
       {tab === "Machines" && work.length > 0 && <View style={card}>
         <MicroLabel theme={theme}>Reserved work by machine</MicroLabel>
@@ -206,7 +215,7 @@ function Dashboard(props: PluginScreenProps) {
         </Text>)}
       </View>}
 
-      {tab === "Tasks" && !!work.length && <>
+      {taskHome && !!work.length && <>
         <Text accessibilityRole="header" style={section}>Project coordination</Text>
         {work.filter(w => w.state !== "unused" && (w.state !== "released" || w.decision === "release")).sort((a, b) =>
           Number(b.attempt === review) - Number(a.attempt === review)).map(w => {
@@ -217,14 +226,8 @@ function Dashboard(props: PluginScreenProps) {
         })}
       </>}
 
-      {tab === "Overview" && !projectView && !native && <>
-        {!!(requests.length || conflicts.length || approvals.length || issues.length) && <Text accessibilityRole="header" style={title}>Needs attention</Text>}
-        {requests.map(link => <AccentCard key={link.peerId + link.service} theme={theme} tone="accent">
-          <Text style={title}>{names.get(link.peerId) ?? link.name} wants to connect</Text>
-          <Text style={detail}>Accept or decline from Machines.</Text>
-          <PulseButton theme={theme} compact primary disabled={mutatingLocked} label="Review"
-            onPress={() => { focusOn(link.peerId); switchTo("Machines"); }} />
-        </AccentCard>)}
+      {taskHome && <>
+        {!!(conflicts.length || approvals.length || issues.length) && <Text accessibilityRole="header" style={title}>Needs attention</Text>}
         {conflicts.map(w => <AccentCard key={w.attempt} theme={theme} tone="warning">
           <Text style={title}>{w.repositoryId} · {w.session}</Text>
           <Text style={detail}>{w.state === "blocked" ? "Competing work" :
@@ -266,7 +269,7 @@ function Dashboard(props: PluginScreenProps) {
             </AccentCard>
           </Pressable>)}
         <View style={row}>
-          <Text accessibilityRole="header" style={title}>All projects</Text>
+          <Text accessibilityRole="header" style={title}>Projects</Text>
           {ready && !!projects.size && <Text style={detail}>{projects.size}</Text>}
         </View>
         {ready && !projects.size && <Text style={detail}>No project tasks yet.</Text>}
@@ -324,25 +327,19 @@ function Dashboard(props: PluginScreenProps) {
         {remaining.map(task => <TaskCard key={task.meshTaskId} {...props} task={task} />)}
       </>}
 
-      {tab === "Tasks" && <>
+      {tab === "Tasks" && !projectView && <>
         {failed && <Text style={detail}>Google AgentMesh · Discovery unavailable. Check Paseo hosts in Machines.</Text>}
-        {ready && <View style={{ ...row, justifyContent: "space-between" }}>
-          <Text accessibilityRole="header" style={section}>Mesh tasks</Text>
-          <PulseButton theme={theme} primary compact label="New task" icon="Plus" disabled={mutatingLocked}
-            onPress={() => plan({ peerId: "", service: "" })} />
-        </View>}
-        {!focus.run && remaining.map(task => <TaskCard key={task.meshTaskId} {...props} task={task} />)}
         {unavailable ? <View style={card}>
           <Text style={title}>This attempt is no longer current or access is unavailable.</Text>
           {current && <PulseButton theme={theme} compact label="View current assignment" onPress={() => openRun(focus.run, focus.task)} />}
           <PulseButton theme={theme} compact label="Open tasks" onPress={() => openRun()} />
-        </View> : (focus.run || live.runs.length) ? <ExecutionRuns {...props} runs={live.runs} stale={staleStream}
+        </View> : (focus.run || live.runs.length) ? <ExecutionRuns key={runKey} {...props} runs={live.runs} stale={staleStream}
           machineNames={names} remember={(run, task) => select({ run, task,
             attempt: live.runs.find(r => r.id === run)?.tasks.find(t => t.id === task)?.meshTaskId })}
           initialRun={focus.run} initialTask={focus.task} renderTask={id => {
             const task = live.tasks.find(t => t.meshTaskId === id);
             return task && <TaskCard key={id} {...props} task={task} />;
-          }} /> : !remaining.length && !work.length && <Text style={detail}>No task history for this host.</Text>}
+          }} /> : null}
       </>}
     </ScrollView>}
   </PulseShell>;

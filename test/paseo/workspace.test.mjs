@@ -23,7 +23,7 @@ async function workspace(t, ids = ["ws", "second"]) {
   return { host };
 }
 
-test("Overview resolves only authorized, unambiguous project workspaces", async t => {
+test("Tasks resolves only authorized, unambiguous project workspaces", async t => {
   const { host } = await workspace(t);
   for (const name of ["delivery", "delivery-workspace", "review-milestone", "draft-milestones", "link-source", "knowledge", "release-preview"]) {
     assert.equal(host.hasRpc("mesh." + name), false, name);

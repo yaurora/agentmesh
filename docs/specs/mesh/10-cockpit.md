@@ -6,7 +6,7 @@
 
 ## Responsibilities
 
-- Render the four Pulse Mesh navigation tabs (`Overview`, `Teams`, `Machines`, `Settings`) responsively across wide desktop screens and compact mobile screens using portable React Native primitives.
+- Open Machines first. Render Machines and Settings, with Tasks between them for a ready execution network, responsively across wide desktop screens and compact mobile screens using portable React Native primitives.
 - In Settings under **About Agent Mesh**, show the selected host’s installed and offered Git revisions separately from the running source build. Clear stale offers on a failed recheck, label the status unknown and direct the owner to Paseo’s **Settings → Plugins** for approval ([PA-07](../acceptance.md)).
 - Show every run's live trajectory, current durability state (`saved`, `synced`, `recoverable`, `verified`, `delivered`), plain-language failure/pause reason, and concrete actionable next step (recovery guidance on runtime, policy, router, lease, or verification blockers).
 - Keep Cockpit strictly free of secret material (tokens, private keys, `.env` secrets, raw internal IPs).
@@ -19,7 +19,7 @@ The signed goal snapshot can carry optional `recovery` evidence for a matching C
 
 ### Phone continuity
 
-When Mesh fails, **View Paseo hosts** in Overview opens Machines. Show the selected daemon’s registrations separately from the verified map. Display a safe daemon name alongside the observation time. If the list exceeds 128 hosts, show the displayed and total counts. Distinguish online, unreachable from this daemon, connecting, disabled and connection error. **Refresh hosts** rechecks only the directory. On failure hide old rows and show unknown. A successful empty read shows that this daemon has no registrations. Do not offer connection, project or task actions on these rows.
+Machines shows Paseo hosts directly even if the optional network fails. Show the selected daemon’s registrations separately from the verified map. Display a safe daemon name alongside the observation time. If the list exceeds 128 hosts, show the displayed and total counts. Distinguish online, unreachable from this daemon, connecting, disabled and connection error. **Refresh hosts** rechecks only the directory. On failure hide old rows and show unknown. A successful empty read shows that this daemon has no registrations. Do not offer connection, project or task actions on these rows.
 
 When the selected daemon is reachable, distinguish registered host presence, the execution route, authorized task state and current takeover readiness in existing surfaces. Show the observation source and age. Withhold protected details on lost authorization. Closing the phone must not interrupt an authorized attempt. On return, reconcile the original task before permitting another start. See the [owner workflow checks](../acceptance.md#owner-workflow-review).
 
@@ -28,7 +28,7 @@ When the selected daemon is reachable, distinguish registered host presence, the
 - **Actors:** Operator (Desktop/Web/Mobile), Cockpit State Presenter.
 - **Inputs:** Goal trajectory snapshots, durability stage states (`07`), router/roaming health (`04`), offline/active candidate branches (`08`), 5-kind escalation tickets (`09`), runtime/enrollment status (`01`–`03`).
 - **Conceptual Information Records** *(illustrative domain state only, not wire schemas or existing APIs)*:
-  - `CockpitSurfaceState`: active tab (`Overview`, `Teams`, `Machines`, `Settings`), layout breakpoint (`wide` vs. `compact`), sanitized run summaries, pending escalation badges.
+  - `CockpitSurfaceState`: active tab (`Machines`, optional `Tasks`, `Settings`), layout breakpoint (`wide` vs. `compact`), sanitized run summaries, pending escalation badges.
   - `ActionableDiagnosticCard`: human-readable status, plain cause reason, concrete UI recovery action (zero manual terminal hints), non-secret redacted detail reference.
   - `CandidateComparisonView`: side-by-side active epoch branch vs. rejoined pre-authorized offline candidate branch (`08`) with verification status and explicit promotion/discard choices.
 
@@ -57,8 +57,8 @@ Replace closed task and Anchor subscriptions with bounded retry delays. Retry Co
 
 ## Acceptance Cases
 
-- **`MS10-01` (`positive` — Four tabs adapt across wide and compact viewports):** `Overview`, `Teams`, `Machines`, and `Settings` render legible navigation, KPIs, trajectories, and evidence drawers on both desktop wide viewports and mobile compact viewports using portable primitives.
-- **`MS10-02` (`positive` — Every surfaced blocker displays status, reason, and next action):** Simulated failures across digest check, zero routers (`503`), third-party control/router outage, missing execution consent, and verification budget limit each render human-readable status, plain failure cause, and direct UI recovery action with zero terminal instructions. On compact and wide screens, a blocked discovery shows its reason and **Open settings** on Cockpit, Overview and Machines. Hide **Add a machine** while blocked. For `EXTERNAL_PROFILE_UNVERIFIED`, **Run checks** reports the specific failing profile binding or token-recovery eligibility check without exposing private paths, addresses, or secrets. For [a missing bridge token](01-runtime.md), show **Restore bridge token** only if automatic creation failed on an eligible stopped follower or verified LaunchAgent host. Keep token creation distinct from verified connection.
+- **`MS10-01` (`positive` — Runtime-specific tabs adapt across wide and compact viewports):** `Machines`, optional `Tasks` and `Settings` render legible navigation, KPIs, trajectories, and evidence drawers on both desktop wide viewports and mobile compact viewports using portable primitives.
+- **`MS10-02` (`positive` — Every surfaced blocker displays status, reason, and next action):** Simulated failures across digest check, zero routers (`503`), third-party control/router outage, missing execution consent, and verification budget limit each render human-readable status, plain failure cause, and direct UI recovery action with zero terminal instructions. On compact and wide screens, a blocked discovery shows its reason and **Open settings** in Machines. Hide **Add a machine** while blocked. For `EXTERNAL_PROFILE_UNVERIFIED`, **Run checks** reports the specific failing profile binding or token-recovery eligibility check without exposing private paths, addresses, or secrets. For [a missing bridge token](01-runtime.md), show **Restore bridge token** only if automatic creation failed on an eligible stopped follower or verified LaunchAgent host. Keep token creation distinct from verified connection.
 - **`MS10-03` (`negative` — Raw secrets and internal host IPs never appear in Cockpit UI):** Inspected notifications, Settings cards, evidence drawers, and logs strip private keys, join tokens, `.env` secrets, prompt injection payloads, and raw non-documentation internal IPs.
 - **`MS10-04` (`positive` — Close and reopen preserves live run and inbox):** Operator closes Paseo during active multi-host work or pending escalations -> reopening Paseo restores exact goal trajectory, durability states, and unresolved escalations without dropping remote tasks.
 - **`MS10-05` (`positive` — Honest `1` / `2` / `3+` topology capabilities displayed):** UI shows exact recovery bounds across single-host (`saved` only), two-host (no split-partition auto-takeover), and multi-survivor setups without overclaiming unavailable failover.

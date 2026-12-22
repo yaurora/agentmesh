@@ -13,8 +13,8 @@ Feature: Pulse Mesh in Paseo
   Scenario Outline: Enter Paseo Native
     Given a fresh <layout> Paseo Native screen
     When the primary navigation renders
-    Then its destinations in order are Overview, Machines and Settings
-    And only Overview is selected
+    Then its destinations in order are Machines and Settings
+    And only Machines is selected
     Examples:
       | layout  |
       | wide    |
@@ -24,8 +24,8 @@ Feature: Pulse Mesh in Paseo
   Scenario Outline: Enter the optional execution network
     Given a fresh <layout> Mesh screen with the optional execution network ready
     When the primary navigation renders
-    Then its destinations in order are Overview, Machines, Tasks and Settings
-    And only Overview is selected
+    Then its destinations in order are Machines, Tasks and Settings
+    And only Machines is selected
     Examples:
       | layout  |
       | wide    |
@@ -35,7 +35,7 @@ Feature: Pulse Mesh in Paseo
   Scenario: Open a decision in the right project
     Given Checkout and Invoices have tasks with the same title
     And only Checkout has a decision waiting for me
-    When I open Overview and select that decision
+    When I open Tasks and select that decision
     Then the decision precedes project summaries and opens the Checkout task and attempt
     And returning preserves selection without a second host header, goal form or machine setup toolbar
     And a project without evidence has no invented completion or backup percentage
@@ -81,7 +81,7 @@ Feature: Pulse Mesh in Paseo
     And no milestone scan, planning form or plugin chat is opened
 
   @UI-05 @J6 @FR-11.3 @visual
-  Scenario: Inspect one machine from the native overview
+  Scenario: Inspect one machine on the native map
     Given four distinct hosts in the open Paseo app
     When I select a host and expand a provider
     Then its server identity, route and reported models are visible

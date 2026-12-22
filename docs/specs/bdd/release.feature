@@ -19,7 +19,7 @@ Feature: Distinguish deployment evidence, platform support and deferred scope
   @RL-03 @M2 @FR-5.3 @FR-9.5 @NFR-portability @visual
   Scenario Outline: Human review of native and web surfaces
     Given <client> shows long labels, full IDs in details and larger text in each Paseo theme
-    When a reviewer traverses Overview, Teams, Machines, Settings, workspace and composer controls
+    When a reviewer traverses Machines, Tasks when available, Settings, workspace and composer controls
     Then state and next action are legible in text, selection persists and focus or touch navigation reaches each supported action
     And no approval condition is clipped and technical identifiers do not displace the primary action
     And the verdict records client, layout, theme, build and reviewer separately from simulated render checks

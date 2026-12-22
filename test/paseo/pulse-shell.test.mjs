@@ -75,9 +75,9 @@ async function mountMesh(t, { status = "live", compact = false, theme = darkThem
   }
   const text = () => root.root.findAllByType("Text").map(n => n.children.join("")).join(" ");
   const buttons = () => root.root.findAllByType("Pressable");
-  const overview = () => act(async () => buttons().find(b => b.props.accessibilityLabel === "Overview").props.onPress());
+  const openTasks = () => act(async () => buttons().find(b => b.props.accessibilityLabel === "Tasks").props.onPress());
   const pushAnchor = payload => act(async () => push.get("mesh.anchor.events")(payload));
-  return { root, text, buttons, overview, pushAnchor };
+  return { root, text, buttons, openTasks, pushAnchor };
 }
 
 function assertTextStyles(ui) {
@@ -91,13 +91,14 @@ test("Pulse Mesh shell renders decisions, themed text, and desktop/mobile naviga
   for (const [compact, theme] of [[false, darkTheme], [true, lightTheme]]) {
     const ui = await mountMesh(t, { compact, theme });
     assert.doesNotMatch(ui.text(), /AGENT MESH|Plan from a goal/i);
-    assert.match(ui.text(), /Overview/);
+    assert.doesNotMatch(ui.text(), /Overview/);
+    assert.match(ui.text(), /Tasks/);
     assert.doesNotMatch(ui.text(), /Teams|New team|Member library/);
     assert.match(ui.text(), /Machines/);
     assert.match(ui.text(), /Settings/);
     assert.doesNotMatch(ui.text(), /Cockpit/);
     assertTextStyles(ui);
-    await ui.overview();
+    await ui.openTasks();
     assert.match(ui.text(), /Projects/);
     assert.doesNotMatch(ui.text(), /Off-host backup|100%/i);
     assertTextStyles(ui);
@@ -126,6 +127,7 @@ test("Pulse Mesh shell enforces fail-closed stale lock when disconnected", async
   };
   assertWritesLocked();
 
+  await ui.openTasks();
   await ui.pushAnchor({
     streamId: crypto.randomUUID(), revision: 1, anchorStatus: "ready", role: "cockpit",
     goals: [], openEscalations: [], activeWorkerAttempts: [], activeVerifications: [], recentFailovers: [],
@@ -136,7 +138,7 @@ test("Pulse Mesh shell enforces fail-closed stale lock when disconnected", async
   assert.equal(submitGoal(), undefined);
   assertWritesLocked();
 
-  await ui.overview();
+  await ui.openTasks();
   assert.match(ui.text(), /Disconnected|Last confirmed/i);
   assert.match(ui.text(), /locked/i);
   assertWritesLocked();

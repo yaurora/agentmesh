@@ -8,7 +8,7 @@ Paseo Native is the default for this distributed agent execution plugin. Use the
 
 **Startup boundary.** [ADR-0016](docs/adr/0016-paseo-native-mesh-and-agent-teams.md) and [PN-01](docs/specs/paseo-native-mesh.md) take priority over older Google first-use instructions. Test clean startup with no node, Bridge, CLI, credentials or Hub. Preserve explicit Google configurations and keep errors scoped to that integration.
 
-**Product scope.** Follow [ADR-0013](docs/adr/0013-mesh-product-boundary.md). Build Mesh capabilities only. Callers own Agent Team. Keep roster management, team replication, plans and team files out of the plugin. Protect historical data and existing execution fences. SpecWeft owns SDLC semantics. Keep repository lifecycle workflows outside Mesh. Preserve fences on uncertain legacy writes.
+**Product scope.** Follow [ADR-0013](docs/adr/0013-mesh-product-boundary.md). Build Mesh capabilities only. Open directly on Machines with Settings as the only other Native tab. Do not reintroduce Overview. Optional execution adds Tasks. Callers own Agent Team. Keep roster management, team replication, plans and team files out of the plugin. Protect historical data and existing execution fences. SpecWeft owns SDLC semantics. Keep repository lifecycle workflows outside Mesh. Preserve fences on uncertain legacy writes.
 
 ## Repository map
 

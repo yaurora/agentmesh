@@ -106,9 +106,9 @@ Feature: Preserve the platform and Google AgentMesh contracts independently of a
   @PL-07 @FR-5.3 @NFR-portability @paseo @visual
   Scenario: Surfaces reflect the same selected host, pending work and access limits
     Given a host with active inbound and outbound work, interrupted tasks and pending approvals
-    When the user opens the sidebar, Overview, Teams, Machines, Settings, workspace panel and composer pill
+    When the user opens the sidebar, Machines, Tasks when available, Settings, workspace panel and composer pill
     Then the same host's task links, provider, verified identity, health and blockers agree
-    And users can edit a roster before saving, filter the delegation tree and dispatch separately after review
+    And users can inspect the machine and review a single authorized task before dispatch
     And tool, plan, question, mode and other permission requests remain visible in their authorized context
     And host-backed choices retain saved entries, recovery rules and explicit tool names with validation before saving
     And host-scoped settings persist only non-secret endpoint, binary, service, project, provider, profile and applicable legacy policy choices

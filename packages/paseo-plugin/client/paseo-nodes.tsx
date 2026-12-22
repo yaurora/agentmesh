@@ -170,9 +170,9 @@ export function PaseoNodesView({
   layout,
   map,
   inspect,
-  selected = "",
+  selected,
 }: Pick<PluginScreenProps, "host" | "theme" | "layout"> & {
-  map?: boolean; inspect?: (id: string) => void; selected?: string;
+  map: boolean; inspect: (id: string) => void; selected: string;
 }) {
   const read = useRpc(paseoNodesRpc);
   const names = usePaseoNames();
@@ -227,15 +227,6 @@ export function PaseoNodesView({
   const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
   const text = { color: colors.foreground, fontSize: fontSize?.base ?? 14 };
   const row = { flexDirection: "row" as const, alignItems: "center" as const, flexWrap: "wrap" as const, gap: 8 };
-  function inspectAction(node: PaseoNodeEntry) {
-    if (!inspect || !node.serverId || map) return null;
-    const id = node.linkKind === "self" ? "" : node.serverId;
-    return <Pressable accessibilityRole="button" accessibilityLabel={"View machine · " + displayName(node, names)}
-      style={{ ...row, minHeight: 44, alignSelf: "flex-start" }} onPress={() => inspect(id)}>
-      <Text style={{ ...detail, color: colors.foreground, fontWeight: "600" }}>View machine</Text>
-      <Icon name="ArrowUpRight" size={14} color={colors.accent} />
-    </Pressable>;
-  }
   const nodeCard = {
     backgroundColor: colors.surface2,
     borderColor: colors.border,
@@ -296,7 +287,7 @@ export function PaseoNodesView({
         <Text style={detail}>Showing {appLimit} of {appCount} additional app hosts.</Text>
       )}
 
-      {map && inspect && <PaseoMap names={names} theme={theme} nodes={[selfEntry, ...remoteNodes]}
+      {map && <PaseoMap names={names} theme={theme} nodes={[selfEntry, ...remoteNodes]}
         selected={selected} inspect={inspect} compact={layout.compact} />}
       <View style={nodeCard}>
         <View style={{ ...row, justifyContent: "space-between" }}>
@@ -311,7 +302,6 @@ export function PaseoNodesView({
         {selfEntry.capabilities && (
           <NodeCapabilities capabilities={selfEntry.capabilities} theme={theme} />
         )}
-        {inspectAction(selfEntry)}
       </View>
 
       {remoteNodes.length === 0 ? (
@@ -362,7 +352,6 @@ export function PaseoNodesView({
                 {appOnly && (
                   <Text style={detail}>App only · No background connection from this daemon</Text>
                 )}
-                {inspectAction(node)}
               </View>
             );
           })}

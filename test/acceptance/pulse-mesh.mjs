@@ -24,14 +24,14 @@ export function pulseMeshBinding({ criterion, environment, steps, example }) {
   if (criterion === "UI-01" && matches(
     `Context: a fresh ${layout} Paseo Native screen`,
     "Action: the primary navigation renders",
-    "Outcome: its destinations in order are Overview, Machines and Settings",
-    "Outcome: only Overview is selected",
+    "Outcome: its destinations in order are Machines and Settings",
+    "Outcome: only Machines is selected",
   )) return t => navigation(t, layout, true);
   if (criterion === "UI-01" && matches(
     `Context: a fresh ${layout} Mesh screen with the optional execution network ready`,
     "Action: the primary navigation renders",
-    "Outcome: its destinations in order are Overview, Machines, Tasks and Settings",
-    "Outcome: only Overview is selected",
+    "Outcome: its destinations in order are Machines, Tasks and Settings",
+    "Outcome: only Machines is selected",
   )) return t => navigation(t, layout);
   if (criterion === "UI-07" && matches(
     `Context: a ${layout} screen with verified peer builder offering a2a coding`,
@@ -67,14 +67,12 @@ function explorer(t) {
 
 async function screen(t, layout, native = false) {
   const host = clientHost(t, async name => {
-    if (native) {
-      const self = { serverId: "laptop", name: "Laptop", status: "online", enabled: true, linkKind: "self" };
-      const snapshot = { self, nodes: [self], observedAt: 1 };
-      if (name === "mesh.paseo-nodes") return snapshot;
-      assert.equal(name, "mesh.peers");
-      return { ...snapshot, ready: true, runtime: "paseo", peers: [] };
-    }
+    const self = { serverId: "laptop", name: "Laptop", status: "online", enabled: true, linkKind: "self" };
+    const snapshot = { self, nodes: [self], observedAt: 1 };
+    if (name === "mesh.paseo-nodes") return snapshot;
+    if (name === "mesh.links") return { links: [], projects: [], projectsUnavailable: false, unattended: false };
     assert.equal(name, "mesh.peers");
+    if (native) return { ...snapshot, ready: true, runtime: "paseo", peers: [] };
     return { ready: true, localPeerId: "local-id", peers: [
       { peerId: "builder", labels: { team: "dev" }, services: [{ type: "a2a", name: "coding" }] },
     ] };
@@ -84,14 +82,14 @@ async function screen(t, layout, native = false) {
 
 async function navigation(t, layout, native = false) {
   const view = await screen(t, layout, native);
-  if (native) await expectText(t, view, /Paseo hosts/);
+  await expectText(t, view, native ? /1 online/ : /builder/);
   const controls = view.root.findAllByType("Pressable").map(n => n.props)
-    .filter(p => typeof p.accessibilityState?.selected === "boolean");
-  const tabs = native ? ["Overview", "Machines", "Settings"] : ["Overview", "Machines", "Tasks", "Settings"];
+    .filter(p => p.accessibilityRole === "tab");
+  const tabs = native ? ["Machines", "Settings"] : ["Machines", "Tasks", "Settings"];
   assert.deepEqual(controls.map(p => p.accessibilityLabel), tabs);
-  assert.deepEqual(controls.map(p => p.accessibilityState.selected), tabs.map(tab => tab === "Overview"));
-  if (native) return "Paseo Native selected Overview and displayed the machine and settings tabs.";
-  return "Overview selected with the optional execution network active.";
+  assert.deepEqual(controls.map(p => p.accessibilityState.selected), tabs.map(tab => tab === "Machines"));
+  if (native) return "Paseo Native opened Machines with only Machines and Settings in navigation.";
+  return "Machines selected with the optional execution network active.";
 }
 
 async function selectBuilder(t, layout) {

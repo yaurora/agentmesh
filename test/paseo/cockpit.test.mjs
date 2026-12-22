@@ -100,6 +100,10 @@ async function mount(t, { compact = false, snapshot = {}, state = {}, notificati
         return { status: contract.name === "mesh.anchor.events" ? status : "live" };
       },
       useRpc: contract => async input => {
+        if (contract.name === "mesh.paseo-nodes") {
+          const self = { serverId: "local", name: "Laptop", linkKind: "self", enabled: true, status: "online" };
+          return { self, nodes: [self], observedAt: 1 };
+        }
         if (contract.name === "mesh.links") return { links: [], projects: [], projectsUnavailable: false, unattended: false };
         if (contract.name === "mesh.peers") return { ready: true, localPeerId: "local", peers: [] };
         const name = contract.name.replace(/^mesh\.anchor\./, "");
@@ -134,7 +138,7 @@ async function mount(t, { compact = false, snapshot = {}, state = {}, notificati
   await render();
   assert.deepEqual(calls, []);
   const send = value => act(async () => subscriptions.get("mesh.anchor.events")(value));
-  if (!settings) await send(payload);
+
   const all = type => tree.root.findAllByType(type);
   const button = label => all("Pressable").filter(n => n.props.accessibilityLabel === label).at(-1);
   const press = label => act(async () => {
@@ -142,6 +146,8 @@ async function mount(t, { compact = false, snapshot = {}, state = {}, notificati
     assert.ok(node && !node.props.disabled, label);
     await node.props.onPress();
   });
+  if (!settings && !route) await press("Tasks");
+  if (!settings && (!route || route.params?.goalId)) await send(payload);
   const fill = (label, value) => act(async () => {
     const node = all("TextInput").find(n => n.props.accessibilityLabel.startsWith(label));
     assert.ok(node && node.props.editable, label);
@@ -162,9 +168,9 @@ async function mount(t, { compact = false, snapshot = {}, state = {}, notificati
   };
 }
 
-for (const compact of [false, true]) test("Overview presents Anchor work without duplicate KPIs · " + (compact ? "mobile light" : "desktop dark"), async t => {
+for (const compact of [false, true]) test("Tasks presents Anchor work without duplicate KPIs · " + (compact ? "mobile light" : "desktop dark"), async t => {
   const ui = await mount(t, { compact });
-  assert.equal(ui.button("Overview").props.accessibilityState.selected, true);
+  assert.equal(ui.button("Tasks").props.accessibilityState.selected, true);
   assert.doesNotMatch(ui.text(), /Anchor Status|Active Goals|Submit Goal/);
   for (const node of ui.all("Text")) {
     assert.ok(node.props.style?.color, node.children.join(""));
@@ -186,6 +192,7 @@ test("notification selects the requested goal and highlights its exception", asy
 test("invalid notification IDs fall back to Mesh", async t => {
   const ui = await mount(t, { notification: { goalId: "invalid", escalationId: "bad" } });
   assert.deepEqual(ui.route, { screenId: "mesh" });
+  assert.equal(ui.button("Machines").props.accessibilityState.selected, true);
   assert.doesNotMatch(ui.text(), /Deep-linked/);
 });
 
@@ -216,7 +223,7 @@ for (const [reason, message] of [
   assert.deepEqual(ui.calls, before);
 });
 
-test("Overview never offers a standalone goal composer", async t => {
+test("Tasks never offers a standalone goal composer", async t => {
   const ui = await mount(t, { snapshot: { goals: [] } });
   assert.equal(ui.button("Submit Goal"), undefined);
   assert.deepEqual(ui.inputs("submit-goal"), []);
@@ -497,7 +504,7 @@ for (const compact of [false, true]) {
         hasRelayCircuit: true, summary: "Network health fixture summary",
       };
       const ui = await mount(t, { compact, snapshot: status ? { nodeNetwork } : {} });
-      assert.equal(ui.button("Overview").props.accessibilityState.selected, true);
+      assert.equal(ui.button("Tasks").props.accessibilityState.selected, true);
       for (const node of ui.all("Text")) {
         assert.ok(node.props.style?.color, node.children.join(""));
         assert.equal(typeof node.props.style.fontSize, "number");

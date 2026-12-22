@@ -289,18 +289,16 @@ for (const compact of [true, false]) {
     } });
     const ui = clientHost(t, server.rpc, app.sdk);
     const view = await ui.render(ui.screens.get("mesh").Component, props(compact));
-    for (const tab of ["Overview", "Machines"]) {
-      if (tab === "Machines") await press(view, tab);
-      await expectText(t, view, /4 online/);
-      await expectText(t, view, /Container.*containerProvider \(2 models\).*7 projects/);
-      await expectText(t, view, /Windows.*winProvider \(2 models\).*7 projects/);
-      assert.match(visible(view), /mac-a/);
-      assert.match(visible(view), /Studio/);
-      assert.equal(visible(view).match(/Daemon linked/g)?.length, 1);
-      assert.equal(visible(view).match(/App connected/g)?.length, 2);
-      assert.doesNotMatch(visible(view), /CANARY|hidden|inactive/);
-      assert.deepEqual(borrowed.splice(0).sort(), ["container", "win"]);
-    }
+    assert.doesNotMatch(visible(view), /Overview/);
+    await expectText(t, view, /4 online/);
+    await expectText(t, view, /Container.*containerProvider \(2 models\).*7 projects/);
+    await expectText(t, view, /Windows.*winProvider \(2 models\).*7 projects/);
+    assert.match(visible(view), /mac-a/);
+    assert.match(visible(view), /Studio/);
+    assert.equal(visible(view).match(/Daemon linked/g)?.length, 1);
+    assert.equal(visible(view).match(/App connected/g)?.length, 2);
+    assert.doesNotMatch(visible(view), /CANARY|hidden|inactive/);
+    assert.deepEqual(borrowed.splice(0).sort(), ["container", "win"]);
     await app.update([...appHosts.slice(0, 2), { ...appHosts[2], status: "offline" }]);
     await expectText(t, view, /2 online/);
     assert.match(visible(view), /Windows.*Unreachable/);

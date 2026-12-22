@@ -2,11 +2,11 @@ Agent Mesh uses Paseo Native by default. It shows the hosts in your Paseo app al
 
 ## How it works
 
-Open **Overview** or **Machines** on one host. Agent Mesh automatically uses existing Paseo connections to check online hosts’ providers and project counts. Changes in the app’s host list appear without switching hosts. A host with different names in the two lists appears once when the server IDs match.
+Open **Machines** on one host. Agent Mesh automatically uses existing Paseo connections to check online hosts’ providers and project counts. Changes in the app’s host list appear without switching hosts. A host with different names in the two lists appears once when the server IDs match.
 
 **App connected** means the open app supplies the connection. **Daemon linked** means the selected daemon has a saved connection. Its status can be offline or disabled even while the app is connected. Run checks and agent discovery read the selected daemon’s directory only. Being online grants no repository access or permission to run tasks.
 
-Choose **View machine** to locate a host on the map. A solid line represents an online daemon link. A dotted line uses the open app. Select a provider for reported models and modes. Renaming a machine changes its label on this device only.
+The plugin opens directly on the machine map. Select a host to inspect its route, identity and capabilities. A solid line represents an online daemon link. A dotted line uses the open app. Select a provider for reported models and modes. Renaming a machine changes its label on this device only.
 
 ### Optional Google AgentMesh features
 

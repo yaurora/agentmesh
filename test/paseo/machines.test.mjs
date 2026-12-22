@@ -103,7 +103,7 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   await press("Discover nodes");
   assert.match(visible(), /No new machines available/);
   assert.match(visible(), /inference:\/\/model/);
-  await press("Overview");
+  await press("Tasks");
   await press("Machines");
   await t.waitFor(() => assert.match(visible(), /Connect to send tasks/));
   assert.doesNotMatch(visible(), /No new machines available|Machine ID · new-peer/);
@@ -158,7 +158,7 @@ for (const compact of [true, false]) test((compact ? "compact" : "wide") +
   assert.match(visible(), /Offline/);
 });
 
-test("an incoming request is one tap from Overview, accepts without granting any projects", async t => {
+test("an incoming request opens in Machines, accepts without granting any projects", async t => {
   let link = relationship({ phase: "incoming", requestId, level: "unattended", suggested: ["repo"] });
   const accepted = [];
   const ui = await render(t, async (name, input) => {
@@ -175,12 +175,12 @@ test("an incoming request is one tap from Overview, accepts without granting any
     assert.fail(name);
   });
   const { visible, press, find } = ui;
-  await press("Overview");
+  assert.doesNotMatch(visible(), /Overview/);
   await t.waitFor(async () => {
     await act(async () => { await new Promise(resolve => setImmediate(resolve)); });
     assert.match(visible(), /Studio wants to connect/);
   }, { timeout: 1000 });
-  await press("Review");
+  assert.ok(find("Accept"));
   assert.match(visible(), /Legacy Full Access/);
   assert.doesNotMatch(visible(), /Same repository|Checkout|Docs/);
   await press("Accept");
@@ -258,6 +258,7 @@ for (const compact of [true, false]) test("project overview on " + (compact ? "c
     if (name === "mesh.project-access") { saves.push(input); return { ok: true }; }
     return {};
   }, compact);
+  await ui.press("Tasks");
   await ui.press("Open project · Checkout");
   assert.match(ui.visible(), /Repository.*main/);
   await ui.press("Edit access");
@@ -284,6 +285,7 @@ test("Browse binds a Paseo project without sending a grant or changing the exist
     if (["mesh.repository", "mesh.bind-project"].includes(name)) return { projectId: "repo", path: "/repo", name: "Checkout", branch: "main" };
     return {};
   }, true, settings);
+  await ui.press("Tasks");
   await ui.press("Add project");
   await ui.press("Browse");
   await ui.press("Checkout");
@@ -305,6 +307,7 @@ test("Project access shows inherited read grants and reports stale saves", async
     if (name === "mesh.project-access") { saves.push(input); throw new Error("Project access changed."); }
     return {};
   }, false);
+  await ui.press("Tasks");
   await ui.press("Open project · Checkout");
   await ui.press("Edit access");
   assert.ok(ui.find("Read repository · Studio").props.accessibilityState.checked);
