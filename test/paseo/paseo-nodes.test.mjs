@@ -247,7 +247,16 @@ test("Machines screen renders SPOF verdict, merges App-only observations without
   );
 
   const host = clientHost(t, async name => {
-    if (name === "mesh.repos") return { trustBoundary: "host-level-guardrail", repos: [] };
+    if (name === "mesh.repos") {
+      return {
+        trustBoundary: "host-level-guardrail",
+        mode: "default-allow-denylist",
+        projects: [
+          { serverId: "mbp", hostName: "My MacBook Pro", projectId: "prj_1", name: "agentmesh", rootPath: "/Users/dev/repos/agentmesh", kind: "git", blocked: false },
+        ],
+        blocked: [],
+      };
+    }
     if (name === "mesh.dispatch-receipts") return { receipts: [] };
     assert.equal(name, "mesh.paseo-nodes");
     return {
@@ -291,6 +300,9 @@ test("Machines screen renders SPOF verdict, merges App-only observations without
   const text1 = visible(view);
   assert.match(text1, /Incomplete/);
   assert.match(text1, /Peer-to-peer mesh/);
+  assert.match(text1, /Projects across hosts \(1\)/);
+  assert.match(text1, /Default-allow · Host-level guardrail/);
+  assert.equal(/Register repository/.test(text1), false);
   assert.match(text1, /Stale host registrations \(1\)/);
   assert.match(text1, /paseo host rm hst_dup_1/);
   assert.match(text1, /X-TOOL-8966/);

@@ -1,6 +1,6 @@
 # AGENTS.md — `agentmesh`
 
-Pure Paseo full-mesh topology verifier, capability inspector, and guarded task dispatcher (`@agentmesh/core` + `@agentmesh/paseo` `0.2.2`), following [ADR-0018](docs/adr/0018-pure-paseo-full-mesh.md).
+Pure Paseo full-mesh topology verifier, live project/capability inspector, and zero-friction guarded task dispatcher (`@agentmesh/core` + `@agentmesh/paseo` `0.3.0`), following [ADR-0018](docs/adr/0018-pure-paseo-full-mesh.md).
 
 **Current state (branch `rescue/paseo-mesh-slim`):** Legacy Google AgentMesh, Delivery Anchor, Raft experiments, Teams, and SDLC Cockpit were removed from active source and preserved in Git tag `archive/pre-rescue-0.1.7` (`c72851a`). The plugin now focuses solely on reading each daemon's `hosts.list()`, verifying peer identities, computing the directed N x N link matrix and single points of failure (cut vertices), inspecting ready providers/models/modes/project counts, and exposing `mesh_discover_peers` (`{}`). Live multi-host verification across all four physical machines and refreshing `assets/` screenshots remain open.
 
@@ -9,13 +9,13 @@ Pure Paseo full-mesh topology verifier, capability inspector, and guarded task d
 - `README.md` — Project overview, full-mesh pairing steps, and local commands.
 - `docs/adr/0018-pure-paseo-full-mesh.md` — Active Route A architecture decision (earlier ADRs `0001`–`0017` kept as history).
 - `docs/specs/paseo-native-mesh.md` — Historical Paseo Native spec (note: Route A supersedes optional Google/team sections).
-- `packages/mesh-core/src/` — `@agentmesh/core` (`paseo-nodes.ts`, `topology.ts`, `repositories.ts`, `dispatch.ts`, `index.ts`): host-agnostic node merge, leak-proof route classification (`tailscale`/`direct`/`relay`/`unknown`), directed N x N topology / SPOF analyzer, raw Git remote validation & grant coupling, and idempotent dispatch planning/receipt resolution.
+- `packages/mesh-core/src/` — `@agentmesh/core` (`paseo-nodes.ts`, `topology.ts`, `dispatch.ts`, `index.ts`): host-agnostic node merge, leak-proof route classification (`tailscale`/`direct`/`relay`/`unknown`), directed N x N topology / SPOF analyzer, live project matching, and idempotent dispatch planning/receipt resolution.
 - `packages/mesh-core/test/` — Unit tests (`topology.test.ts`, `dispatch.test.ts`).
-- `packages/paseo-plugin/` — `@agentmesh/paseo` (`0.2.2`):
-  - `index.server.ts` — Registers `mesh.paseo-nodes`, `mesh.node-tags`, `mesh.status`, `mesh.peers`, `mesh.repos`, `mesh.repo-register`, `mesh.repo-grant`, `mesh.repo-remove`, `mesh.dispatch`, `mesh.dispatch-receipts`, `mesh.task-status`, `mesh_discover_peers`, `mesh_list_repos`, `mesh_dispatch_task`, `mesh_task_status`, and `agent.open.before`.
+- `packages/paseo-plugin/` — `@agentmesh/paseo` (`0.3.0`):
+  - `index.server.ts` — Registers `mesh.paseo-nodes`, `mesh.node-tags`, `mesh.status`, `mesh.peers`, `mesh.repos`, `mesh.project-block`, `mesh.dispatch`, `mesh.dispatch-receipts`, `mesh.task-status`, `mesh_discover_peers`, `mesh_list_repos`, `mesh_dispatch_task`, `mesh_task_status`, and `agent.open.before`.
   - `index.client.tsx` — Registers `Mesh` screen, `Agent Mesh` settings screen, and sidebar item.
   - `shared/` — Zod wire contracts (`paseo-nodes.ts`, `discovery.ts`, `paseo-capabilities.ts`, `repos.ts`) plus client-side merge/topology helpers.
-  - `server/` — `paseo-nodes.ts` (single-handle remote `hosts.list()` identity check + link extraction + capability inspection with 5s timeout), `routing.ts` (per-host role tags under `plugins/agentmesh-v2/routing.json`), `repos.ts` (local repo registry & guardrail store under `plugins/agentmesh-v2/`), `dispatch.ts` (serialized cross-host idempotent dispatcher + live `mesh_task_status` outcome/reconciliation).
+  - `server/` — `paseo-nodes.ts` (single-handle remote `hosts.list()` identity check + link extraction + capability & live project inspection with 5s timeout), `routing.ts` (per-host role tags under `plugins/agentmesh-v2/routing.json`), `blocks.ts` (optional default-allow denylist under `plugins/agentmesh-v2/blocks.json`), `dispatch.ts` (serialized cross-host idempotent dispatcher + live `mesh_task_status` outcome/reconciliation).
   - `client/` — `mesh-screen.tsx` (`Machines` and `Settings` tabs), `paseo-nodes.tsx`, `topology-view.tsx`, `mesh-graph.tsx` (equal-peer React Native mesh graph + Matrix toggle), `repos.tsx`, `app-nodes.ts`, `names.tsx` (`paseo-machine-names`), `pulse.tsx`, `settings.tsx`.
 - `test/paseo/` — Seam 2 harnesses (`host.mjs`, `client-host.mjs`), `paseo-nodes.test.mjs`, and `dispatch.test.mjs`.
 - `scripts/` — Boundary checks (`check-core-imports.mjs`, `check-imports.mjs`, `check-paseo.mjs`) and standalone packager/release checks (`package-paseo.mjs`, `paseo-build.mjs`, `verify-paseo.mjs`, `check-paseo-release.sh`, `check-paseo-git.mjs`).
@@ -34,6 +34,6 @@ npm run package:paseo -- /absolute/path/to/empty-candidate
 - **No fake mesh claims:** Never treat App-only visibility as a daemon link or override daemon status with App status. Mark unreadable remote directories `unknown`, never `missing` or `online`.
 - **No secret leakage:** Never expose `targetDescription`, IPs, raw URLs, tokens, or raw error messages over RPC or UI. Only emit coarse `routeKind` (`tailscale`, `direct`, `relay`, `unknown`).
 - **Preserve legacy user data:** Never read, migrate, or delete old files under `~/.paseo/plugins/agentmesh/` or old `mesh.json` settings. Store new v0.2 registry/receipt state strictly under `~/.paseo/plugins/agentmesh-v2/`.
-- **Be honest about the trust boundary:** Local repo `read`/`execute` toggles are dispatch guardrails (`host-level-guardrail`), not hard isolation against peers holding Paseo `workspace.write`.
+- **Be honest about the trust boundary:** Optional per-project/host `Block` entries are default-allow dispatch guardrails (`host-level-guardrail`), not hard isolation against peers holding Paseo `workspace.write`.
 - **Core & UI isolation:** `packages/mesh-core` stays host-agnostic. `packages/paseo-plugin/client` uses React Native primitives and Paseo theme tokens only (no DOM outside `client/web.ts`).
 - **Check before merging:** Pushing `main` triggers `.github/workflows/publish-paseo.yml`. Do not merge or publish without explicit approval.

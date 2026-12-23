@@ -5,16 +5,16 @@ import {
   serverIdSchema,
   type PaseoNodeCapabilities,
   type PaseoNodeEntry,
+  type PaseoProjectSummary,
 } from "./paseo-nodes.js";
-import { repoIdSchema } from "./repositories.js";
 
 export const dispatchErrorCodeSchema = z.enum([
   "NODE_OFFLINE",
   "NODE_APP_ONLY_UNAVAILABLE",
   "NODE_IDENTITY_MISMATCH",
-  "REPO_NOT_FOUND",
-  "REPO_NODE_UNAUTHORIZED",
-  "REPO_EXECUTION_UNAUTHORIZED",
+  "PROJECT_BLOCKED",
+  "PROJECT_NOT_FOUND",
+  "PROJECT_AMBIGUOUS",
   "REPO_PATH_REQUIRED",
   "DISPATCH_CONFLICT",
   "DISPATCH_OUTCOME_UNKNOWN",
@@ -44,10 +44,11 @@ function sha256Hex(value: unknown): string {
 
 const idSchema = z.string().min(1).max(128).refine(safeId, "Reserved identifier.");
 const selectorSchema = z.string().regex(/^[\w.-]{1,64}$/);
+export const projectRefSchema = z.string().trim().min(1).max(256).refine(v => !CONTROLS_RE.test(v), "Invalid project reference.");
 
 const identityShape = {
   targetServerId: serverIdSchema.refine(safeId, "Reserved identifier."),
-  repoId: repoIdSchema,
+  project: projectRefSchema,
   taskId: idSchema,
   attemptId: idSchema,
   idempotencyKey: idSchema,
@@ -56,7 +57,7 @@ const identityShape = {
 export const dispatchIntentSchema = z.strictObject({
   ...identityShape,
   prompt: z.string().min(1).max(65_536),
-  provider: selectorSchema,
+  provider: selectorSchema.optional(),
   model: z.string().regex(/^[\w.:/-]{1,128}$/).optional(),
   modeId: selectorSchema.optional(),
   effort: selectorSchema.optional(),
@@ -139,6 +140,43 @@ export function checkTargetRoute(input: {
   return { ok: true, isSelf: false } as const;
 }
 
+/** Resolve a project reference strictly against live projects reported by the target host. */
+export function resolveTargetProject(
+  projectRef: string,
+  projects: readonly PaseoProjectSummary[],
+):
+  | { ok: true; project: PaseoProjectSummary }
+  | { ok: false; errorCode: "PROJECT_NOT_FOUND" | "PROJECT_AMBIGUOUS"; reason: string } {
+  const query = projectRef.trim();
+  const lower = query.toLowerCase();
+
+  const exactId = projects.find(p => p.projectId === query);
+  if (exactId) return { ok: true, project: exactId };
+
+  const exactPath = projects.find(p => p.rootPath === query);
+  if (exactPath) return { ok: true, project: exactPath };
+
+  const byName = projects.filter(p => p.name.toLowerCase() === lower);
+  if (byName.length === 1) return { ok: true, project: byName[0]! };
+  if (byName.length > 1) {
+    const choices = byName.slice(0, 6).map(p => `${p.projectId} (${p.rootPath})`).join(", ");
+    return {
+      ok: false,
+      errorCode: "PROJECT_AMBIGUOUS",
+      reason: `Multiple projects match "${query}". Pass projectId or cwd: ${choices}`,
+    };
+  }
+
+  const available = projects.slice(0, 12).map(p => p.name).join(", ");
+  return {
+    ok: false,
+    errorCode: "PROJECT_NOT_FOUND",
+    reason: available
+      ? `Project "${query}" not found on target host. Available: ${available}`
+      : `Project "${query}" not found and target host reports no Paseo projects.`,
+  };
+}
+
 export function mapPaseoAgentCreateOptions(input: {
   cwd: string;
   intent: DispatchIntent;
@@ -153,21 +191,27 @@ export function mapPaseoAgentCreateOptions(input: {
   if (!parsed.success) {
     return { ok: false, errorCode: "DISPATCH_CONFIG_INVALID" as const, reason: "Invalid dispatch options." } as const;
   }
-  const { provider, model, modeId, effort, idempotencyKey, prompt, title } = parsed.data;
-  const selected = capabilities.providers.find(candidate => candidate.id === provider);
+  const { provider: requestedProvider, model: requestedModel, modeId, effort, idempotencyKey, prompt, title } = parsed.data;
+  const selected = requestedProvider
+    ? capabilities.providers.find(candidate => candidate.id === requestedProvider)
+    : capabilities.providers.find(candidate => candidate.ready === true);
   if (
-    selected?.ready !== true ||
-    (model && !selected.models.includes(model)) ||
+    !selected ||
+    selected.ready !== true ||
+    (requestedModel && !selected.models.includes(requestedModel)) ||
     (modeId && !selected.modes.includes(modeId))
   ) {
     return {
       ok: false,
       errorCode: "CAPABILITY_UNAVAILABLE" as const,
-      reason: "The requested provider, model, or mode is unavailable on the target host.",
+      reason: requestedProvider
+        ? "The requested provider, model, or mode is unavailable on the target host."
+        : "No ready agent provider is available on the target host.",
     } as const;
   }
+  const resolvedModel = requestedModel ?? (!requestedProvider ? (selected.defaultModel ?? selected.models[0]) : undefined);
   const config = {
-    provider: model ? `${provider}/${model}` : provider,
+    provider: resolvedModel ? `${selected.id}/${resolvedModel}` : selected.id,
     ...(modeId ? { modeId } : {}),
     ...(effort ? { thinkingOptionId: effort } : {}),
   };

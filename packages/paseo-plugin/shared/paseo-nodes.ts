@@ -18,11 +18,21 @@ export const paseoProviderCapabilitySchema = z.strictObject({
   defaultModel: z.string().regex(/^[\w.:/-]{1,128}$/).optional(),
 });
 
+export const paseoProjectKindSchema = z.enum(["directory", "git", "non_git"]);
+
+export const paseoProjectSummarySchema = z.strictObject({
+  projectId: z.string().min(1).max(128),
+  name: z.string().min(1).max(120),
+  rootPath: z.string().min(1).max(1024),
+  kind: paseoProjectKindSchema,
+});
+
 export const paseoNodeCapabilitiesSchema = z.strictObject({
   os: z.string().regex(/^[\w.-]{1,64}$/).optional(),
   arch: z.string().regex(/^[\w.-]{1,64}$/).optional(),
   providers: z.array(paseoProviderCapabilitySchema).max(64),
   projectCount: z.number().int().nonnegative().max(10_000),
+  projects: z.array(paseoProjectSummarySchema).max(200).optional(),
   observedAt: z.number().int().nonnegative(),
   error: z.string().min(1).max(240).optional(),
 });
@@ -138,6 +148,8 @@ export type PaseoEdgeSource = z.infer<typeof paseoEdgeSourceSchema>;
 export type PaseoHostErrorCode = z.infer<typeof paseoHostErrorCodeSchema>;
 export type PaseoHostIssue = z.infer<typeof paseoHostIssueSchema>;
 export type PaseoProviderCapability = z.infer<typeof paseoProviderCapabilitySchema>;
+export type PaseoProjectKind = z.infer<typeof paseoProjectKindSchema>;
+export type PaseoProjectSummary = z.infer<typeof paseoProjectSummarySchema>;
 export type PaseoNodeCapabilities = z.infer<typeof paseoNodeCapabilitiesSchema>;
 export type PaseoNodeEntry = z.infer<typeof paseoNodeEntrySchema>;
 export type PaseoDirectoryLink = z.infer<typeof paseoDirectoryLinkSchema>;

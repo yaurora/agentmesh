@@ -1,87 +1,60 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-import { serverIdSchema } from "./paseo-nodes";
+import { paseoProjectKindSchema, serverIdSchema } from "./paseo-nodes";
 
-const repoIdSchema = z.string().min(3).max(256);
-const pathSchema = z.string().min(1).max(1024);
+const projectRefSchema = z.string().trim().min(1).max(256);
 
-export const repoAccessGrantSchema = z.strictObject({
-  read: z.boolean(),
-  execute: z.boolean(),
+export const blockedProjectRuleSchema = z.strictObject({
+  serverId: serverIdSchema,
+  project: projectRefSchema,
+  blockedAt: z.number().int().nonnegative(),
 });
+export type BlockedProjectRule = z.infer<typeof blockedProjectRuleSchema>;
 
-export const registeredRepoViewSchema = z.strictObject({
-  repoId: repoIdSchema,
-  displayName: z.string().min(1).max(80),
-  gitRemoteUrl: z.string().nullable(),
-  localPath: pathSchema.optional(),
-  targetPaths: z.record(serverIdSchema, pathSchema),
-  authorizedNodes: z.record(serverIdSchema, repoAccessGrantSchema),
-  updatedAt: z.number().int().nonnegative(),
+export const discoveredHostProjectSchema = z.strictObject({
+  serverId: serverIdSchema,
+  hostName: z.string().min(1).max(80),
+  projectId: z.string().min(1).max(128),
+  name: z.string().min(1).max(120),
+  rootPath: z.string().min(1).max(1024),
+  kind: paseoProjectKindSchema,
+  blocked: z.boolean(),
 });
-export type RegisteredRepoView = z.infer<typeof registeredRepoViewSchema>;
-
-export const repoErrorCodeSchema = z.enum([
-  "INVALID_GIT_URL",
-  "CONFLICTING_ORIGIN",
-  "INVALID_LOCAL_PATH",
-  "REPO_NOT_FOUND",
-  "REPO_NODE_UNAUTHORIZED",
-  "REPO_EXECUTION_UNAUTHORIZED",
-  "REPO_PATH_REQUIRED",
-]);
+export type DiscoveredHostProject = z.infer<typeof discoveredHostProjectSchema>;
 
 export const reposListRpc = defineRpc({
   name: "mesh.repos",
   input: z.strictObject({}),
   output: z.strictObject({
     trustBoundary: z.literal("host-level-guardrail"),
-    repos: z.array(registeredRepoViewSchema).max(256),
+    mode: z.literal("default-allow-denylist"),
+    projects: z.array(discoveredHostProjectSchema).max(1000),
+    blocked: z.array(blockedProjectRuleSchema).max(256),
   }),
 });
 
-export const repoRegisterRpc = defineRpc({
-  name: "mesh.repo-register",
+export const projectBlockRpc = defineRpc({
+  name: "mesh.project-block",
   input: z.strictObject({
-    displayName: z.string().trim().min(1).max(80),
-    gitRemoteUrl: z.string().max(512).nullable().optional(),
-    localPath: pathSchema.optional(),
-    localSlug: z.string().regex(/^[\w-][\w.-]{0,127}$/).optional(),
-  }),
-  output: z.union([
-    z.strictObject({ ok: z.literal(true), repo: registeredRepoViewSchema }),
-    z.strictObject({ ok: z.literal(false), errorCode: repoErrorCodeSchema, reason: z.string().max(240) }),
-  ]),
-});
-
-export const repoGrantRpc = defineRpc({
-  name: "mesh.repo-grant",
-  input: z.strictObject({
-    repoId: repoIdSchema,
     serverId: serverIdSchema,
-    read: z.boolean().optional(),
-    execute: z.boolean().optional(),
-    targetPath: pathSchema.nullable().optional(),
+    project: projectRefSchema,
+    blocked: z.boolean(),
   }),
-  output: z.union([
-    z.strictObject({ ok: z.literal(true), repo: registeredRepoViewSchema }),
-    z.strictObject({ ok: z.literal(false), errorCode: repoErrorCodeSchema, reason: z.string().max(240) }),
-  ]),
-});
-
-export const repoRemoveRpc = defineRpc({
-  name: "mesh.repo-remove",
-  input: z.strictObject({ repoId: repoIdSchema }),
-  output: z.strictObject({ removed: z.boolean() }),
+  output: z.strictObject({
+    trustBoundary: z.literal("host-level-guardrail"),
+    serverId: serverIdSchema,
+    project: projectRefSchema,
+    blocked: z.boolean(),
+  }),
 });
 
 export const dispatchErrorCodeSchema = z.enum([
   "NODE_OFFLINE",
   "NODE_APP_ONLY_UNAVAILABLE",
   "NODE_IDENTITY_MISMATCH",
-  "REPO_NOT_FOUND",
-  "REPO_NODE_UNAUTHORIZED",
-  "REPO_EXECUTION_UNAUTHORIZED",
+  "PROJECT_BLOCKED",
+  "PROJECT_NOT_FOUND",
+  "PROJECT_AMBIGUOUS",
   "REPO_PATH_REQUIRED",
   "DISPATCH_CONFLICT",
   "DISPATCH_OUTCOME_UNKNOWN",
@@ -91,7 +64,7 @@ export const dispatchErrorCodeSchema = z.enum([
 
 export const dispatchReceiptViewSchema = z.strictObject({
   targetServerId: serverIdSchema,
-  repoId: repoIdSchema,
+  project: projectRefSchema,
   taskId: z.string().min(1).max(128),
   attemptId: z.string().min(1).max(128),
   idempotencyKey: z.string().min(1).max(128),
@@ -110,18 +83,18 @@ export const dispatchRpc = defineRpc({
   name: "mesh.dispatch",
   input: z.strictObject({
     targetServerId: serverIdSchema,
-    repoId: repoIdSchema,
-    taskId: z.string().min(1).max(128),
-    attemptId: z.string().min(1).max(128),
-    idempotencyKey: z.string().min(1).max(128),
+    project: projectRefSchema,
     prompt: z.string().min(1).max(65_536),
-    provider: z.string().regex(/^[\w.-]{1,64}$/),
+    taskId: z.string().min(1).max(128).optional(),
+    attemptId: z.string().min(1).max(128).optional(),
+    idempotencyKey: z.string().min(1).max(128).optional(),
+    provider: z.string().regex(/^[\w.-]{1,64}$/).optional(),
     model: z.string().regex(/^[\w.:/-]{1,128}$/).optional(),
     modeId: z.string().regex(/^[\w.-]{1,64}$/).optional(),
     effort: z.string().regex(/^[\w.-]{1,64}$/).optional(),
     role: z.string().min(1).max(64).optional(),
     title: z.string().min(1).max(160).optional(),
-    cwd: pathSchema.optional(),
+    cwd: z.string().min(1).max(1024).optional(),
   }),
   output: z.union([
     z.strictObject({
@@ -133,7 +106,7 @@ export const dispatchRpc = defineRpc({
     z.strictObject({
       ok: z.literal(false),
       errorCode: dispatchErrorCodeSchema,
-      reason: z.string().max(240),
+      reason: z.string().max(480),
       receipt: dispatchReceiptViewSchema.optional(),
     }),
   ]),
@@ -173,7 +146,7 @@ export const taskStatusRpc = defineRpc({
       ok: z.literal(true),
       idempotencyKey: z.string().min(1).max(128),
       targetServerId: serverIdSchema,
-      repoId: repoIdSchema,
+      project: projectRefSchema,
       taskId: z.string().min(1).max(128),
       attemptId: z.string().min(1).max(128),
       receiptStatus: z.enum(["pending", "confirmed", "unknown", "failed"]),

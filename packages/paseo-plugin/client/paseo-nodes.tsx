@@ -20,7 +20,7 @@ import {
 import { readAppHostSnapshot, useAppNodes } from "./app-nodes";
 import { RenameMachine, usePaseoNames } from "./names";
 import { PulseButton, StatusPill, type Theme, type Tone } from "./pulse";
-import { ReposSection } from "./repos";
+import { ProjectsSection } from "./repos";
 import { TopologyView } from "./topology-view";
 
 const nodeStatus: Record<PaseoNodeStatus, { label: string; tone: Tone }> = {
@@ -439,7 +439,7 @@ export function PaseoNodesView({
         />
       )}
 
-      <ReposSection host={host} theme={theme} nodes={mergedNodes} nameFor={nameFor} />
+      <ProjectsSection host={host} theme={theme} nameFor={nameFor} />
     </>}
   </View>;
 }

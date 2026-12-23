@@ -100,10 +100,24 @@ export async function readAppHostSnapshot(serverId: string, signal: AbortSignal)
     };
     let capabilities: PaseoNodeCapabilities;
     try {
-      const [snapshot, projects] = await Promise.all([api.providers.snapshot(), api.projects.list()]);
+      const [snapshot, projectsRes] = await Promise.all([api.providers.snapshot(), api.projects.list()]);
+      const rawProjects = Array.isArray(projectsRes?.projects) ? projectsRes.projects : [];
+      const projects = rawProjects.slice(0, 200).flatMap(item => {
+        if (!item || typeof item !== "object" || !item.projectId || !item.projectRootPath) return [];
+        const kind = item.projectKind === "git" || item.projectKind === "non_git" || item.projectKind === "directory"
+          ? item.projectKind
+          : "directory";
+        return [{
+          projectId: item.projectId,
+          name: (item.projectDisplayName || item.projectId).slice(0, 120),
+          rootPath: item.projectRootPath.slice(0, 1024),
+          kind,
+        }];
+      });
       capabilities = {
         providers: snapshotProviders(snapshot.entries),
-        projectCount: Math.min(10_000, projects.projects.length),
+        projectCount: Math.min(10_000, rawProjects.length),
+        projects,
         observedAt: Date.now(),
       };
     } catch {

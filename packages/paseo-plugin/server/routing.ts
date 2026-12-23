@@ -2,7 +2,7 @@ import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { nodeTagSchema, nodeTagsRpc, serverIdSchema } from "../shared/paseo-nodes";
-import { agentMeshV2Dir, readJsonStore, writeJsonStore } from "./repos";
+import { agentMeshV2Dir, readJsonStore, writeJsonStore } from "./blocks";
 
 const routingStoreSchema = z.strictObject({
   version: z.literal(1),

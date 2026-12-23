@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
   SERVER_ID_RE,
@@ -6,6 +7,7 @@ import {
   formatAgentLabel,
   mapPaseoAgentCreateOptions,
   resolveDispatchReceipt,
+  resolveTargetProject,
   type DispatchErrorCode,
   type DispatchIntent,
   type DispatchReceipt,
@@ -14,8 +16,8 @@ import type { PaseoApi, PaseoWorkspaceAgentCreateOptions, PaseoWorkspaceHandle }
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { dispatchReceiptsRpc, dispatchRpc, taskStatusRpc } from "../shared/repos";
+import { agentMeshV2Dir, readJsonStore, writeJsonStore, type BlockStore } from "./blocks";
 import { readCapabilities, readPaseoNodes } from "./paseo-nodes";
-import { agentMeshV2Dir, readJsonStore, writeJsonStore, type RepoRegistry } from "./repos";
 
 const receiptStoreSchema = z.strictObject({
   version: z.literal(1),
@@ -46,7 +48,7 @@ function makeReceipt(
 ): DispatchReceipt {
   return dispatchReceiptSchema.parse({
     targetServerId: intent.targetServerId,
-    repoId: intent.repoId,
+    project: intent.project,
     taskId: intent.taskId,
     attemptId: intent.attemptId,
     idempotencyKey: intent.idempotencyKey,
@@ -56,11 +58,6 @@ function makeReceipt(
     updatedAt,
     ...extra,
   });
-}
-
-export interface Dispatcher {
-  dispatch(intent: DispatchIntent, paseo: PaseoApi): Promise<z.output<typeof dispatchRpc.output>>;
-  status(input: z.output<typeof taskStatusRpc.input>, paseo: PaseoApi): Promise<z.output<typeof taskStatusRpc.output>>;
 }
 
 function excerptText(raw: string | undefined, max: number): string | undefined {
@@ -85,11 +82,17 @@ function sanitizeUsage(usage: {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-export function registerDispatch(server: PluginServerContext, repos: RepoRegistry, options?: {
+export interface Dispatcher {
+  dispatch(rawInput: z.output<typeof dispatchRpc.input>, paseo: PaseoApi): Promise<z.output<typeof dispatchRpc.output>>;
+  status(input: z.output<typeof taskStatusRpc.input>, paseo: PaseoApi): Promise<z.output<typeof taskStatusRpc.output>>;
+}
+
+export function registerDispatch(server: PluginServerContext, blocks: BlockStore, options?: {
   storePath?: string;
   now?: () => number;
 }): Dispatcher {
-  const storePath = options?.storePath ?? join(agentMeshV2Dir(), "dispatch-receipts.json");
+  // Separate filename from 0.2.x repoId-keyed receipts so upgrades never fail schema validation.
+  const storePath = options?.storePath ?? join(agentMeshV2Dir(), "dispatch-receipts-v3.json");
   const now = options?.now ?? Date.now;
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -110,20 +113,17 @@ export function registerDispatch(server: PluginServerContext, repos: RepoRegistr
     return receipt;
   }
 
-  async function checkGuardrail(repoId: string, targetServerId: string) {
-    const repo = await repos.get(repoId);
-    if (!repo) return { ok: false as const, errorCode: "REPO_NOT_FOUND" as const, reason: "Repository is not registered on this host." };
-    const grant = await repos.getGrant(repoId, targetServerId);
-    if (!grant.read) {
-      return { ok: false as const, errorCode: "REPO_NODE_UNAUTHORIZED" as const, reason: "Target host lacks local read guardrail grant for this repository." };
-    }
-    if (!grant.execute) {
-      return { ok: false as const, errorCode: "REPO_EXECUTION_UNAUTHORIZED" as const, reason: "Target host lacks local execute guardrail grant for this repository." };
-    }
-    return { ok: true as const, repo };
-  }
+  const dispatch: Dispatcher["dispatch"] = (rawInput, paseo) => serialized(async () => {
+    const idempotencyKey = rawInput.idempotencyKey ?? `disp-${randomUUID().slice(0, 12)}`;
+    const taskId = rawInput.taskId ?? idempotencyKey;
+    const attemptId = rawInput.attemptId ?? "a1";
+    const intent: DispatchIntent = {
+      ...rawInput,
+      idempotencyKey,
+      taskId,
+      attemptId,
+    };
 
-  const dispatch: Dispatcher["dispatch"] = (intent, paseo) => serialized(async () => {
     const store = await load();
     const existing = Object.hasOwn(store.receipts, intent.idempotencyKey) ? store.receipts[intent.idempotencyKey] : undefined;
     const resolution = resolveDispatchReceipt(intent, existing);
@@ -133,14 +133,18 @@ export function registerDispatch(server: PluginServerContext, repos: RepoRegistr
     if (resolution.action === "hold") {
       return fail(resolution.errorCode, "Prior dispatch outcome is unconfirmed. Reconcile on the target host before retrying.", resolution.receipt);
     }
-    if (resolution.action === "reuse") {
-      const guardrail = await checkGuardrail(intent.repoId, intent.targetServerId);
-      if (!guardrail.ok) return fail(guardrail.errorCode, guardrail.reason, resolution.receipt);
-      return { ok: true as const, reused: true, trustBoundary: "host-level-guardrail" as const, receipt: resolution.receipt };
+
+    if (await blocks.isBlocked(intent.targetServerId, [intent.project, intent.cwd])) {
+      return fail(
+        "PROJECT_BLOCKED",
+        "This project is blocked for plugin-initiated dispatch on the target host (host-level-guardrail).",
+        resolution.action === "reuse" ? resolution.receipt : undefined,
+      );
     }
 
-    const guardrail = await checkGuardrail(intent.repoId, intent.targetServerId);
-    if (!guardrail.ok) return fail(guardrail.errorCode, guardrail.reason);
+    if (resolution.action === "reuse") {
+      return { ok: true as const, reused: true, trustBoundary: "host-level-guardrail" as const, receipt: resolution.receipt };
+    }
 
     let directory;
     try {
@@ -155,13 +159,6 @@ export function registerDispatch(server: PluginServerContext, repos: RepoRegistr
       node: targetNode,
     });
     if (!route.ok) return fail(route.errorCode, route.reason);
-
-    const targetCwd = route.isSelf
-      ? (intent.cwd ?? guardrail.repo.localPath)
-      : (intent.cwd ?? (Object.hasOwn(guardrail.repo.targetPaths, intent.targetServerId) ? guardrail.repo.targetPaths[intent.targetServerId] : undefined));
-    if (!targetCwd) {
-      return fail("REPO_PATH_REQUIRED", "Configure a checkout path for this target host or pass cwd.");
-    }
 
     let remote: PaseoApi | undefined;
     const createdAt = now();
@@ -180,6 +177,20 @@ export function registerDispatch(server: PluginServerContext, repos: RepoRegistr
       }
 
       const capabilities = await readCapabilities(target, route.isSelf, () => false);
+
+      // Resolve project path directly from target's live Paseo projects unless cwd was explicitly supplied.
+      let targetCwd = intent.cwd;
+      let workspaceKind: "worktree" | "directory" = "worktree";
+      if (!targetCwd) {
+        const resolved = resolveTargetProject(intent.project, capabilities.projects ?? []);
+        if (!resolved.ok) return fail(resolved.errorCode, resolved.reason);
+        if (await blocks.isBlocked(intent.targetServerId, [intent.project, resolved.project.projectId, resolved.project.name, resolved.project.rootPath])) {
+          return fail("PROJECT_BLOCKED", "This project is blocked for plugin-initiated dispatch on the target host (host-level-guardrail).");
+        }
+        targetCwd = resolved.project.rootPath;
+        workspaceKind = resolved.project.kind === "git" ? "worktree" : "directory";
+      }
+
       const mapped = mapPaseoAgentCreateOptions({ cwd: targetCwd, intent, capabilities, agentLabel });
       if (!mapped.ok) return fail(mapped.errorCode, mapped.reason);
 
@@ -189,7 +200,9 @@ export function registerDispatch(server: PluginServerContext, repos: RepoRegistr
       let workspace: PaseoWorkspaceHandle;
       try {
         workspace = await target.workspaces.create({
-          source: { kind: "worktree", cwd: targetCwd },
+          source: workspaceKind === "worktree"
+            ? { kind: "worktree", cwd: targetCwd }
+            : { kind: "directory", path: targetCwd },
           idempotencyKey: intent.idempotencyKey,
         });
       } catch {
@@ -197,7 +210,7 @@ export function registerDispatch(server: PluginServerContext, repos: RepoRegistr
           agentLabel,
           errorCode: "DISPATCH_OUTCOME_UNKNOWN",
         }));
-        return fail("DISPATCH_OUTCOME_UNKNOWN", "Worktree creation outcome could not be confirmed.", unknown);
+        return fail("DISPATCH_OUTCOME_UNKNOWN", "Workspace creation outcome could not be confirmed.", unknown);
       }
 
       const workspaceId = validId(workspace?.id) ? workspace.id : undefined;
@@ -206,7 +219,7 @@ export function registerDispatch(server: PluginServerContext, repos: RepoRegistr
           agentLabel,
           errorCode: "DISPATCH_OUTCOME_UNKNOWN",
         }));
-        return fail("DISPATCH_OUTCOME_UNKNOWN", "Worktree handle missing workspace identifier.", unknown);
+        return fail("DISPATCH_OUTCOME_UNKNOWN", "Workspace handle missing workspace identifier.", unknown);
       }
       pending = await saveReceipt(makeReceipt(intent, resolution.digest, "pending", createdAt, now(), {
         workspaceId,
@@ -270,7 +283,7 @@ export function registerDispatch(server: PluginServerContext, repos: RepoRegistr
       ok: true as const,
       idempotencyKey: receipt.idempotencyKey,
       targetServerId: receipt.targetServerId,
-      repoId: receipt.repoId,
+      project: receipt.project,
       taskId: receipt.taskId,
       attemptId: receipt.attemptId,
       receiptStatus: receipt.status,

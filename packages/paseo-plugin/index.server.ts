@@ -1,17 +1,50 @@
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
+import { registerBlocks } from "./server/blocks";
 import { registerDispatch } from "./server/dispatch";
 import { nativeDiscovery, registerPaseoNodes } from "./server/paseo-nodes";
-import { registerRepos } from "./server/repos";
 import { registerRouting } from "./server/routing";
 import { peersRpc, statusRpc } from "./shared/discovery";
-import { dispatchRpc, taskStatusRpc } from "./shared/repos";
+import { dispatchRpc, reposListRpc, taskStatusRpc, type DiscoveredHostProject } from "./shared/repos";
 
 export default function contribute(server: PluginServerContext) {
   const routing = registerRouting(server);
+  const blocks = registerBlocks(server);
   registerPaseoNodes(server, routing.getAllTags);
-  const repos = registerRepos(server);
-  const dispatcher = registerDispatch(server, repos);
+  const dispatcher = registerDispatch(server, blocks);
+
+  async function discoverLiveProjects(paseo: Parameters<typeof nativeDiscovery>[0]) {
+    const [directory, blocked] = await Promise.all([
+      nativeDiscovery(paseo, { includeCapabilities: true, tagsByServerId: await routing.getAllTags() }),
+      blocks.list(),
+    ]);
+    const projects: DiscoveredHostProject[] = [];
+    if (directory.ready) {
+      for (const node of directory.nodes) {
+        if (!node.serverId || !node.capabilities?.projects) continue;
+        for (const p of node.capabilities.projects) {
+          const isBlocked = await blocks.isBlocked(node.serverId, [p.projectId, p.name, p.rootPath]);
+          projects.push({
+            serverId: node.serverId,
+            hostName: node.name,
+            projectId: p.projectId,
+            name: p.name,
+            rootPath: p.rootPath,
+            kind: p.kind,
+            blocked: isBlocked,
+          });
+          if (projects.length >= 1000) break;
+        }
+        if (projects.length >= 1000) break;
+      }
+    }
+    return {
+      trustBoundary: "host-level-guardrail" as const,
+      mode: "default-allow-denylist" as const,
+      projects,
+      blocked,
+    };
+  }
 
   server.handle(statusRpc, async (_, { paseo }) => {
     const status = await nativeDiscovery(paseo, { tagsByServerId: await routing.getAllTags() });
@@ -19,10 +52,11 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(peersRpc, async ({ includeCapabilities }, { paseo }) =>
     nativeDiscovery(paseo, { includeCapabilities, tagsByServerId: await routing.getAllTags() }));
+  server.handle(reposListRpc, (_, { paseo }) => discoverLiveProjects(paseo));
 
   const discoverTool = defineAgentTool({
     name: "mesh_discover_peers",
-    description: "Inspect Paseo Connected Hosts, role tags, directed N x N topology (SPOFs, missing/stale/unverified links), and optional live provider/model/mode capabilities. Call with {} or { includeCapabilities: true }. Discovery grants no execution access.",
+    description: "Inspect Paseo Connected Hosts, role tags, directed N x N topology, and optional live provider/model/mode capabilities and projects. Call with {} or { includeCapabilities: true }. Discovery grants no extra host permissions.",
     input: z.strictObject({ includeCapabilities: z.boolean().default(false) }),
     async execute({ includeCapabilities }, { paseo }) {
       const result = await nativeDiscovery(paseo, {
@@ -39,20 +73,10 @@ export default function contribute(server: PluginServerContext) {
 
   const listReposTool = defineAgentTool({
     name: "mesh_list_repos",
-    description: "List locally registered repositories, per-host read/execute dispatch guardrails (host-level-guardrail), and configured target checkout paths. Call with {} before dispatching.",
+    description: "Auto-discover live Paseo projects across connected online hosts and show optional per-host blocklist entries (default-allow-denylist, host-level-guardrail). Zero manual registration required.",
     input: z.strictObject({}),
-    async execute() {
-      const list = await repos.list();
-      const payload = {
-        trustBoundary: "host-level-guardrail" as const,
-        repos: list.map(repo => ({
-          repoId: repo.repoId,
-          displayName: repo.displayName,
-          gitRemoteUrl: repo.gitRemoteUrl,
-          targetPaths: repo.targetPaths,
-          authorizedNodes: repo.authorizedNodes,
-        })),
-      };
+    async execute(_, { paseo }) {
+      const payload = await discoverLiveProjects(paseo);
       return {
         isError: false,
         text: JSON.stringify(payload),
@@ -63,7 +87,7 @@ export default function contribute(server: PluginServerContext) {
 
   const dispatchTool = defineAgentTool({
     name: "mesh_dispatch_task",
-    description: "Dispatch a single task to a daemon-linked Paseo host (or self) with local repo read/execute guardrail checks and idempotent receipt tracking. Note: guardrails are local to this plugin; Paseo host-level workspace.write remains authoritative on the receiving daemon.",
+    description: "Dispatch a single task to a daemon-linked Paseo host (or self). Only targetServerId, project (name, projectId, or path), and prompt are required — project path resolves live from the target host, provider defaults to its first ready provider, and idempotencyKey auto-generates if omitted. Default-allow with optional per-project Block denylist (host-level-guardrail).",
     input: dispatchRpc.input,
     async execute(input, { paseo }) {
       const result = await dispatcher.dispatch(input, paseo);
@@ -105,9 +129,9 @@ export default function contribute(server: PluginServerContext) {
         ...(request.appendSystemPrompt ?? []),
         "Paseo Native full-mesh workflow: stay local for small edits or unpushed local state. " +
         "Before remote work, ensure needed commits are pushed, then: " +
-        "(1) call mesh_discover_peers({ includeCapabilities: true }) to check online daemon links, role tags, topology, and ready providers/models/modes; " +
-        "(2) call mesh_list_repos({}) to verify read/execute guardrails and targetPaths; " +
-        "(3) call mesh_dispatch_task(...) with a stable idempotencyKey; " +
+        "(1) call mesh_discover_peers({ includeCapabilities: true }) to check online daemon links, role tags, providers, and live projects; " +
+        "(2) optionally call mesh_list_repos({}) to check blocked projects across hosts; " +
+        "(3) call mesh_dispatch_task({ targetServerId, project, prompt }) (pass a stable idempotencyKey when retrying); " +
         "(4) call mesh_task_status({ idempotencyKey }) to monitor status, outcomeExcerpt, and safeToRedistribute. " +
         "Never silently fall back to another host/OS if the requested target is offline. " +
         "Re-distribute (with a new attemptId and idempotencyKey) ONLY when safeToRedistribute is true (failed or reconciled not_started); never duplicate running, waiting_permission, or unreachable tasks.",

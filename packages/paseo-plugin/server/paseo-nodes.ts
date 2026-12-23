@@ -12,6 +12,7 @@ import {
   type PaseoNodeCapabilities,
   type PaseoNodeEntry,
   type PaseoNodeStatus,
+  type PaseoProjectSummary,
 } from "@agentmesh/core";
 import type { PaseoApi } from "@getpaseo/client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
@@ -144,26 +145,50 @@ async function readProviders(api: PaseoApi, isCancelled: () => boolean): Promise
   return results.filter((entry): entry is PaseoProviderCapability => entry !== undefined);
 }
 
-async function readProjectCount(api: PaseoApi): Promise<number> {
-  if (typeof api.projects?.list !== "function") return 0;
+const CONTROLS_RE = /[\x00-\x1f\x7f-\x9f]/;
+
+async function readProjects(api: PaseoApi): Promise<{ projectCount: number; projects: PaseoProjectSummary[] }> {
+  if (typeof api.projects?.list !== "function") return { projectCount: 0, projects: [] };
   try {
     const res = await api.projects.list();
-    return Array.isArray(res?.projects) ? Math.min(10_000, Math.max(0, res.projects.length)) : 0;
+    const raw = Array.isArray(res?.projects) ? res.projects : [];
+    const projects: PaseoProjectSummary[] = [];
+    for (const item of raw.slice(0, 200)) {
+      if (!item || typeof item !== "object") continue;
+      const projectId = typeof item.projectId === "string" && item.projectId.length > 0 && item.projectId.length <= 128
+        ? item.projectId
+        : undefined;
+      const rootPath = typeof item.projectRootPath === "string" &&
+        item.projectRootPath.length > 0 &&
+        item.projectRootPath.length <= 1024 &&
+        !CONTROLS_RE.test(item.projectRootPath)
+        ? item.projectRootPath
+        : undefined;
+      if (!projectId || !rootPath) continue;
+      const nameRaw = typeof item.projectDisplayName === "string" ? item.projectDisplayName.trim() : "";
+      const name = (nameRaw && !CONTROLS_RE.test(nameRaw) ? nameRaw : projectId).slice(0, 120);
+      const kind = item.projectKind === "git" || item.projectKind === "non_git" || item.projectKind === "directory"
+        ? item.projectKind
+        : "directory";
+      projects.push({ projectId, name, rootPath, kind });
+    }
+    return { projectCount: Math.min(10_000, Math.max(0, raw.length)), projects };
   } catch {
-    return 0;
+    return { projectCount: 0, projects: [] };
   }
 }
 
 export async function readCapabilities(api: PaseoApi, isSelf: boolean, isCancelled: () => boolean): Promise<PaseoNodeCapabilities> {
   try {
-    const [providers, projectCount] = await Promise.all([
+    const [providers, projectInfo] = await Promise.all([
       readProviders(api, isCancelled),
-      readProjectCount(api),
+      readProjects(api),
     ]);
     return {
       ...(isSelf ? selfPlatformFields() : {}),
       providers,
-      projectCount,
+      projectCount: projectInfo.projectCount,
+      projects: projectInfo.projects,
       observedAt: Date.now(),
     };
   } catch {

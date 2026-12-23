@@ -1,62 +1,50 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  applyRepoGrantChange,
   checkTargetRoute,
   computeDispatchDigest,
-  deriveCloneSlug,
   mapPaseoAgentCreateOptions,
   resolveDispatchReceipt,
-  validateGitRemoteUrl,
+  resolveTargetProject,
   type DispatchIntent,
+  type PaseoProjectSummary,
 } from "../src/index.js";
 
 const baseIntent: DispatchIntent = {
   targetServerId: "mac-a",
-  repoId: "github.com/yaurora/agentmesh",
+  project: "agentmesh",
   taskId: "t1",
   attemptId: "a1",
   idempotencyKey: "k1",
   prompt: "Fix test",
-  provider: "codex",
-  model: "gpt-5",
-  modeId: "edit",
 };
 
-test("validateGitRemoteUrl accepts safe remotes and rejects credentials, traversal, and unsafe schemes", () => {
-  const https = validateGitRemoteUrl("https://github.com/Yaurora/AgentMesh.git");
-  assert.equal(https.ok, true);
-  if (https.ok) assert.equal(https.repoId, "github.com/yaurora/agentmesh");
+const sampleProjects: PaseoProjectSummary[] = [
+  { projectId: "prj_1", name: "agentmesh", rootPath: "/Users/dev/repos/agentmesh", kind: "git" },
+  { projectId: "prj_2", name: "AI_Call", rootPath: "/Users/dev/repos/AI_Call", kind: "git" },
+  { projectId: "prj_3", name: "notes", rootPath: "/Users/dev/a/notes", kind: "non_git" },
+  { projectId: "prj_4", name: "notes", rootPath: "/Users/dev/b/notes", kind: "non_git" },
+];
 
-  const scp = validateGitRemoteUrl("git@github.com:yaurora/agentmesh.git");
-  assert.equal(scp.ok, true);
-  if (scp.ok) assert.equal(scp.repoId, "github.com/yaurora/agentmesh");
+test("resolveTargetProject resolves unique names, projectIds, and exact paths, and fails closed on missing/ambiguous", () => {
+  const byName = resolveTargetProject("AgentMesh", sampleProjects);
+  assert.equal(byName.ok, true);
+  if (byName.ok) assert.equal(byName.project.rootPath, "/Users/dev/repos/agentmesh");
 
-  const ssh = validateGitRemoteUrl("ssh://git@example.com:2222/org/repo.git");
-  assert.equal(ssh.ok, true);
+  const byId = resolveTargetProject("prj_3", sampleProjects);
+  assert.equal(byId.ok, true);
+  if (byId.ok) assert.equal(byId.project.rootPath, "/Users/dev/a/notes");
 
-  for (const bad of [
-    "http://github.com/yaurora/agentmesh.git",
-    "file:///tmp/repo",
-    "ext::sh -c id",
-    "https://user:pass@github.com/yaurora/agentmesh.git",
-    "https://token@github.com/yaurora/agentmesh.git",
-    "https://github.com/yaurora/agentmesh.git?token=abc",
-    "https://github.com/yaurora/../agentmesh.git",
-    "-oProxyCommand=bad",
-    "C:\\repos\\agentmesh",
-  ]) {
-    assert.equal(validateGitRemoteUrl(bad).ok, false, `expected reject for ${bad}`);
+  const amb = resolveTargetProject("notes", sampleProjects);
+  assert.equal(amb.ok, false);
+  if (!amb.ok) assert.equal(amb.errorCode, "PROJECT_AMBIGUOUS");
+
+  const missing = resolveTargetProject("missing-repo", sampleProjects);
+  assert.equal(missing.ok, false);
+  if (!missing.ok) {
+    assert.equal(missing.errorCode, "PROJECT_NOT_FOUND");
+    assert.match(missing.reason, /agentmesh/);
   }
-  assert.match(deriveCloneSlug("github.com/yaurora/agentmesh"), /^repo-agentmesh-[a-f0-9]{16}$/);
-});
-
-test("applyRepoGrantChange enforces read before execute and clears execute on read revoke", () => {
-  assert.deepEqual(applyRepoGrantChange(undefined, { read: true }), { read: true, execute: false });
-  assert.deepEqual(applyRepoGrantChange({ read: true, execute: false }, { execute: true }), { read: true, execute: true });
-  assert.deepEqual(applyRepoGrantChange({ read: true, execute: true }, { read: false }), { read: false, execute: false });
-  assert.deepEqual(applyRepoGrantChange({ read: false, execute: false }, { read: true }), { read: true, execute: false });
-  assert.throws(() => applyRepoGrantChange(undefined, { execute: true }), /read access/);
 });
 
 test("resolveDispatchReceipt handles create, reuse, conflict, and unknown hold", () => {
@@ -65,7 +53,7 @@ test("resolveDispatchReceipt handles create, reuse, conflict, and unknown hold",
 
   const confirmed = {
     targetServerId: baseIntent.targetServerId,
-    repoId: baseIntent.repoId,
+    project: baseIntent.project,
     taskId: baseIntent.taskId,
     attemptId: baseIntent.attemptId,
     idempotencyKey: baseIntent.idempotencyKey,
@@ -82,7 +70,7 @@ test("resolveDispatchReceipt handles create, reuse, conflict, and unknown hold",
   assert.equal(resolveDispatchReceipt(baseIntent, { ...confirmed, status: "pending" }).action, "hold");
 });
 
-test("checkTargetRoute and mapPaseoAgentCreateOptions fail closed on bad route or capability", () => {
+test("checkTargetRoute and mapPaseoAgentCreateOptions auto-select ready provider/model and fail closed when absent", () => {
   assert.deepEqual(checkTargetRoute({ selfServerId: "mbp", targetServerId: "mbp" }), { ok: true, isSelf: true });
   assert.equal(
     checkTargetRoute({
@@ -92,38 +80,45 @@ test("checkTargetRoute and mapPaseoAgentCreateOptions fail closed on bad route o
     }).ok,
     false,
   );
-  assert.equal(
-    checkTargetRoute({
-      selfServerId: "mbp",
-      targetServerId: "mac-a",
-      node: { serverId: "mac-a", name: "mac-a", status: "offline", enabled: true, linkKind: "daemon-linked" },
-    }).ok,
-    false,
-  );
 
-  const ok = mapPaseoAgentCreateOptions({
+  // Auto-picks first ready provider + defaultModel when omitted.
+  const auto = mapPaseoAgentCreateOptions({
     cwd: "/work/repo",
     intent: baseIntent,
     agentLabel: "worker#AB12",
     capabilities: {
-      providers: [{ id: "codex", ready: true, models: ["gpt-5"], modes: ["edit"] }],
+      providers: [
+        { id: "offline-one", ready: false, models: [], modes: [] },
+        { id: "codex", ready: true, models: ["gpt-6.2-sol"], defaultModel: "gpt-6.2-sol", modes: ["auto-review"] },
+      ],
       projectCount: 1,
       observedAt: 1,
     },
   });
-  assert.equal(ok.ok, true);
-  if (ok.ok) assert.equal(ok.options.config.provider, "codex/gpt-5");
+  assert.equal(auto.ok, true);
+  if (auto.ok) assert.equal(auto.options.config.provider, "codex/gpt-6.2-sol");
 
+  // Explicit unavailable model fails closed.
   const miss = mapPaseoAgentCreateOptions({
     cwd: "/work/repo",
-    intent: { ...baseIntent, model: "missing" },
+    intent: { ...baseIntent, provider: "codex", model: "missing" },
     agentLabel: "worker#AB12",
     capabilities: {
-      providers: [{ id: "codex", ready: true, models: ["gpt-5"], modes: ["edit"] }],
+      providers: [{ id: "codex", ready: true, models: ["gpt-6.2-sol"], modes: ["auto-review"] }],
       projectCount: 1,
       observedAt: 1,
     },
   });
   assert.equal(miss.ok, false);
   if (!miss.ok) assert.equal(miss.errorCode, "CAPABILITY_UNAVAILABLE");
+
+  // Zero ready providers fails closed.
+  const none = mapPaseoAgentCreateOptions({
+    cwd: "/work/repo",
+    intent: baseIntent,
+    agentLabel: "worker#AB12",
+    capabilities: { providers: [], projectCount: 0, observedAt: 1 },
+  });
+  assert.equal(none.ok, false);
+  if (!none.ok) assert.equal(none.errorCode, "CAPABILITY_UNAVAILABLE");
 });
