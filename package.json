@@ -1,6 +1,6 @@
 {
   "name": "@agentmesh/paseo",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Verify peer-to-peer Paseo Connected Hosts topology, detect single points of failure, and inspect agent capabilities.",
   "files": [
     "OVERVIEW.md",
