@@ -1,6 +1,6 @@
 # AGENTS.md — `agentmesh`
 
-Pure Paseo full-mesh topology verifier and capability inspector (`@agentmesh/core` + `@agentmesh/paseo` `0.2.0`), following [ADR-0018](docs/adr/0018-pure-paseo-full-mesh.md).
+Pure Paseo full-mesh topology verifier, capability inspector, and guarded task dispatcher (`@agentmesh/core` + `@agentmesh/paseo` `0.2.2`), following [ADR-0018](docs/adr/0018-pure-paseo-full-mesh.md).
 
 **Current state (branch `rescue/paseo-mesh-slim`):** Legacy Google AgentMesh, Delivery Anchor, Raft experiments, Teams, and SDLC Cockpit were removed from active source and preserved in Git tag `archive/pre-rescue-0.1.7` (`c72851a`). The plugin now focuses solely on reading each daemon's `hosts.list()`, verifying peer identities, computing the directed N x N link matrix and single points of failure (cut vertices), inspecting ready providers/models/modes/project counts, and exposing `mesh_discover_peers` (`{}`). Live multi-host verification across all four physical machines and refreshing `assets/` screenshots remain open.
 
@@ -11,11 +11,11 @@ Pure Paseo full-mesh topology verifier and capability inspector (`@agentmesh/cor
 - `docs/specs/paseo-native-mesh.md` — Historical Paseo Native spec (note: Route A supersedes optional Google/team sections).
 - `packages/mesh-core/src/` — `@agentmesh/core` (`paseo-nodes.ts`, `topology.ts`, `repositories.ts`, `dispatch.ts`, `index.ts`): host-agnostic node merge, leak-proof route classification (`tailscale`/`direct`/`relay`/`unknown`), directed N x N topology / SPOF analyzer, raw Git remote validation & grant coupling, and idempotent dispatch planning/receipt resolution.
 - `packages/mesh-core/test/` — Unit tests (`topology.test.ts`, `dispatch.test.ts`).
-- `packages/paseo-plugin/` — `@agentmesh/paseo` (`0.2.0`):
-  - `index.server.ts` — Registers `mesh.paseo-nodes`, `mesh.status`, `mesh.peers`, `mesh.repos`, `mesh.repo-register`, `mesh.repo-grant`, `mesh.repo-remove`, `mesh.dispatch`, `mesh.dispatch-receipts`, `mesh_discover_peers`, `mesh_dispatch_task`, and `agent.open.before`.
+- `packages/paseo-plugin/` — `@agentmesh/paseo` (`0.2.2`):
+  - `index.server.ts` — Registers `mesh.paseo-nodes`, `mesh.node-tags`, `mesh.status`, `mesh.peers`, `mesh.repos`, `mesh.repo-register`, `mesh.repo-grant`, `mesh.repo-remove`, `mesh.dispatch`, `mesh.dispatch-receipts`, `mesh.task-status`, `mesh_discover_peers`, `mesh_list_repos`, `mesh_dispatch_task`, `mesh_task_status`, and `agent.open.before`.
   - `index.client.tsx` — Registers `Mesh` screen, `Agent Mesh` settings screen, and sidebar item.
   - `shared/` — Zod wire contracts (`paseo-nodes.ts`, `discovery.ts`, `paseo-capabilities.ts`, `repos.ts`) plus client-side merge/topology helpers.
-  - `server/` — `paseo-nodes.ts` (single-handle remote `hosts.list()` identity check + link extraction + capability inspection with 5s timeout), `repos.ts` (local repo registry & guardrail store under `plugins/agentmesh-v2/`), `dispatch.ts` (serialized cross-host idempotent worktree + agent dispatcher).
+  - `server/` — `paseo-nodes.ts` (single-handle remote `hosts.list()` identity check + link extraction + capability inspection with 5s timeout), `routing.ts` (per-host role tags under `plugins/agentmesh-v2/routing.json`), `repos.ts` (local repo registry & guardrail store under `plugins/agentmesh-v2/`), `dispatch.ts` (serialized cross-host idempotent dispatcher + live `mesh_task_status` outcome/reconciliation).
   - `client/` — `mesh-screen.tsx` (`Machines` and `Settings` tabs), `paseo-nodes.tsx`, `topology-view.tsx`, `mesh-graph.tsx` (equal-peer React Native mesh graph + Matrix toggle), `repos.tsx`, `app-nodes.ts`, `names.tsx` (`paseo-machine-names`), `pulse.tsx`, `settings.tsx`.
 - `test/paseo/` — Seam 2 harnesses (`host.mjs`, `client-host.mjs`), `paseo-nodes.test.mjs`, and `dispatch.test.mjs`.
 - `scripts/` — Boundary checks (`check-core-imports.mjs`, `check-imports.mjs`, `check-paseo.mjs`) and standalone packager/release checks (`package-paseo.mjs`, `paseo-build.mjs`, `verify-paseo.mjs`, `check-paseo-release.sh`, `check-paseo-git.mjs`).

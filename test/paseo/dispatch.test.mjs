@@ -176,3 +176,161 @@ test("repo guardrails and cross-host idempotent dispatch enforce grants, identit
   await assert.rejects(() => stat(join(home, "plugins", "agentmesh")));
   assert.ok(disposed.length >= 2);
 });
+
+test("0.2.2 closed loop: tags, capabilities flag, list_repos, live task status, outcome, orphan reconciliation, and redistribution guards", async t => {
+  const home = await mkdtemp(join(tmpdir(), "agentmesh-v2-status-"));
+  const repoDir = await mkdtemp(join(tmpdir(), "agentmesh-repo-status-"));
+  const prevHome = process.env.PASEO_HOME;
+  process.env.PASEO_HOME = home;
+  t.after(async () => {
+    if (prevHome === undefined) delete process.env.PASEO_HOME;
+    else process.env.PASEO_HOME = prevHome;
+    await rm(home, { recursive: true, force: true });
+    await rm(repoDir, { recursive: true, force: true });
+  });
+
+  const srv = makeServerHarness();
+  t.after(() => srv.cleanup());
+
+  let online = true;
+  let dropAgentCreate = false;
+  let listHasMore = false;
+  let listEntries = [];
+  let agentSnap = {
+    id: "ag_live",
+    workspaceId: "ws_live",
+    status: "running",
+    pendingPermissions: [],
+    activeTurn: { turnId: "turn1", startedAt: "2026-12-23T05:00:00Z" },
+    lastUsage: { inputTokens: 120, outputTokens: 45, totalCostUsd: 0.01 },
+  };
+  let timelineEntries = [{ item: { type: "assistant_message", text: "All tests passed cleanly." } }];
+
+  const remoteApi = {
+    hosts: { list: async () => ({ self: { serverId: "truenas", label: "truenas" }, hosts: [] }) },
+    providers: { snapshot: async () => ({ entries: [{ provider: "codex", enabled: true, status: "ready", models: [{ id: "gpt-5" }], modes: [{ id: "edit" }] }] }) },
+    projects: { list: async () => ({ projects: [{ id: "p1" }] }) },
+    workspaces: {
+      create: async () => ({
+        id: "ws_live",
+        directory: "/remote/wt",
+        agents: {
+          create: async () => {
+            if (dropAgentCreate) throw new Error("reply dropped");
+            return { id: "ag_live" };
+          },
+        },
+      }),
+    },
+    agents: {
+      list: async () => ({ entries: listEntries, pageInfo: { hasMore: listHasMore } }),
+      ref: id => ({
+        id,
+        current: () => agentSnap,
+        refresh: async () => ({ agent: { ...agentSnap, id } }),
+        timeline: { refetch: async () => ({ entries: timelineEntries }) },
+      }),
+    },
+    dispose: async () => {},
+  };
+
+  const paseo = {
+    hosts: {
+      list: async () => ({
+        self: { serverId: "mbp", label: "MacBook" },
+        hosts: [
+          { serverId: "truenas", registrationId: "hst_nas", label: "truenas", status: online ? "online" : "offline", enabled: true, targetDescription: "ws://100.65.160.59:6767" },
+        ],
+      }),
+      client: async () => remoteApi,
+    },
+    providers: { snapshot: async () => ({ entries: [] }) },
+    projects: { list: async () => ({ projects: [] }) },
+  };
+
+  // Save role tags and verify mesh_discover_peers({ includeCapabilities: true }) returns tags + capabilities.
+  await srv.call("mesh.node-tags", { serverId: "truenas", tags: ["linux", "always-on"] }, paseo);
+  const opened = await srv.hooks.get("agent.open.before")({
+    request: { purpose: "turn", provider: "codex", tools: [], capabilities: { tools: true, appendSystemPrompt: true, disabledTools: [] } },
+  }, { paseo });
+  const tool = name => opened.tools.find(entry => entry.name === name);
+  assert.ok(tool("mesh_discover_peers"));
+  assert.ok(tool("mesh_list_repos"));
+  assert.ok(tool("mesh_dispatch_task"));
+  assert.ok(tool("mesh_task_status"));
+
+  const disc = JSON.parse((await tool("mesh_discover_peers").execute({ includeCapabilities: true }, { paseo })).text);
+  const nas = disc.nodes.find(n => n.serverId === "truenas");
+  assert.deepEqual(nas.tags, ["linux", "always-on"]);
+  assert.equal(nas.capabilities.providers[0].id, "codex");
+
+  // Register, grant, and verify mesh_list_repos exposes guardrails + targetPaths.
+  await srv.call("mesh.repo-register", { displayName: "agentmesh", gitRemoteUrl: "https://github.com/yaurora/agentmesh.git", localPath: repoDir }, paseo);
+  await srv.call("mesh.repo-grant", { repoId: "github.com/yaurora/agentmesh", serverId: "truenas", read: true, execute: true, targetPath: "/work/agentmesh" }, paseo);
+  const repos = JSON.parse((await tool("mesh_list_repos").execute({}, { paseo })).text);
+  assert.equal(repos.trustBoundary, "host-level-guardrail");
+  assert.equal(repos.repos[0].targetPaths.truenas, "/work/agentmesh");
+
+  // Dispatch -> running -> waiting_permission -> completed (with outcomeExcerpt & usage) -> failed -> unreachable.
+  const intent = {
+    targetServerId: "truenas",
+    repoId: "github.com/yaurora/agentmesh",
+    taskId: "t2",
+    attemptId: "a1",
+    idempotencyKey: "k-live",
+    prompt: "Run tests",
+    provider: "codex",
+    model: "gpt-5",
+  };
+  await srv.call("mesh.dispatch", intent, paseo);
+
+  let st = await srv.call("mesh.task-status", { idempotencyKey: "k-live" }, paseo);
+  assert.equal(st.state, "running");
+  assert.equal(st.safeToRedistribute, false);
+
+  agentSnap = { ...agentSnap, pendingPermissions: [{ id: "perm1" }] };
+  st = await srv.call("mesh.task-status", { idempotencyKey: "k-live" }, paseo);
+  assert.equal(st.state, "waiting_permission");
+  assert.equal(st.pendingPermissionCount, 1);
+  assert.equal(st.safeToRedistribute, false);
+
+  agentSnap = { ...agentSnap, status: "idle", activeTurn: null, pendingPermissions: [] };
+  st = await srv.call("mesh.task-status", { idempotencyKey: "k-live" }, paseo);
+  assert.equal(st.state, "completed");
+  assert.equal(st.outcomeExcerpt, "All tests passed cleanly.");
+  assert.equal(st.usage.outputTokens, 45);
+  assert.equal(st.safeToRedistribute, false);
+
+  agentSnap = { ...agentSnap, status: "error", lastError: "Provider quota exceeded" };
+  st = await srv.call("mesh.task-status", { idempotencyKey: "k-live" }, paseo);
+  assert.equal(st.state, "failed");
+  assert.equal(st.hasError, true);
+  assert.equal(st.safeToRedistribute, true);
+
+  online = false;
+  st = await srv.call("mesh.task-status", { idempotencyKey: "k-live" }, paseo);
+  assert.equal(st.state, "unreachable");
+  assert.equal(st.safeToRedistribute, false);
+
+  // Unknown dispatch: truncated agent list fails closed; complete empty list returns not_started; matching label auto-reconciles.
+  online = true;
+  dropAgentCreate = true;
+  await srv.call("mesh.dispatch", { ...intent, idempotencyKey: "k-unk", attemptId: "a2" }, paseo);
+
+  listHasMore = true;
+  st = await srv.call("mesh.task-status", { idempotencyKey: "k-unk" }, paseo);
+  assert.equal(st.state, "unreachable");
+  assert.equal(st.safeToRedistribute, false);
+
+  listHasMore = false;
+  st = await srv.call("mesh.task-status", { idempotencyKey: "k-unk" }, paseo);
+  assert.equal(st.state, "not_started");
+  assert.equal(st.safeToRedistribute, true);
+
+  listEntries = [{ agent: { id: "ag_orphan", workspaceId: "ws_live", labels: { "agentmesh.task": "t2", "agentmesh.attempt": "a2" } } }];
+  agentSnap = { ...agentSnap, id: "ag_orphan", status: "idle", lastError: undefined, activeTurn: null };
+  st = await srv.call("mesh.task-status", { idempotencyKey: "k-unk" }, paseo);
+  assert.equal(st.reconciled, true);
+  assert.equal(st.agentId, "ag_orphan");
+  assert.equal(st.state, "completed");
+});

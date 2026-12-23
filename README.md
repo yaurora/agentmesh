@@ -1,6 +1,6 @@
 # Agent Mesh (`agentmesh`)
 
-Pure Paseo full-mesh topology verifier and capability inspector (`@agentmesh/paseo` `0.2.0`), defined in [ADR-0018](docs/adr/0018-pure-paseo-full-mesh.md).
+Pure Paseo full-mesh topology verifier, capability inspector, and guarded task dispatcher (`@agentmesh/paseo` `0.2.2`), defined in [ADR-0018](docs/adr/0018-pure-paseo-full-mesh.md).
 
 Earlier Google AgentMesh bridge, Delivery Anchor, Raft experiments, Agent Team orchestration, and SDLC Cockpit code were removed from active source and preserved in Git tag `archive/pre-rescue-0.1.7` (`c72851a`). Existing legacy files on disk under `~/.paseo/plugins/agentmesh/` are left untouched.
 
@@ -10,7 +10,7 @@ Earlier Google AgentMesh bridge, Delivery Anchor, Raft experiments, Agent Team o
 - Opens one scoped client per online daemon-linked peer, verifies `self.serverId` matches the expected peer, reads that peer's `hosts.list()`, and optionally inspects ready providers, selectable models, modes, and project counts within one 5-second timeout.
 - Builds the real directed N x N link matrix (`from -> to`) with safe route classification (`tailscale`, `direct`, `relay`, `unknown`) — never returning raw URLs, IPs, or credentials.
 - Flags single points of failure (cut vertices whose loss disconnects surviving peers), missing links, inactive links, asymmetric links, unverified directories, and App-only hosts that have no background daemon link.
-- Exposes `mesh_discover_peers` (`{}`) so coding agents see `nodes`, `edges`, and `topology` before remote work.
+- Exposes `mesh_discover_peers` (`{}` or `{ includeCapabilities: true }`, with per-host role `tags`), `mesh_list_repos` (`{}`), `mesh_dispatch_task`, and `mesh_task_status` (`{ idempotencyKey }`) so coding agents see capabilities, guardrails, live status, outcome excerpts, orphan reconciliation, and exact `safeToRedistribute` guidance.
 - Includes a lean local repository registry and cross-host idempotent dispatcher (`mesh_dispatch_task`, stored under `~/.paseo/plugins/agentmesh-v2/`) with raw Git URL validation, `read`/`execute` dispatch guardrails, identity/capability verification, and `pending`/`confirmed`/`unknown` receipts (never blind-retrying `DISPATCH_OUTCOME_UNKNOWN`).
 - **Trust boundary:** Local `read`/`execute` toggles are guardrails for plugin-initiated dispatches (`host-level-guardrail`), not hard isolation. Any peer with Paseo host-level `workspace.write` permission can still access repositories directly through Paseo.
 - Provides two UI tabs only: **Machines** and **Settings**.

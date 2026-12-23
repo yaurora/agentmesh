@@ -250,11 +250,16 @@ async function inspectPeer(
   }
 }
 
-export function registerPaseoNodes(server: PluginServerContext) {
-  server.handle(paseoNodesRpc, ({ includeCapabilities }, { paseo }) => readPaseoNodes(paseo, includeCapabilities));
+export function registerPaseoNodes(server: PluginServerContext, getTags?: () => Promise<Map<string, string[]>>) {
+  server.handle(paseoNodesRpc, async ({ includeCapabilities }, { paseo }) =>
+    readPaseoNodes(paseo, includeCapabilities, getTags ? await getTags() : undefined));
 }
 
-export async function readPaseoNodes(paseo: PaseoApi, includeCapabilities: boolean) {
+export async function readPaseoNodes(
+  paseo: PaseoApi,
+  includeCapabilities: boolean,
+  tagsByServerId?: ReadonlyMap<string, readonly string[]>,
+) {
   let directory;
   try {
     directory = await paseo.hosts.list();
@@ -352,11 +357,17 @@ export async function readPaseoNodes(paseo: PaseoApi, includeCapabilities: boole
     }
   }
 
-  const nodes = mergePaseoNodes({
+  const mergedNodes = mergePaseoNodes({
     self: inspectedNodes[0] ?? baseSelf,
     daemonHosts: inspectedNodes.slice(1),
     peerObservedHosts,
   });
+  const nodes = tagsByServerId
+    ? mergedNodes.map(node => {
+        const tags = node.serverId ? tagsByServerId.get(node.serverId) : undefined;
+        return tags && tags.length > 0 ? { ...node, tags: [...tags] } : node;
+      })
+    : mergedNodes;
   const knownNodes = nodes.map(n => n.serverId).filter((id): id is string => id !== null);
   const { edges, topology } = analyzeMeshTopology({
     selfServerId,
@@ -376,10 +387,13 @@ export async function readPaseoNodes(paseo: PaseoApi, includeCapabilities: boole
   });
 }
 
-export async function nativeDiscovery(paseo: PaseoApi) {
+export async function nativeDiscovery(
+  paseo: PaseoApi,
+  options?: { includeCapabilities?: boolean; tagsByServerId?: ReadonlyMap<string, readonly string[]> },
+) {
   const runtime = "paseo" as const;
   try {
-    const directory = await readPaseoNodes(paseo, false);
+    const directory = await readPaseoNodes(paseo, options?.includeCapabilities === true, options?.tagsByServerId);
     return { ready: true as const, runtime, ...directory };
   } catch {
     return {

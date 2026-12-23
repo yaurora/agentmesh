@@ -146,3 +146,53 @@ export const dispatchReceiptsRpc = defineRpc({
     receipts: z.array(dispatchReceiptViewSchema).max(200),
   }),
 });
+
+export const taskLiveStateSchema = z.enum([
+  "running",
+  "waiting_permission",
+  "completed",
+  "failed",
+  "not_started",
+  "unreachable",
+]);
+
+export const taskUsageViewSchema = z.strictObject({
+  inputTokens: z.number().int().nonnegative().optional(),
+  cachedInputTokens: z.number().int().nonnegative().optional(),
+  outputTokens: z.number().int().nonnegative().optional(),
+  totalCostUsd: z.number().nonnegative().optional(),
+});
+
+export const taskStatusRpc = defineRpc({
+  name: "mesh.task-status",
+  input: z.strictObject({
+    idempotencyKey: z.string().min(1).max(128),
+  }),
+  output: z.union([
+    z.strictObject({
+      ok: z.literal(true),
+      idempotencyKey: z.string().min(1).max(128),
+      targetServerId: serverIdSchema,
+      repoId: repoIdSchema,
+      taskId: z.string().min(1).max(128),
+      attemptId: z.string().min(1).max(128),
+      receiptStatus: z.enum(["pending", "confirmed", "unknown", "failed"]),
+      reconciled: z.boolean(),
+      state: taskLiveStateSchema,
+      workspaceId: z.string().min(1).max(128).optional(),
+      agentId: z.string().min(1).max(128).optional(),
+      pendingPermissionCount: z.number().int().nonnegative(),
+      outcomeExcerpt: z.string().max(1500).optional(),
+      hasError: z.boolean(),
+      errorSummary: z.string().max(240).optional(),
+      usage: taskUsageViewSchema.optional(),
+      safeToRedistribute: z.boolean(),
+      recommendedAction: z.string().max(240),
+    }),
+    z.strictObject({
+      ok: z.literal(false),
+      errorCode: z.literal("RECEIPT_NOT_FOUND"),
+      reason: z.string().max(240),
+    }),
+  ]),
+});
