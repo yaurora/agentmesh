@@ -2,6 +2,7 @@ import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/serv
 import { z } from "zod";
 import { registerBlocks } from "./server/blocks";
 import { registerDispatch } from "./server/dispatch";
+import { registerLive } from "./server/live";
 import { nativeDiscovery, registerPaseoNodes } from "./server/paseo-nodes";
 import { registerRouting } from "./server/routing";
 import { peersRpc, statusRpc } from "./shared/discovery";
@@ -11,6 +12,7 @@ export default function contribute(server: PluginServerContext) {
   const routing = registerRouting(server);
   const blocks = registerBlocks(server);
   registerPaseoNodes(server, routing.getAllTags);
+  registerLive(server);
   const dispatcher = registerDispatch(server, blocks);
 
   async function discoverLiveProjects(paseo: Parameters<typeof nativeDiscovery>[0]) {

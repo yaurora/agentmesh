@@ -18,9 +18,12 @@ import type { PaseoApi } from "@getpaseo/client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { CAPABILITY_TIMEOUT_MS, snapshotProviders, sanitizeProvider } from "../shared/paseo-capabilities";
 import {
+  inspectHostRpc,
   paseoHostLimit,
   paseoNodesRpc,
   paseoNodeStatusSchema,
+  type HostAgentSummary,
+  type HostWorkspaceSummary,
   type PaseoProviderCapability,
 } from "../shared/paseo-nodes";
 
@@ -275,9 +278,264 @@ async function inspectPeer(
   }
 }
 
+const AGENT_STATUS_PRIORITY: Record<HostAgentSummary["status"], number> = {
+  running: 4,
+  initializing: 3,
+  error: 2,
+  idle: 1,
+  closed: 0,
+};
+
+const WORKSPACE_STATUS_PRIORITY: Record<HostWorkspaceSummary["status"], number> = {
+  needs_input: 5,
+  failed: 4,
+  running: 3,
+  attention: 2,
+  waiting: 1,
+  done: 0,
+};
+
+const INSPECT_LIST_LIMIT = 30;
+
+function safeLabel(raw: unknown, max: number, fallback: string): string {
+  if (typeof raw !== "string") return fallback;
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  if (!cleaned) return fallback;
+  return cleaned.length <= max ? cleaned : cleaned.slice(0, max - 1) + "…";
+}
+
+function safeTimestamp(raw: unknown): string | undefined {
+  return typeof raw === "string" && raw.length > 0 && raw.length <= 64 ? raw : undefined;
+}
+
+function sanitizeAgentSummary(entry: { agent?: Record<string, unknown> } | undefined): HostAgentSummary | null {
+  const a = entry?.agent;
+  if (!a || typeof a.id !== "string" || !a.id || a.id.length > 128) return null;
+  if (a.archivedAt != null) return null;
+  const status = a.status === "initializing" || a.status === "idle" || a.status === "running" || a.status === "error" || a.status === "closed"
+    ? a.status
+    : "idle";
+  const attentionReason = a.attentionReason === "finished" || a.attentionReason === "error" || a.attentionReason === "permission"
+    ? a.attentionReason
+    : undefined;
+  const model = typeof a.model === "string" && a.model.trim() ? safeLabel(a.model, 128, "") : undefined;
+  const workspaceId = typeof a.workspaceId === "string" && a.workspaceId.length > 0 && a.workspaceId.length <= 128
+    ? a.workspaceId
+    : undefined;
+  const updatedAt = safeTimestamp(a.updatedAt);
+  return {
+    id: a.id,
+    title: safeLabel(a.title, 120, "Untitled agent"),
+    provider: safeLabel(a.provider, 64, "unknown"),
+    ...(model ? { model } : {}),
+    status,
+    ...(typeof a.requiresAttention === "boolean" ? { requiresAttention: a.requiresAttention } : {}),
+    ...(attentionReason ? { attentionReason } : {}),
+    ...(workspaceId ? { workspaceId } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
+function sanitizeWorkspaceSummary(w: Record<string, unknown> | undefined): HostWorkspaceSummary | null {
+  if (!w || typeof w.id !== "string" || !w.id || w.id.length > 128) return null;
+  if (w.archivingAt != null || w.background === true) return null;
+  const projectKind = w.projectKind === "git" || w.projectKind === "non_git" || w.projectKind === "directory"
+    ? w.projectKind
+    : "directory";
+  const workspaceKind = w.workspaceKind === "directory" || w.workspaceKind === "worktree" ||
+    w.workspaceKind === "checkout" || w.workspaceKind === "local_checkout"
+    ? w.workspaceKind
+    : "directory";
+  const status = w.status === "running" || w.status === "needs_input" || w.status === "attention" ||
+    w.status === "failed" || w.status === "waiting" || w.status === "done"
+    ? w.status
+    : "waiting";
+  const branch = typeof w.branch === "string" && w.branch.trim() ? safeLabel(w.branch, 120, "") : undefined;
+  const rawDiff = w.diffStat && typeof w.diffStat === "object" ? w.diffStat as Record<string, unknown> : undefined;
+  const diffStat = rawDiff &&
+    typeof rawDiff.additions === "number" && Number.isFinite(rawDiff.additions) && rawDiff.additions >= 0 &&
+    typeof rawDiff.deletions === "number" && Number.isFinite(rawDiff.deletions) && rawDiff.deletions >= 0
+    ? { additions: Math.round(rawDiff.additions), deletions: Math.round(rawDiff.deletions) }
+    : undefined;
+  const updatedAt = safeTimestamp(w.updatedAt ?? w.activityAt);
+  return {
+    id: w.id,
+    name: safeLabel(w.title ?? w.name, 120, "Workspace"),
+    projectId: safeLabel(w.projectId, 128, "unknown"),
+    projectName: safeLabel(w.projectCustomName ?? w.projectDisplayName, 120, "Project"),
+    projectKind,
+    workspaceKind,
+    ...(branch ? { branch } : {}),
+    status,
+    ...(diffStat ? { diffStat } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
+export async function inspectHost(paseo: PaseoApi, serverId: string) {
+  let directory;
+  try {
+    directory = await paseo.hosts.list();
+  } catch {
+    return {
+      ok: false as const,
+      serverId,
+      errorCode: "NODE_OFFLINE" as const,
+      reason: "Local host directory unavailable.",
+    };
+  }
+  const selfServerId = normalizeServerId(directory?.self?.serverId);
+  const isSelf = selfServerId === serverId;
+  if (!isSelf) {
+    const entry = Array.isArray(directory?.hosts)
+      ? directory.hosts.find(host => normalizeServerId(host.serverId) === serverId && host.enabled === true && host.status === "online")
+      : undefined;
+    if (!entry || typeof paseo.hosts.client !== "function") {
+      return {
+        ok: false as const,
+        serverId,
+        errorCode: "NODE_OFFLINE" as const,
+        reason: "Host is offline or not directly daemon-linked.",
+      };
+    }
+  }
+
+  let cancelled = false;
+  let disposed = false;
+  let remote: PaseoApi | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const disposeRemote = (target: PaseoApi | undefined) => {
+    if (disposed || !target || typeof target.dispose !== "function") return;
+    disposed = true;
+    try {
+      void Promise.resolve(target.dispose()).catch(() => {});
+    } catch {
+      // Ignore disposal errors.
+    }
+  };
+
+  type InspectResult = Awaited<ReturnType<typeof inspectHostImpl>>;
+  async function inspectHostImpl() {
+    const target = isSelf ? paseo : (remote = await paseo.hosts.client(serverId));
+    if (cancelled) {
+      return { ok: false as const, serverId, errorCode: "INSPECT_UNAVAILABLE" as const, reason: "Inspection timed out." };
+    }
+    if (!isSelf) {
+      const remoteDir = await target.hosts.list();
+      const verifiedId = normalizeServerId(remoteDir?.self?.serverId);
+      if (verifiedId !== serverId) {
+        return {
+          ok: false as const,
+          serverId,
+          errorCode: "NODE_IDENTITY_MISMATCH" as const,
+          reason: "Target host identity did not match requested server ID.",
+        };
+      }
+    }
+
+    const [agentRes, workspaceRes] = await Promise.all([
+      (async () => {
+        if (typeof target.agents?.list !== "function") {
+          return { items: [] as HostAgentSummary[], total: 0, hasMore: false, unavailable: true };
+        }
+        try {
+          const listed = await target.agents.list({});
+          const parsed = (listed.entries ?? [])
+            .map(entry => sanitizeAgentSummary(entry as { agent?: Record<string, unknown> }))
+            .filter((item): item is HostAgentSummary => item !== null)
+            .sort((a, b) => {
+              const pa = (a.requiresAttention ? 10 : 0) + AGENT_STATUS_PRIORITY[a.status];
+              const pb = (b.requiresAttention ? 10 : 0) + AGENT_STATUS_PRIORITY[b.status];
+              if (pa !== pb) return pb - pa;
+              return (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
+            });
+          return {
+            items: parsed.slice(0, INSPECT_LIST_LIMIT),
+            total: parsed.length,
+            hasMore: listed.pageInfo?.hasMore === true || parsed.length > INSPECT_LIST_LIMIT,
+            unavailable: false,
+          };
+        } catch {
+          return { items: [] as HostAgentSummary[], total: 0, hasMore: false, unavailable: true };
+        }
+      })(),
+      (async () => {
+        if (typeof target.workspaces?.list !== "function") {
+          return { items: [] as HostWorkspaceSummary[], total: 0, hasMore: false, unavailable: true };
+        }
+        try {
+          const listed = await target.workspaces.list({});
+          const parsed = (listed.entries ?? [])
+            .map(entry => sanitizeWorkspaceSummary(entry as unknown as Record<string, unknown>))
+            .filter((item): item is HostWorkspaceSummary => item !== null)
+            .sort((a, b) => {
+              const pa = WORKSPACE_STATUS_PRIORITY[a.status];
+              const pb = WORKSPACE_STATUS_PRIORITY[b.status];
+              if (pa !== pb) return pb - pa;
+              return (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
+            });
+          return {
+            items: parsed.slice(0, INSPECT_LIST_LIMIT),
+            total: parsed.length,
+            hasMore: listed.pageInfo?.hasMore === true || parsed.length > INSPECT_LIST_LIMIT,
+            unavailable: false,
+          };
+        } catch {
+          return { items: [] as HostWorkspaceSummary[], total: 0, hasMore: false, unavailable: true };
+        }
+      })(),
+    ]);
+
+    return inspectHostRpc.output.parse({
+      ok: true as const,
+      serverId,
+      observedAt: Date.now(),
+      agents: agentRes.items,
+      agentsTotal: agentRes.total,
+      agentsHasMore: agentRes.hasMore,
+      ...(agentRes.unavailable ? { agentsUnavailable: true } : {}),
+      workspaces: workspaceRes.items,
+      workspacesTotal: workspaceRes.total,
+      workspacesHasMore: workspaceRes.hasMore,
+      ...(workspaceRes.unavailable ? { workspacesUnavailable: true } : {}),
+    });
+  }
+
+  const work: Promise<InspectResult> = inspectHostImpl()
+    .catch(() => ({
+      ok: false as const,
+      serverId,
+      errorCode: "INSPECT_UNAVAILABLE" as const,
+      reason: "Could not inspect agents and workspaces on this host.",
+    }))
+    .finally(() => disposeRemote(remote));
+
+  const timeout = new Promise<InspectResult>(resolve => {
+    timer = setTimeout(() => {
+      cancelled = true;
+      disposeRemote(remote);
+      resolve({
+        ok: false as const,
+        serverId,
+        errorCode: "INSPECT_UNAVAILABLE" as const,
+        reason: "Host inspection timed out.",
+      });
+    }, CAPABILITY_TIMEOUT_MS);
+    timer.unref?.();
+  });
+
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export function registerPaseoNodes(server: PluginServerContext, getTags?: () => Promise<Map<string, string[]>>) {
   server.handle(paseoNodesRpc, async ({ includeCapabilities }, { paseo }) =>
     readPaseoNodes(paseo, includeCapabilities, getTags ? await getTags() : undefined));
+  server.handle(inspectHostRpc, async ({ serverId }, { paseo }) => inspectHost(paseo, serverId));
 }
 
 export async function readPaseoNodes(

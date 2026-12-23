@@ -1,6 +1,6 @@
 # ADR-0018 — Pure Paseo full-mesh topology and slimmed plugin
 
-**Accepted · 2026-12-23 · Amended for 0.3.0 zero-friction project discovery**
+**Accepted · 2026-12-23 · Amended for 0.3.0 zero-friction project discovery and 0.4.0 Spatial Canvas + Live Activity UI**
 
 ## Decision
 
@@ -16,7 +16,8 @@ Route A rescues `agentmesh` around a single honest responsibility: verify real p
 ## Consequences
 
 - `@agentmesh/core` retains only host-agnostic Paseo node merging, leak-proof route classification (`tailscale` / `direct` / `relay` / `unknown`), directed N x N graph topology / cut-vertex (SPOF) analysis (`analyzeMeshTopology`), live project matching (`resolveTargetProject`), and idempotent dispatch planning/receipt resolution (`dispatch.ts`).
-- `@agentmesh/paseo` (`0.3.0`) exposes `Machines` (verdict, interactive equal-peer Mesh graph with Matrix toggle, capabilities, role tags, device-local rename, and live auto-discovered projects with optional `Block` toggles) and `Settings` (pairing steps and boundaries) only.
+- `@agentmesh/paseo` exposes a 2-tab Spatial Canvas UI: **Canvas** (asymmetric constellation with curved routes, live work tickers, `+ Pair host` popover, slide-over `Live | Routes | Config` Machine Inspector, bidirectional Link Inspector, Fleet Live Activity drawer, and `Quick Dispatch` modal) and **Projects** (searchable `Projects × Hosts` dot-matrix with single `host-level-guardrail` caption, inline `Copy path` / `Dispatch here` / `Block`, collapsible receipts, and `+ New project` copyable CLI modal because `PaseoApi.projects` exposes `list()` / `subscribe()` only). The redundant `Matrix` view and static `Settings` tab were intentionally retired.
+- **Realtime activity (`mesh.fleet-live`, `mesh.agent-stream`):** Built on `@getpaseo/plugin` `defineSubscription` bridging `agents.list({ subscribe: {} })` (with one-shot fallback) and `agents.ref(id).timeline.subscribe(...)` using single identity-verified handles cleaned up on `signal` abort. Timeline entries emit only sanitized summaries (no URLs, IPs, `cwd`, tokens, or raw error messages).
 - **Zero-friction default-allow denylist (`0.3.0`):** Because default-deny manual `Allow read`/`Allow execute` allowlists and manual path registration delivered zero real isolation against Paseo's host-level `workspace.write` while creating heavy setup friction, `0.3.0` auto-discovers live projects directly from `target.projects.list()` and defaults to allow across the owner's Paseo-connected hosts, keeping only an optional per-project/host blocklist under `~/.paseo/plugins/agentmesh-v2/blocks.json` (`host-level-guardrail`). Legacy `~/.paseo/plugins/agentmesh/` files and old `mesh.json` settings are neither read, migrated, nor deleted.
 - **Host-level trust boundary:** Because Paseo lacks `invokePluginRpc` and enforces permissions at host level (`workspace.write`, `daemon.manage`, etc.), blocklist entries only guard dispatches initiated through this plugin. Any peer holding Paseo host-level `workspace.write` permission can still access projects directly through Paseo. If hard per-repository isolation against untrusted peers is required, a separate gated transport ADR is needed.
 - On every online daemon-linked peer, the server opens one scoped `paseo.hosts.client(serverId)` handle, verifies `self.serverId === serverId`, reads `hosts.list()` (leaving outgoing edges `unknown` if unreadable), and optionally inspects capabilities and live projects within one shared 5-second timeout.

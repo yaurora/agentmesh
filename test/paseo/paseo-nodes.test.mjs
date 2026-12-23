@@ -229,7 +229,76 @@ test("client and core topology analyzers match on full mesh, SPOF, and unverifie
   }
 });
 
-test("Machines screen renders SPOF verdict, merges App-only observations without overriding daemon status, and switches to Settings", async t => {
+test("inspect-host verifies identity, strips secrets, hides archived/background items, and flags partial unavailability", async () => {
+  const srv = serverHarness();
+  const disposed = [];
+  const paseo = {
+    hosts: {
+      list: async () => ({
+        self: { serverId: "mbp", label: "My MacBook Pro" },
+        hosts: [
+          hostRow("mac-a", "mac-a", "online", "relay://relay.paseo.sh:443/CANARY"),
+          hostRow("imposter-slot", "Imposter", "online", "ws://192.168.1.9:6767"),
+        ],
+      }),
+      client: async id => {
+        if (id === "imposter-slot") {
+          return {
+            hosts: { list: async () => ({ self: { serverId: "wrong-id", label: "Wrong" }, hosts: [] }) },
+            agents: { list: async () => assert.fail("Must not list agents after identity mismatch") },
+            dispose: async () => { disposed.push("imposter-slot"); },
+          };
+        }
+        return {
+          hosts: { list: async () => ({ self: { serverId: "mac-a", label: "mac-a" }, hosts: [] }) },
+          agents: {
+            list: async () => ({
+              entries: [
+                {
+                  agent: {
+                    id: "agt-1",
+                    title: "Fix mesh layout",
+                    provider: "codex",
+                    model: "gpt-6.2-sol",
+                    status: "running",
+                    cwd: "/CANARY/secret/path",
+                    updatedAt: "2026-12-23T06:45:00.000Z",
+                  },
+                },
+                {
+                  agent: { id: "agt-arch", title: "Archived", provider: "codex", status: "closed", archivedAt: "2026-12-23T01:00:00.000Z" },
+                },
+              ],
+              pageInfo: { hasMore: false },
+            }),
+          },
+          workspaces: {
+            list: async () => { throw new Error("CANARY raw error"); },
+          },
+          dispose: async () => { disposed.push("mac-a"); },
+        };
+      },
+    },
+  };
+
+  const rpc = srv.rpcs.get("mesh.inspect-host");
+  const okRes = rpc.contract.output.parse(await rpc.fn({ serverId: "mac-a" }, { paseo }));
+  const serialized = JSON.stringify(okRes);
+  assert.equal(okRes.ok, true);
+  assert.equal(serialized.includes("CANARY"), false);
+  assert.equal(okRes.agents.length, 1);
+  assert.equal(okRes.agents[0].title, "Fix mesh layout");
+  assert.equal(okRes.workspacesUnavailable, true);
+  assert.equal(okRes.workspaces.length, 0);
+
+  const badRes = rpc.contract.output.parse(await rpc.fn({ serverId: "imposter-slot" }, { paseo }));
+  assert.equal(badRes.ok, false);
+  assert.equal(badRes.errorCode, "NODE_IDENTITY_MISMATCH");
+  assert.deepEqual(disposed.sort(), ["imposter-slot", "mac-a"]);
+  srv.cleanup();
+});
+
+test("Spatial Canvas supports 2-tab IA, live push streams, Pair host popover, Projects dot-matrix, Quick Dispatch, and New project modal", async t => {
   const app = appDirectory(
     [
       { serverId: "mac-a", label: "mac-a", status: "online" },
@@ -246,15 +315,74 @@ test("Machines screen renders SPOF verdict, merges App-only observations without
     }),
   );
 
-  const host = clientHost(t, async name => {
+  let inspectCalls = 0;
+  let dispatchPayload;
+  const host = clientHost(t, async (name, input) => {
+    if (name === "mesh.inspect-host") {
+      inspectCalls += 1;
+      return {
+        ok: true,
+        serverId: input.serverId,
+        observedAt: Date.now(),
+        agents: [
+          {
+            id: "agt-live-1",
+            title: "Verify live stream",
+            provider: "codex",
+            model: "gpt-6.2-sol",
+            status: "running",
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+        agentsTotal: 1,
+        agentsHasMore: false,
+        workspaces: [
+          {
+            id: "wks-1",
+            name: "mesh-ui",
+            projectId: "prj_1",
+            projectName: "agentmesh",
+            projectKind: "git",
+            workspaceKind: "worktree",
+            branch: "rescue/paseo-mesh-slim",
+            status: "running",
+            diffStat: { additions: 12, deletions: 4 },
+          },
+        ],
+        workspacesTotal: 1,
+        workspacesHasMore: false,
+      };
+    }
+    if (name === "mesh.dispatch") {
+      dispatchPayload = input;
+      return {
+        ok: true,
+        reused: false,
+        trustBoundary: "host-level-guardrail",
+        receipt: {
+          targetServerId: input.targetServerId,
+          project: input.project,
+          taskId: "disp-test",
+          attemptId: "a1",
+          idempotencyKey: "disp-test",
+          normalizedConfigDigest: "a".repeat(64),
+          status: "confirmed",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+      };
+    }
     if (name === "mesh.repos") {
       return {
         trustBoundary: "host-level-guardrail",
         mode: "default-allow-denylist",
         projects: [
           { serverId: "mbp", hostName: "My MacBook Pro", projectId: "prj_1", name: "agentmesh", rootPath: "/Users/dev/repos/agentmesh", kind: "git", blocked: false },
+          { serverId: "mac-a", hostName: "mac-a", projectId: "prj_2", name: "agentmesh", rootPath: "/Users/mac/repos/agentmesh", kind: "non_git", blocked: false },
+          { serverId: "mbp", hostName: "My MacBook Pro", projectId: "prj_3", name: "notes", rootPath: "/Users/dev/repos/notes", kind: "non_git", blocked: true },
+          { serverId: "win", hostName: "X-TOOL-8966", projectId: "prj_4", name: "AgenticRAG", rootPath: "C:\\repo\\AgenticRAG", kind: "git", blocked: false },
         ],
-        blocked: [],
+        blocked: [{ serverId: "mbp", project: "notes", blockedAt: Date.now() }],
       };
     }
     if (name === "mesh.dispatch-receipts") return { receipts: [] };
@@ -262,9 +390,23 @@ test("Machines screen renders SPOF verdict, merges App-only observations without
     return {
       observedAt: Date.now(),
       total: 1,
-      self: { serverId: "mbp", name: "My MacBook Pro", status: "online", enabled: true, linkKind: "self" },
+      self: {
+        serverId: "mbp",
+        name: "My MacBook Pro",
+        status: "online",
+        enabled: true,
+        linkKind: "self",
+        capabilities: { os: "darwin", arch: "arm64", providers: [{ id: "codex", ready: true, models: ["gpt-6.2-sol"], modes: ["auto"] }], projectCount: 2, observedAt: Date.now() },
+      },
       nodes: [
-        { serverId: "mbp", name: "My MacBook Pro", status: "online", enabled: true, linkKind: "self" },
+        {
+          serverId: "mbp",
+          name: "My MacBook Pro",
+          status: "online",
+          enabled: true,
+          linkKind: "self",
+          capabilities: { os: "darwin", arch: "arm64", providers: [{ id: "codex", ready: true, models: ["gpt-6.2-sol"], modes: ["auto"] }], projectCount: 2, observedAt: Date.now() },
+        },
         { serverId: "mac-a", name: "mac-a", status: "offline", enabled: true, linkKind: "daemon-linked", routeKind: "relay" },
       ],
       observations: [
@@ -297,46 +439,168 @@ test("Machines screen renders SPOF verdict, merges App-only observations without
   const view = await host.render(host.screens.get("mesh").Component, props(false));
   await act(async () => { await flush(); await flush(); await flush(); });
 
-  const text1 = visible(view);
-  assert.match(text1, /Incomplete/);
-  assert.match(text1, /Peer-to-peer mesh/);
-  assert.match(text1, /Projects across hosts \(1\)/);
-  assert.match(text1, /Default-allow · Host-level guardrail/);
-  assert.equal(/Register repository/.test(text1), false);
-  assert.match(text1, /Stale host registrations \(1\)/);
-  assert.match(text1, /paseo host rm hst_dup_1/);
-  assert.match(text1, /X-TOOL-8966/);
-  assert.match(text1, /App only/);
-  assert.match(text1, /App connected · Background route unavailable/);
-  assert.match(text1, /Unreachable/);
-
-  // Verify real mesh graph nodes are interactive and toggle cleanly to Matrix and back.
-  const meshNodeBtn = view.root.findAllByType("Pressable").find(node => node.props.accessibilityLabel === "Mesh node My MacBook Pro");
-  assert.ok(meshNodeBtn);
-  await press(view, "Matrix view");
-  await act(async () => { await flush(); });
-  assert.match(visible(view), /Directed link matrix \(from → to\)/);
-  await press(view, "Mesh view");
-  await act(async () => { await flush(); });
-  assert.match(visible(view), /Peer-to-peer mesh/);
-
-  // Switch to Settings tab and verify no Google / Anchor / Teams controls or tabs exist.
-  await press(view, "Settings");
-  const settingsText = visible(view);
-  assert.match(settingsText, /Pure Paseo full-mesh/);
+  // Only 2 tabs: Canvas and Projects (no Matrix, no Settings, no legacy controls).
+  const tabLabels = view.root.findAllByType("Pressable")
+    .filter(node => node.props.accessibilityRole === "tab")
+    .map(node => node.props.accessibilityLabel);
+  assert.deepEqual(tabLabels, ["Canvas", "Projects"]);
   const buttonLabels = view.root.findAllByType("Pressable").map(node => node.props.accessibilityLabel ?? "");
   assert.equal(buttonLabels.some(label => /Google AgentMesh|Teams|Overview|Tasks|Anchor/i.test(label)), false);
+  const initialText = visible(view);
+  assert.match(initialText, /Incomplete/);
+  assert.match(initialText, /X-TOOL-8966/);
+  assert.match(initialText, /App only/);
+  assert.match(initialText, /1 stale/);
+  assert.equal(inspectCalls, 0);
+  const mbpNode = view.root.findAllByType("Pressable").find(node => node.props.accessibilityLabel === "Mesh node My MacBook Pro");
+  assert.equal(mbpNode?.props.accessibilityState?.selected, false);
 
-  // Return to Machines and verify node merge helper honors priority.
-  await press(view, "Machines");
+  // + Pair host popover replaces static Settings tab and surfaces stale registrations.
+  await press(view, "Pair host");
+  const pairText = visible(view);
+  assert.match(pairText, /paseo pair/);
+  assert.match(pairText, /paseo host add/);
+  assert.match(pairText, /Stale host registrations \(1\)/);
+  assert.match(pairText, /paseo host rm hst_dup_1/);
+  await press(view, "Close pairing popover");
+
+  // Clicking a node opens its live Inspector immediately with stream controls & workspaces.
+  await press(view, "Mesh node My MacBook Pro");
   await act(async () => { await flush(); await flush(); });
-  assert.match(visible(view), /Peer-to-peer mesh/);
+  assert.equal(inspectCalls, 1);
+  const inspectorText = visible(view);
+  assert.match(inspectorText, /Live stream/);
+  assert.match(inspectorText, /Verify live stream/);
+  assert.match(inspectorText, /\+12 -4/);
+  await press(view, "Pause live stream");
+  assert.match(visible(view), /Stream paused/);
+  await press(view, "Inspector tab Config");
+  assert.match(visible(view), /Routing tags/);
+  await press(view, "Close machine inspector");
+
+  // Clicking a curved route pill opens bidirectional Link Inspector with repair guidance.
+  await press(view, "Inspect link mac-a and My MacBook Pro");
+  assert.match(visible(view), /Repair this route/);
+  assert.match(visible(view), /paseo pair/);
+  await press(view, "Close link inspector");
+
+  // Projects dot-matrix: search/filter, single guardrail note, expandable dot, Dispatch here, + New project.
+  await press(view, "Projects");
+  await act(async () => { await flush(); await flush(); });
+  const projectsText = visible(view);
+  assert.match(projectsText, /Projects/);
+  assert.equal((projectsText.match(/host-level-guardrail/g) ?? []).length, 1);
+  await press(view, "Inspect agentmesh on mac-a");
+  assert.match(visible(view), /\/Users\/mac\/repos\/agentmesh/);
+  assert.match(visible(view), /folder · mac-a/);
+  await press(view, "Filter Blocked");
+  assert.match(visible(view), /notes/);
+  await press(view, "Filter All");
+
+  // + New project modal shows copyable CLI command matching target host OS.
+  await press(view, "New project");
+  assert.match(visible(view), /paseo project create/);
+  await press(view, "New project mode Clone Git");
+  assert.match(visible(view), /paseo clone/);
+  await press(view, "New project host X-TOOL-8966");
+  await press(view, "New project mode Existing folder");
+  assert.match(visible(view), /C:\\repo\\demo/);
+  assert.equal(dispatchPayload, undefined);
+
+  // Daemon-priority merge check remains intact.
   const merged = mergeClientPaseoNodes({
     self: { serverId: "mbp", name: "My MacBook Pro", status: "online", enabled: true, linkKind: "self" },
     daemonHosts: [{ serverId: "mac-a", name: "mac-a", status: "offline", enabled: true, linkKind: "daemon-linked" }],
     appHosts: [{ serverId: "mac-a", name: "mac-a", status: "online", enabled: true, linkKind: "app-only" }],
   });
   assert.equal(merged.find(n => n.serverId === "mac-a")?.status, "offline");
-  const mbpBtn = view.root.findAllByType("Pressable").find(node => node.props.accessibilityLabel === "Select machine My MacBook Pro");
-  assert.equal(mbpBtn?.props.accessibilityState?.selected, true);
+});
+
+test("mesh.fleet-live and mesh.agent-stream push sanitized live summaries and clean up on abort", async () => {
+  const srv = serverHarness();
+  let disposed = false;
+  let timelineUnsubbed = false;
+  const pushedFleet = [];
+  const pushedStream = [];
+  const abort = new AbortController();
+
+  const paseo = {
+    hosts: {
+      list: async () => ({
+        self: { serverId: "mbp", label: "My MacBook Pro" },
+        hosts: [hostRow("mac-a", "mac-a", "online", "relay://relay.paseo.sh:443/CANARY")],
+      }),
+      client: async () => ({
+        hosts: { list: async () => ({ self: { serverId: "mac-a", label: "mac-a" }, hosts: [] }) },
+        agents: {
+          list: async () => ({
+            entries: [
+              {
+                agent: {
+                  id: "agt-1",
+                  title: "Check https://secret.example/token?a=1",
+                  provider: "codex",
+                  model: "gpt-6.2-sol",
+                  status: "running",
+                  cwd: "/CANARY/path",
+                  updatedAt: "2026-12-23T08:00:00.000Z",
+                },
+              },
+            ],
+            pageInfo: { hasMore: false },
+          }),
+          ref: () => ({
+            current: () => ({ lastUsage: { inputTokens: 1200, outputTokens: 45 } }),
+            timeline: {
+              refetch: async () => ({
+                entries: [
+                  { item: { type: "tool_call", callId: "c1", name: "edit_file", status: "done", detail: { type: "edit", path: "/CANARY/secret/mesh-graph.tsx" } } },
+                  { item: { type: "assistant_message", messageId: "m1", text: "Done checking https://secret.example/foo" } },
+                  { item: { type: "error", message: "CANARY raw stack trace" } },
+                ],
+              }),
+              subscribe: handler => {
+                handler({ event: { type: "permission_requested" } });
+                return () => { timelineUnsubbed = true; };
+              },
+            },
+          }),
+        },
+        dispose: async () => { disposed = true; },
+      }),
+    },
+    agents: {
+      list: async () => ({ entries: [], pageInfo: { hasMore: false } }),
+    },
+  };
+
+  const fleetSub = srv.rpcs.get("mesh.fleet-live");
+  const fleetCleanup = await fleetSub.fn({}, {
+    paseo,
+    signal: abort.signal,
+    push: async ev => { pushedFleet.push(fleetSub.contract.event.parse(ev)); },
+  });
+  const streamSub = srv.rpcs.get("mesh.agent-stream");
+  const streamCleanup = await streamSub.fn({ serverId: "mac-a", agentId: "agt-1" }, {
+    paseo,
+    signal: abort.signal,
+    push: async ev => { pushedStream.push(streamSub.contract.event.parse(ev)); },
+  });
+
+  assert.equal(JSON.stringify(pushedFleet).includes("CANARY"), false);
+  assert.equal(JSON.stringify(pushedFleet).includes("secret.example"), false);
+  assert.equal(JSON.stringify(pushedStream).includes("CANARY"), false);
+  assert.equal(JSON.stringify(pushedStream).includes("secret.example"), false);
+  assert.equal(pushedStream[0].type, "reset");
+  assert.equal(pushedStream[0].entries[0].label, "Edit mesh-graph.tsx");
+  assert.equal(pushedStream[0].entries[2].label, "Error reported by agent");
+  assert.equal(pushedStream[1].type, "append");
+  assert.equal(pushedStream[1].entry.kind, "permission");
+
+  abort.abort();
+  fleetCleanup?.();
+  streamCleanup?.();
+  assert.equal(disposed, true);
+  assert.equal(timelineUnsubbed, true);
+  srv.cleanup();
 });

@@ -21,7 +21,7 @@ export function entry(file, modules, platform = process.platform, arch = process
   const ui = modules["@getpaseo/plugin/client/ui"];
   if (ui) modules = {
     ...modules,
-    "@getpaseo/plugin/client/ui": { Icon: "Icon", ProviderIcon: "ProviderIcon", TextInput: "TextInput", ...ui },
+    "@getpaseo/plugin/client/ui": { Icon: "Icon", ProviderIcon: "ProviderIcon", TextInput: "TextInput", copyText: async () => {}, ...ui },
     "@getpaseo/plugin/client": { useWorkspaceLayout: () => ({ open: denied }), useAgent: () => null, useSettings: () => ({ status: "loading" }),
       useHosts: () => [], getPaseoClient: denied, ...modules["@getpaseo/plugin/client"] },
   };

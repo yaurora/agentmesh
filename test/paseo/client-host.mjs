@@ -14,7 +14,7 @@ function clientHost(t, invoke, sdk = {}) {
   const contribute = entry("index.client.tsx", {
     "@tanstack/react-query": query,
     "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
-    "@getpaseo/plugin/client/ui": { SidebarRow: "SidebarRow", ScrollView: "ScrollView", Icon: "Icon", TextInput: "TextInput",
+    "@getpaseo/plugin/client/ui": { SidebarRow: "SidebarRow", ScrollView: "ScrollView", Icon: "Icon", TextInput: "TextInput", copyText: async () => {},
       Modal: Object.assign(({ open, children }) => open ? children : null, { Content: "ModalContent" }),
       useToast: () => ({ error: assert.fail, show: () => {} }),
     },

@@ -1,6 +1,6 @@
 # Agent Mesh (`agentmesh`)
 
-Pure Paseo full-mesh topology verifier, live project/capability inspector, and zero-friction guarded task dispatcher (`@agentmesh/paseo` `0.3.0`), defined in [ADR-0018](docs/adr/0018-pure-paseo-full-mesh.md).
+Pure Paseo full-mesh topology verifier, live project/capability inspector, and zero-friction guarded task dispatcher (`@agentmesh/paseo` `0.4.0`), defined in [ADR-0018](docs/adr/0018-pure-paseo-full-mesh.md).
 
 Earlier Google AgentMesh bridge, Delivery Anchor, Raft experiments, Agent Team orchestration, and SDLC Cockpit code were removed from active source and preserved in Git tag `archive/pre-rescue-0.1.7` (`c72851a`). Existing legacy files on disk under `~/.paseo/plugins/agentmesh/` are left untouched.
 
@@ -14,7 +14,7 @@ Earlier Google AgentMesh bridge, Delivery Anchor, Raft experiments, Agent Team o
 - Auto-discovers live Paseo projects (`target.projects.list()`) across online hosts — zero manual repo registration, path typing, or opt-in allow clicks.
 - Dispatches tasks with `mesh_dispatch_task({ targetServerId, project, prompt })` (auto-resolving project path, default ready provider/model, and idempotency key when omitted) and monitors live status/outcome/reconciliation via `mesh_task_status({ idempotencyKey })`.
 - **Trust boundary:** Default-allow with an optional per-project/host **Block** denylist under `~/.paseo/plugins/agentmesh-v2/blocks.json` (`host-level-guardrail`), not hard isolation. Any peer with Paseo host-level `workspace.write` permission can still access projects directly through Paseo.
-- Provides two UI tabs only: **Machines** and **Settings**.
+- Provides a 2-tab Spatial Canvas UI (**Canvas** and **Projects** — retired the redundant `Matrix` view and static `Settings` tab): asymmetric constellation with curved routes and live work tickers, `+ Pair host` popover, slide-over `Live | Routes | Config` inspector backed by `mesh.fleet-live` / `mesh.agent-stream` push subscriptions, fleet-wide live activity drawer, `Quick Dispatch` modal, searchable **Projects × Hosts** dot-matrix, and copyable CLI **+ New project** (`paseo project create` / `paseo clone` — `PaseoApi.projects` exposes `list()` / `subscribe()` only).
 
 ## Full-mesh pairing (eliminating single points of failure)
 

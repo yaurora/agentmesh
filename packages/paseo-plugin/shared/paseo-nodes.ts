@@ -1,4 +1,4 @@
-import { defineRpc } from "@getpaseo/plugin";
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const SERVER_ID_RE = /^[\w-][\w.-]{0,127}$/;
@@ -172,6 +172,137 @@ export const paseoNodesRpc = defineRpc({
     issues: z.array(paseoHostIssueSchema).max(128).optional(),
   }),
 });
+
+export const hostAgentStatusSchema = z.enum(["initializing", "idle", "running", "error", "closed"]);
+export const hostAgentSummarySchema = z.strictObject({
+  id: z.string().min(1).max(128),
+  title: z.string().max(120),
+  provider: z.string().min(1).max(64),
+  model: z.string().max(128).optional(),
+  status: hostAgentStatusSchema,
+  requiresAttention: z.boolean().optional(),
+  attentionReason: z.enum(["finished", "error", "permission"]).optional(),
+  workspaceId: z.string().min(1).max(128).optional(),
+  updatedAt: z.string().max(64).optional(),
+});
+
+export const hostWorkspaceStatusSchema = z.enum(["running", "needs_input", "attention", "failed", "waiting", "done"]);
+export const hostWorkspaceSummarySchema = z.strictObject({
+  id: z.string().min(1).max(128),
+  name: z.string().min(1).max(120),
+  projectId: z.string().min(1).max(128),
+  projectName: z.string().min(1).max(120),
+  projectKind: paseoProjectKindSchema,
+  workspaceKind: z.enum(["directory", "worktree", "checkout", "local_checkout"]),
+  branch: z.string().max(120).optional(),
+  status: hostWorkspaceStatusSchema,
+  diffStat: z.strictObject({
+    additions: z.number().int().nonnegative(),
+    deletions: z.number().int().nonnegative(),
+  }).optional(),
+  updatedAt: z.string().max(64).optional(),
+});
+
+export type HostAgentSummary = z.infer<typeof hostAgentSummarySchema>;
+export type HostWorkspaceSummary = z.infer<typeof hostWorkspaceSummarySchema>;
+
+export const inspectHostRpc = defineRpc({
+  name: "mesh.inspect-host",
+  input: z.strictObject({ serverId: serverIdSchema }),
+  output: z.discriminatedUnion("ok", [
+    z.strictObject({
+      ok: z.literal(true),
+      serverId: serverIdSchema,
+      observedAt: z.number().int().nonnegative(),
+      agents: z.array(hostAgentSummarySchema).max(30),
+      agentsTotal: z.number().int().nonnegative(),
+      agentsHasMore: z.boolean(),
+      agentsUnavailable: z.boolean().optional(),
+      workspaces: z.array(hostWorkspaceSummarySchema).max(30),
+      workspacesTotal: z.number().int().nonnegative(),
+      workspacesHasMore: z.boolean(),
+      workspacesUnavailable: z.boolean().optional(),
+    }),
+    z.strictObject({
+      ok: z.literal(false),
+      serverId: serverIdSchema,
+      errorCode: z.enum(["NODE_OFFLINE", "NODE_IDENTITY_MISMATCH", "INSPECT_UNAVAILABLE"]),
+      reason: z.string().min(1).max(200),
+    }),
+  ]),
+});
+
+export const timelineEntryKindSchema = z.enum(["tool", "edit", "assistant", "permission", "done", "error"]);
+export const timelineEventEntrySchema = z.strictObject({
+  id: z.string().min(1).max(128),
+  kind: timelineEntryKindSchema,
+  label: z.string().min(1).max(160),
+  at: z.number().int().nonnegative(),
+});
+
+export const fleetLiveAgentSchema = z.strictObject({
+  id: z.string().min(1).max(128),
+  title: z.string().min(1).max(120),
+  provider: z.string().min(1).max(64),
+  model: z.string().max(128).optional(),
+  status: hostAgentStatusSchema,
+  requiresAttention: z.boolean().optional(),
+  attentionReason: z.enum(["finished", "error", "permission"]).optional(),
+  workspaceId: z.string().min(1).max(128).optional(),
+  startedAt: z.string().max(64).optional(),
+  updatedAt: z.string().max(64).optional(),
+  lastStep: z.string().max(140).optional(),
+});
+
+export const fleetLiveEventSchema = z.strictObject({
+  type: z.literal("host"),
+  serverId: serverIdSchema,
+  observedAt: z.number().int().nonnegative(),
+  unavailable: z.boolean().optional(),
+  agents: z.array(fleetLiveAgentSchema).max(20),
+  runningCount: z.number().int().nonnegative(),
+  waitingCount: z.number().int().nonnegative(),
+});
+
+export const fleetLiveSub = defineSubscription({
+  name: "mesh.fleet-live",
+  input: z.strictObject({}),
+  event: fleetLiveEventSchema,
+});
+
+export const agentStreamEventSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("reset"),
+    serverId: serverIdSchema,
+    agentId: z.string().min(1).max(128),
+    entries: z.array(timelineEventEntrySchema).max(24),
+    unavailable: z.boolean().optional(),
+    usage: z.strictObject({
+      inputTokens: z.number().int().nonnegative().optional(),
+      outputTokens: z.number().int().nonnegative().optional(),
+    }).optional(),
+  }),
+  z.strictObject({
+    type: z.literal("append"),
+    serverId: serverIdSchema,
+    agentId: z.string().min(1).max(128),
+    entry: timelineEventEntrySchema,
+  }),
+]);
+
+export const agentStreamSub = defineSubscription({
+  name: "mesh.agent-stream",
+  input: z.strictObject({
+    serverId: serverIdSchema,
+    agentId: z.string().min(1).max(128),
+  }),
+  event: agentStreamEventSchema,
+});
+
+export type TimelineEventEntry = z.infer<typeof timelineEventEntrySchema>;
+export type FleetLiveAgent = z.infer<typeof fleetLiveAgentSchema>;
+export type FleetLiveEvent = z.infer<typeof fleetLiveEventSchema>;
+export type AgentStreamEvent = z.infer<typeof agentStreamEventSchema>;
 
 export function sanitizeClientPaseoHostName(label: string | null | undefined, fallback: string): string {
   if (!label || /\p{Cc}/u.test(label)) return fallback;
