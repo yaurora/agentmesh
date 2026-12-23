@@ -15,6 +15,7 @@ import {
   type PaseoNodeEntry,
 } from "../shared/paseo-nodes";
 import { dispatchReceiptsRpc, reposListRpc } from "../shared/repos";
+import { routingPolicyRpc } from "../shared/routing";
 import { readAppHostSnapshot, useAppNodes } from "./app-nodes";
 import { FleetDrawer } from "./fleet-drawer";
 import { MachineInspector } from "./machine-inspector";
@@ -35,6 +36,7 @@ export function MeshScreen({ host, layout, theme }: PluginScreenProps) {
   const names = usePaseoNames();
   const read = useRpc(paseoNodesRpc);
   const saveTagsRpc = useRpc(nodeTagsRpc);
+  const routingPolicyCall = useRpc(routingPolicyRpc);
   const listRepos = useRpc(reposListRpc);
   const queryClient = useQueryClient();
   const appHosts = useAppNodes();
@@ -58,6 +60,13 @@ export function MeshScreen({ host, layout, theme }: PluginScreenProps) {
     retry: false,
     gcTime: 0,
     refetchInterval: 20_000,
+  });
+
+  const policyQuery = useQuery({
+    queryKey: ["agentmesh", host.id, routingPolicyRpc.name],
+    queryFn: () => routingPolicyCall({ action: "get" }),
+    retry: false,
+    gcTime: 0,
   });
 
   const reposQuery = useQuery({
@@ -498,7 +507,19 @@ export function MeshScreen({ host, layout, theme }: PluginScreenProps) {
                     onOpenNewProject={serverId => setNewProjectState({ open: true, serverId })}
                     onSaveTags={async (serverId, tags) => {
                       await saveTagsRpc({ serverId, tags });
-                      await queryClient.invalidateQueries({ queryKey: ["agentmesh", host.id, paseoNodesRpc.name] });
+                      await Promise.all([
+                        queryClient.invalidateQueries({ queryKey: ["agentmesh", host.id, paseoNodesRpc.name] }),
+                        queryClient.invalidateQueries({ queryKey: ["agentmesh", host.id, routingPolicyRpc.name] }),
+                      ]);
+                    }}
+                    routingPolicyByServerId={policyQuery.data?.policy.hostsByServerId}
+                    routingDefaults={policyQuery.data?.policy.defaults}
+                    onUpdateRouting={async (serverId, patch) => {
+                      await routingPolicyCall({ action: "setHost", serverId, patch });
+                      await Promise.all([
+                        queryClient.invalidateQueries({ queryKey: ["agentmesh", host.id, routingPolicyRpc.name] }),
+                        queryClient.invalidateQueries({ queryKey: ["agentmesh", host.id, paseoNodesRpc.name] }),
+                      ]);
                     }}
                   />
                 </View>

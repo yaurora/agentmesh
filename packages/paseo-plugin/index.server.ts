@@ -7,10 +7,11 @@ import { nativeDiscovery, registerPaseoNodes } from "./server/paseo-nodes";
 import { registerRouting } from "./server/routing";
 import { peersRpc, statusRpc } from "./shared/discovery";
 import { dispatchRpc, reposListRpc, taskStatusRpc, type DiscoveredHostProject } from "./shared/repos";
+import { planRouteRpc } from "./shared/routing";
 
 export default function contribute(server: PluginServerContext) {
-  const routing = registerRouting(server);
   const blocks = registerBlocks(server);
+  const routing = registerRouting(server, blocks);
   registerPaseoNodes(server, routing.getAllTags);
   registerLive(server);
   const dispatcher = registerDispatch(server, blocks);
@@ -115,7 +116,21 @@ export default function contribute(server: PluginServerContext) {
     },
   });
 
-  const tools = [discoverTool, listReposTool, dispatchTool, statusTool];
+  const planTaskTool = defineAgentTool({
+    name: "mesh_plan_task",
+    description: "Deterministically plan where a task should run (read-only: creates no workspaces or agents). Returns stay_in_session, dispatch (with selectedServerId, matchedRules, and resolvedProject), or blocked (with exact per-host disqualification codes) using live capabilities, active load (running + initializing + waiting_permission), blocks.json, and coordinator-local routing.json.",
+    input: planRouteRpc.input,
+    async execute(input, { paseo }) {
+      const result = await routing.plan(input, paseo);
+      return {
+        isError: false,
+        text: JSON.stringify(result),
+        structuredContent: result,
+      };
+    },
+  });
+
+  const tools = [discoverTool, listReposTool, planTaskTool, dispatchTool, statusTool];
   const removeHook = server.addHook("agent.open.before", async ({ request }) => {
     const { capabilities } = request;
     if (request.purpose === "history" || (!capabilities.tools && request.provider !== "pi")) {
@@ -131,12 +146,12 @@ export default function contribute(server: PluginServerContext) {
         ...(request.appendSystemPrompt ?? []),
         "Paseo Native full-mesh workflow: stay local for small edits or unpushed local state. " +
         "Before remote work, ensure needed commits are pushed, then: " +
-        "(1) call mesh_discover_peers({ includeCapabilities: true }) to check online daemon links, role tags, providers, and live projects; " +
-        "(2) optionally call mesh_list_repos({}) to check blocked projects across hosts; " +
-        "(3) call mesh_dispatch_task({ targetServerId, project, prompt }) (pass a stable idempotencyKey when retrying); " +
+        "(1) call mesh_plan_task({ project, executionHint, requiresLocalState, targetServerId, requiredOs, requiredArch, requiredTags, preferredTags, provider, model, modeId }) to deterministically decide stay_in_session vs dispatch vs blocked (never override a blocked verdict by guessing another host); " +
+        "(2) optionally call mesh_discover_peers({ includeCapabilities: true }) or mesh_list_repos({}) to inspect topology or blocked projects; " +
+        "(3) call mesh_dispatch_task({ targetServerId, project, prompt }) using the planned host (pass a stable idempotencyKey when retrying); " +
         "(4) call mesh_task_status({ idempotencyKey }) to monitor status, outcomeExcerpt, and safeToRedistribute. " +
         "Never silently fall back to another host/OS if the requested target is offline. " +
-        "Re-distribute (with a new attemptId and idempotencyKey) ONLY when safeToRedistribute is true (failed or reconciled not_started); never duplicate running, waiting_permission, or unreachable tasks.",
+        "Re-distribute (with a new attemptId and idempotencyKey) ONLY when safeToRedistribute is true (reconciled not_started, or failed after user confirmation); never duplicate running, waiting_permission, or unreachable tasks.",
       ];
     }
     return launch;

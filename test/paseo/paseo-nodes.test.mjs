@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate as flush } from "node:timers/promises";
 import { act, useSyncExternalStore } from "react";
+import * as core from "@agentmesh/core";
 import { analyzeMeshTopology, mergePaseoNodes } from "@agentmesh/core";
 import { analyzeClientMeshTopology, mergeClientPaseoNodes } from "../../packages/paseo-plugin/shared/paseo-nodes.ts";
 import { clientHost, press, props, visible } from "./client-host.mjs";
@@ -40,22 +41,7 @@ function serverHarness() {
   const tools = new Map();
   const hooks = new Map();
   const contribute = entry("index.server.ts", {
-    "@agentmesh/core": {
-      SERVER_ID_RE: /^[\w-][\w.-]{0,127}$/,
-      analyzeMeshTopology,
-      mergePaseoNodes,
-      sanitizePaseoHostName(label, fallback) {
-        if (!label || /\p{Cc}/u.test(label)) return fallback;
-        const name = label.trim();
-        return name.length <= 80 && /^[\p{L}\p{M}\p{N} _()·-]+$/u.test(name) ? name : fallback;
-      },
-      classifyRouteKind(raw) {
-        if (typeof raw !== "string" || !raw.trim()) return "unknown";
-        if (raw.startsWith("relay://") || raw.includes("relay.paseo.sh")) return "relay";
-        if (raw.includes("100.92.") || raw.includes("100.65.") || raw.includes("100.91.") || raw.includes(".ts.net")) return "tailscale";
-        return "direct";
-      },
-    },
+    "@agentmesh/core": core,
     "@getpaseo/plugin/server": {
       defineAgentTool: tool => tool,
     },

@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon, Modal, TextInput, copyText } from "@getpaseo/plugin/client/ui";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Pressable, Text, View } from "react-native";
 import type { PaseoHostIssue, PaseoMeshTopology, PaseoNodeEntry } from "../shared/paseo-nodes";
 import { dispatchRpc, type DiscoveredHostProject } from "../shared/repos";
+import { planRouteRpc, type RoutePlanOutput } from "../shared/routing";
 import { toneColor, type Theme } from "./pulse";
 
 function exampleRootForHost(
@@ -196,35 +197,74 @@ export function QuickDispatchModal({
   onDispatched: (serverId: string) => void;
 }) {
   const dispatch = useRpc(dispatchRpc);
+  const planRouteCall = useRpc(planRouteRpc);
   const readyNodes = nodes.filter(n =>
     n.serverId && n.status === "online" && n.enabled &&
     (n.linkKind === "self" || n.linkKind === "daemon-linked") &&
     n.capabilities && !n.capabilities.error && n.capabilities.providers.some(p => p.ready));
-  const [selectedHost, setSelectedHost] = useState(initialServerId ?? readyNodes[0]?.serverId ?? "");
-  const hostId = readyNodes.some(n => n.serverId === selectedHost) ? selectedHost : (readyNodes[0]?.serverId ?? "");
-  const hostProjects = projects.filter(p => p.serverId === hostId && !p.blocked);
+  const [selectedHost, setSelectedHost] = useState(initialServerId ?? "recommend");
+  const isRecommend = selectedHost === "recommend";
+  const explicitHostId = !isRecommend && readyNodes.some(n => n.serverId === selectedHost)
+    ? selectedHost
+    : (!isRecommend ? (readyNodes[0]?.serverId ?? "") : "");
+  const readyIds = new Set(readyNodes.map(n => n.serverId!));
+  const availableProjects = isRecommend
+    ? Array.from(
+        new Map(
+          projects
+            .filter(p => !p.blocked && readyIds.has(p.serverId))
+            .map(p => [p.name, p]),
+        ).values(),
+      ).sort((a, b) => a.name.localeCompare(b.name))
+    : projects.filter(p => p.serverId === explicitHostId && !p.blocked);
   const [selectedProject, setSelectedProject] = useState(initialProject ?? "");
-  const project = hostProjects.some(p => p.name === selectedProject)
+  const project = availableProjects.some(p => p.name === selectedProject)
     ? selectedProject
-    : (initialProject && hostProjects.some(p => p.name === initialProject) ? initialProject : (hostProjects[0]?.name ?? ""));
+    : (initialProject && availableProjects.some(p => p.name === initialProject) ? initialProject : (availableProjects[0]?.name ?? ""));
   const [prompt, setPrompt] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [resultMsg, setResultMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [planState, setPlanState] = useState<{ loading: boolean; result?: RoutePlanOutput; error?: string }>({ loading: false });
+  const [showWhy, setShowWhy] = useState(false);
+
+  useEffect(() => {
+    if (!open || !project) {
+      setPlanState({ loading: false });
+      return;
+    }
+    let cancelled = false;
+    setPlanState(cur => ({ ...cur, loading: true, error: undefined }));
+    void planRouteCall({
+      project,
+      ...(!isRecommend && explicitHostId ? { targetServerId: explicitHostId } : {}),
+    })
+      .then(result => {
+        if (!cancelled) setPlanState({ loading: false, result });
+      })
+      .catch(() => {
+        if (!cancelled) setPlanState({ loading: false, error: "Route preview unavailable." });
+      });
+    return () => { cancelled = true; };
+  }, [open, project, isRecommend, explicitHostId]);
+
+  const effectiveHostId = isRecommend
+    ? (planState.result?.action === "dispatch" ? planState.result.selectedServerId : "")
+    : explicitHostId;
 
   const { colors, fontSize } = theme;
   const sm = fontSize?.sm ?? 12;
   const xs = Math.max(10, sm - 1);
 
   async function submit() {
-    if (!hostId || !project || !prompt.trim()) return;
+    if (!effectiveHostId || !project || !prompt.trim()) return;
     setSubmitting(true);
     setResultMsg(null);
     try {
-      const res = await dispatch({ targetServerId: hostId, project, prompt: prompt.trim() });
+      const res = await dispatch({ targetServerId: effectiveHostId, project, prompt: prompt.trim() });
       if (res.ok) {
         setResultMsg({ ok: true, text: `Dispatched (${res.receipt.idempotencyKey}) · ${res.receipt.status}` });
         setPrompt("");
-        onDispatched(hostId);
+        onDispatched(effectiveHostId);
       } else {
         setResultMsg({ ok: false, text: `${res.errorCode}: ${res.reason}` });
       }
@@ -235,6 +275,26 @@ export function QuickDispatchModal({
     }
   }
 
+  const plan = planState.result;
+  const verdictTone = !plan
+    ? "neutral"
+    : plan.action === "dispatch"
+      ? "success"
+      : plan.action === "stay_in_session"
+        ? "accent"
+        : "danger";
+  const verdictLine = planState.loading
+    ? "Planning route…"
+    : planState.error
+      ? planState.error
+      : !plan
+        ? ""
+        : plan.action === "dispatch"
+          ? `${isRecommend ? "Recommended" : "Target"}: ${nameFor(plan.selectedServerId)} · ${plan.matchedRules.join(" · ")}`
+          : plan.action === "stay_in_session"
+            ? `Stay in session · ${plan.reason}`
+            : `Blocked (${plan.reasonCode}) · ${plan.reason}`;
+
   return (
     <Modal title="Quick Dispatch" open={open} onOpenChange={onOpenChange}>
       <Modal.Content>
@@ -244,39 +304,63 @@ export function QuickDispatchModal({
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
               {readyNodes.length === 0 ? (
                 <Text style={{ color: colors.statusWarning, fontSize: sm }}>No compute-ready online hosts.</Text>
-              ) : readyNodes.map(n => {
-                const active = n.serverId === hostId;
-                return (
+              ) : (
+                <>
                   <Pressable
-                    key={n.serverId}
                     accessibilityRole="button"
-                    accessibilityLabel={`Dispatch host ${nameFor(n.serverId!)}`}
-                    accessibilityState={{ selected: active }}
-                    onPress={() => { setSelectedHost(n.serverId!); setResultMsg(null); }}
+                    accessibilityLabel="Recommend target machine"
+                    accessibilityState={{ selected: isRecommend }}
+                    onPress={() => { setSelectedHost("recommend"); setResultMsg(null); }}
                     style={{
                       paddingHorizontal: 10,
                       paddingVertical: 7,
                       borderRadius: 8,
                       borderWidth: 1,
-                      borderColor: active ? colors.accent : colors.border,
-                      backgroundColor: active ? colors.surface2 : colors.surface0,
+                      borderColor: isRecommend ? colors.accent : colors.border,
+                      backgroundColor: isRecommend ? colors.surface2 : colors.surface0,
                     }}
                   >
-                    <Text style={{ fontSize: xs, fontWeight: "600", color: active ? colors.accent : colors.foreground }}>
-                      {nameFor(n.serverId!)}
+                    <Text style={{ fontSize: xs, fontWeight: "700", color: isRecommend ? colors.accent : colors.foreground }}>
+                      ✦ Recommend
                     </Text>
                   </Pressable>
-                );
-              })}
+                  {readyNodes.map(n => {
+                    const active = !isRecommend && n.serverId === explicitHostId;
+                    return (
+                      <Pressable
+                        key={n.serverId}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Dispatch host ${nameFor(n.serverId!)}`}
+                        accessibilityState={{ selected: active }}
+                        onPress={() => { setSelectedHost(n.serverId!); setResultMsg(null); }}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 7,
+                          borderRadius: 8,
+                          borderWidth: 1,
+                          borderColor: active ? colors.accent : colors.border,
+                          backgroundColor: active ? colors.surface2 : colors.surface0,
+                        }}
+                      >
+                        <Text style={{ fontSize: xs, fontWeight: "600", color: active ? colors.accent : colors.foreground }}>
+                          {nameFor(n.serverId!)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </>
+              )}
             </View>
           </View>
 
           <View style={{ gap: 6 }}>
             <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontWeight: "600" }}>Auto-discovered project</Text>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-              {hostProjects.length === 0 ? (
-                <Text style={{ color: colors.foregroundMuted, fontSize: sm }}>No unblocked projects on this host.</Text>
-              ) : hostProjects.slice(0, 12).map(p => {
+              {availableProjects.length === 0 ? (
+                <Text style={{ color: colors.foregroundMuted, fontSize: sm }}>
+                  {isRecommend ? "No unblocked projects across ready hosts." : "No unblocked projects on this host."}
+                </Text>
+              ) : availableProjects.slice(0, 12).map(p => {
                 const active = p.name === project;
                 return (
                   <Pressable
@@ -302,6 +386,60 @@ export function QuickDispatchModal({
               })}
             </View>
           </View>
+
+          {verdictLine ? (
+            <View style={{
+              borderWidth: 1,
+              borderColor: verdictTone === "neutral" ? colors.border : toneColor(theme, verdictTone),
+              borderRadius: 10,
+              paddingHorizontal: 10,
+              paddingVertical: 8,
+              backgroundColor: colors.surface0,
+              gap: 6,
+            }}>
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <Text numberOfLines={2} style={{ color: verdictTone === "neutral" ? colors.foregroundMuted : toneColor(theme, verdictTone), fontSize: xs, fontWeight: "600", flex: 1 }}>
+                  {verdictLine}
+                </Text>
+                {plan && plan.candidates.length > 0 && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={showWhy ? "Hide route explanation" : "Show route explanation"}
+                    accessibilityState={{ expanded: showWhy }}
+                    onPress={() => setShowWhy(!showWhy)}
+                    style={{ paddingHorizontal: 6, paddingVertical: 2 }}
+                  >
+                    <Text style={{ color: colors.accent, fontSize: xs, fontWeight: "700" }}>
+                      {showWhy ? "Hide" : "Why?"}
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+              {showWhy && plan && (
+                <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingTop: 6, gap: 5 }}>
+                  {plan.candidates.map(c => {
+                    const isWinner = plan.action === "dispatch" && plan.selectedServerId === c.serverId;
+                    const loadText = c.activeCount !== undefined ? `${c.activeCount}/${c.maxConcurrent}` : "load:?";
+                    return (
+                      <View key={c.serverId} style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                        <Text numberOfLines={1} style={{ color: isWinner ? colors.foreground : colors.foregroundMuted, fontSize: xs, fontWeight: isWinner ? "700" : "500", flexShrink: 1 }}>
+                          {isWinner ? "★ " : ""}{nameFor(c.serverId)} · {c.effectiveRole}{c.effectiveOs ? ` · ${c.effectiveOs}` : ""} · {loadText}
+                        </Text>
+                        <Text numberOfLines={1} style={{
+                          fontFamily: "monospace",
+                          fontSize: xs,
+                          color: c.eligible ? colors.statusSuccess : colors.statusDanger,
+                          flexShrink: 1,
+                        }}>
+                          {c.eligible ? (isWinner ? "selected" : "eligible") : c.disqualifications.join(", ")}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+            </View>
+          ) : null}
 
           <View style={{ gap: 6 }}>
             <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontWeight: "600" }}>Task prompt</Text>
@@ -339,7 +477,7 @@ export function QuickDispatchModal({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Send dispatch"
-              disabled={submitting || !hostId || !project || !prompt.trim()}
+              disabled={submitting || !effectiveHostId || !project || !prompt.trim()}
               onPress={() => void submit()}
               style={{
                 minHeight: 40,
@@ -347,11 +485,15 @@ export function QuickDispatchModal({
                 borderRadius: 9,
                 justifyContent: "center",
                 backgroundColor: colors.accent,
-                opacity: submitting || !hostId || !project || !prompt.trim() ? 0.45 : 1,
+                opacity: submitting || !effectiveHostId || !project || !prompt.trim() ? 0.45 : 1,
               }}
             >
               <Text style={{ color: colors.accentForeground ?? colors.surface0, fontSize: sm, fontWeight: "700" }}>
-                {submitting ? "Dispatching…" : "Dispatch"}
+                {submitting
+                  ? "Dispatching…"
+                  : effectiveHostId
+                    ? `Dispatch to ${nameFor(effectiveHostId)}`
+                    : "Dispatch"}
               </Text>
             </Pressable>
             <Pressable
