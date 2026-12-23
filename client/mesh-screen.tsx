@@ -8,7 +8,7 @@ import { MeshSettingsContent } from "./settings";
 const tabs = ["Machines", "Settings"] as const;
 type Tab = typeof tabs[number];
 
-export function MeshScreen({ host, theme }: PluginScreenProps) {
+export function MeshScreen({ host, layout, theme }: PluginScreenProps) {
   const [tab, setTab] = useState<Tab>("Machines");
   const { colors, fontSize } = theme;
 
@@ -45,7 +45,7 @@ export function MeshScreen({ host, theme }: PluginScreenProps) {
     </View>
 
     {tab === "Machines" ? (
-      <PaseoNodesView host={host} theme={theme} />
+      <PaseoNodesView host={host} layout={layout} theme={theme} />
     ) : (
       <MeshSettingsContent theme={theme} />
     )}

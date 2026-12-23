@@ -155,8 +155,9 @@ function MachineDetails({ node, theme, names }: { node: PaseoNodeEntry; theme: T
 
 export function PaseoNodesView({
   host,
+  layout,
   theme,
-}: Pick<PluginScreenProps, "host" | "theme">) {
+}: Pick<PluginScreenProps, "host" | "layout" | "theme">) {
   const names = usePaseoNames();
   const read = useRpc(paseoNodesRpc);
   const queryClient = useQueryClient();
@@ -301,9 +302,13 @@ export function PaseoNodesView({
     {!unavailable && snapshot && combinedTopology && <>
       <TopologyView
         theme={theme}
+        compact={layout.compact}
         topology={combinedTopology.topology}
         edges={combinedTopology.edges}
         nodes={mergedNodes}
+        issues={snapshot.issues ?? []}
+        selectedId={selected?.serverId ?? undefined}
+        onSelect={select}
         nameFor={nameFor}
       />
 
