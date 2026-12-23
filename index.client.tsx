@@ -1,7 +1,6 @@
 import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { MeshScreen } from "./client/mesh-screen";
-import { MeshSettingsScreen } from "./client/settings";
 
 function MeshItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
   return (
@@ -14,17 +13,10 @@ function MeshItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
 }
 
 export default function contribute(client: PluginClientContext) {
-  const removeSettings = client.addSettingsScreen({
-    id: "mesh-settings",
-    title: "Agent Mesh",
-    icon: "Network",
-    Component: MeshSettingsScreen,
-  });
   const removeScreen = client.addScreen({ id: "mesh", title: "Agent Mesh", Component: MeshScreen });
   const removeItem = client.addSidebarHeaderItem({ id: "mesh", title: "Agent Mesh", Component: MeshItem });
   return () => {
     removeItem();
     removeScreen();
-    removeSettings();
   };
 }

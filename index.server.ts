@@ -1,2 +1,2 @@
 export { default } from "./server/agentmesh.js";
-console.log("agentmesh-build {\"revision\":\"b869f81c2ebe9c413ba89a0789894b2ee8634199\",\"version\":\"0.3.0\",\"sha256\":\"e92ce21e73d6a0c70a628c0b7030ee9649345a090de576d307e5b9ba813013d5\"}");
+console.log("agentmesh-build {\"revision\":\"e0ab8330f86eb55f51a27089d29fa52b55a4fa37\",\"version\":\"0.4.0\",\"sha256\":\"4adee165d552a2e32253df351a1a10319347749835d67f742c5111f6b3af45d5\"}");
