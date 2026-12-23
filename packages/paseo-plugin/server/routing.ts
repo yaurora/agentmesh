@@ -1,10 +1,12 @@
 import { join } from "node:path";
 import {
+  DEFAULT_ROUTING_POLICY_DEFAULTS,
   SERVER_ID_RE,
   normalizeRoutingPolicyStore,
   planRoute,
   routingPolicyStoreAnySchema,
   type HostLoadObservation,
+  type HostRole,
   type HostRoutingPolicy,
   type PaseoNodeEntry,
   type RoutingPolicyStoreV2,
@@ -104,6 +106,61 @@ function unavailableLoad(serverId: string): HostLoadObservation {
     hasMore: false,
     unavailable: true,
   };
+}
+
+export function getEffectiveHostCapacity(
+  policy: RoutingPolicyStoreV2,
+  serverId: string,
+  isSelf: boolean,
+): { effectiveRole: HostRole; maxConcurrent: number; drain: boolean } {
+  const defaults = { ...DEFAULT_ROUTING_POLICY_DEFAULTS, ...policy.defaults };
+  const hostPolicy = Object.hasOwn(policy.hostsByServerId, serverId)
+    ? policy.hostsByServerId[serverId]
+    : undefined;
+  const effectiveRole: HostRole = hostPolicy?.role ?? (isSelf ? "coordinator" : "worker");
+  const maxConcurrent = hostPolicy?.maxConcurrent ?? (
+    effectiveRole === "reserved"
+      ? 0
+      : effectiveRole === "coordinator"
+        ? defaults.coordinatorMaxConcurrent
+        : defaults.workerMaxConcurrent
+  );
+  return { effectiveRole, maxConcurrent, drain: hostPolicy?.drain === true };
+}
+
+/** Read live active agent load on an already-verified handle with fail-closed timeout & hasMore reporting. */
+export async function readHostLoadFromHandle(
+  target: PaseoApi,
+  serverId: string,
+  timeoutMs = CAPABILITY_TIMEOUT_MS,
+): Promise<HostLoadObservation> {
+  if (typeof target.agents?.list !== "function") return unavailableLoad(serverId);
+  let cancelled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const work = (async (): Promise<HostLoadObservation> => {
+    const listed = await target.agents.list({});
+    if (cancelled) return unavailableLoad(serverId);
+    if (!listed || typeof listed !== "object" || !Array.isArray(listed.entries)) {
+      return unavailableLoad(serverId);
+    }
+    const hasMore = listed.pageInfo?.hasMore === true;
+    return summarizeLoadFromEntries(serverId, listed.entries, hasMore);
+  })().catch(() => unavailableLoad(serverId));
+
+  const timeout = new Promise<HostLoadObservation>(resolve => {
+    timer = setTimeout(() => {
+      cancelled = true;
+      resolve(unavailableLoad(serverId));
+    }, timeoutMs);
+    timer.unref?.();
+  });
+
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function disposeSafe(target: PaseoApi | undefined) {

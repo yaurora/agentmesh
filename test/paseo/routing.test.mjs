@@ -349,7 +349,8 @@ test("0.5.0 lean UI: Machine Inspector Config tab edits Host routing policy and 
         reused: false,
         trustBoundary: "host-level-guardrail",
         receipt: {
-          targetServerId: input.targetServerId,
+          targetServerId: input.targetServerId === "auto" ? "srv_maca" : input.targetServerId,
+          ...(input.targetServerId === "auto" ? { selectionMode: "auto" } : {}),
           project: input.project,
           taskId: "t1",
           attemptId: "a1",
@@ -419,6 +420,227 @@ test("0.5.0 lean UI: Machine Inspector Config tab edits Host routing policy and 
   await act(async () => { promptInput.props.onChangeText("Run tests on worker"); });
   await press(view, "Send dispatch");
   assert.equal(dispatchCalls.length, 1);
-  assert.equal(dispatchCalls[0].targetServerId, "srv_maca");
+  assert.equal(dispatchCalls[0].targetServerId, "auto");
   assert.equal(dispatchCalls[0].project, "agentmesh");
+  assert.match(visible(view), /Dispatched to mac-a/);
+});
+
+test("0.5.1 automatic dispatch: serialized fan-out, live load TOCTOU re-check, fail-closed errors, and auto idempotency/reconciliation", async t => {
+  const home = await mkdtemp(join(tmpdir(), "agentmesh-auto-v51-"));
+  const prevHome = process.env.PASEO_HOME;
+  process.env.PASEO_HOME = home;
+  t.after(async () => {
+    if (prevHome === undefined) delete process.env.PASEO_HOME;
+    else process.env.PASEO_HOME = prevHome;
+    await rm(home, { recursive: true, force: true });
+  });
+
+  const srv = makeServerHarness();
+  t.after(() => srv.cleanup?.());
+
+  let wsSeq = 0;
+  const createdOn = [];
+  let macaAgents = [];
+  let winAgents = [];
+  let macaAgentsCalls = 0;
+  let injectExternalOnRecheck = false;
+  let injectHasMoreOnRecheck = false;
+  let failAgentCreate = false;
+
+  function makeRemote(serverId, label, rootPath, getAgents, onAddAgent) {
+    return {
+      hosts: { list: async () => ({ self: { serverId, label }, hosts: [] }) },
+      providers: {
+        snapshot: async () => ({
+          entries: [{ provider: "codex", enabled: true, status: "ready", models: [{ id: "gpt-5", isDefault: true }], modes: [{ id: "edit" }] }],
+        }),
+      },
+      projects: {
+        list: async () => ({
+          projects: [{ projectId: `prj_${serverId}`, projectDisplayName: "agentmesh", projectRootPath: rootPath, projectKind: "git" }],
+        }),
+      },
+      agents: {
+        list: async () => {
+          if (serverId === "srv_maca") {
+            macaAgentsCalls++;
+            // Every odd call is planRoute(); the immediately following even call is dispatch()'s Step 6d re-check.
+            if (injectHasMoreOnRecheck && macaAgentsCalls % 2 === 0) {
+              return { entries: getAgents(), pageInfo: { hasMore: true } };
+            }
+            if (injectExternalOnRecheck && macaAgentsCalls % 2 === 0) {
+              return {
+                entries: [...getAgents(), { agent: { id: "ext_perm", status: "idle", attentionReason: "permission" } }],
+                pageInfo: { hasMore: false },
+              };
+            }
+          }
+          return { entries: getAgents(), pageInfo: { hasMore: false } };
+        },
+        ref: id => ({
+          id,
+          refresh: async () => ({ agent: { id, status: "idle", requiresAttention: false } }),
+          timeline: { refetch: async () => ({ entries: [] }) },
+        }),
+      },
+      workspaces: {
+        create: async () => {
+          wsSeq++;
+          const wsId = `ws_${serverId}_${wsSeq}`;
+          createdOn.push(serverId);
+          return {
+            id: wsId,
+            directory: `${rootPath}/wt_${wsSeq}`,
+            agents: {
+              create: async opts => {
+                if (failAgentCreate) throw new Error("dropped reply");
+                const agId = `ag_${serverId}_${wsSeq}`;
+                onAddAgent({ agent: { id: agId, status: "running", labels: opts.labels } });
+                return { id: agId };
+              },
+            },
+          };
+        },
+      },
+      dispose: async () => {},
+    };
+  }
+
+  const remoteMaca = makeRemote("srv_maca", "mac-a", "/Users/dev/repos/agentmesh", () => macaAgents, a => { macaAgents.push(a); });
+  const remoteWin = makeRemote("srv_win", "X-TOOL-8966", "C:\\repo\\agentmesh", () => winAgents, a => { winAgents.push(a); });
+
+  const paseo = {
+    hosts: {
+      list: async () => ({
+        self: { serverId: "srv_mbp", label: "My MacBook Pro" },
+        hosts: [
+          { serverId: "srv_maca", label: "mac-a", status: "online", enabled: true, targetDescription: "relay://relay.paseo.sh/1" },
+          { serverId: "srv_win", label: "X-TOOL-8966", status: "online", enabled: true, targetDescription: "relay://relay.paseo.sh/2" },
+        ],
+      }),
+      client: async id => {
+        if (id === "srv_maca") return remoteMaca;
+        if (id === "srv_win") return remoteWin;
+        throw new Error("unknown host");
+      },
+    },
+    providers: {
+      snapshot: async () => ({
+        entries: [{ provider: "codex", enabled: true, status: "ready", models: [{ id: "gpt-5", isDefault: true }], modes: [{ id: "edit" }] }],
+      }),
+    },
+    projects: {
+      list: async () => ({
+        projects: [{ projectId: "prj_mbp", projectDisplayName: "agentmesh", projectRootPath: "/Users/yang/repos/agentmesh", projectKind: "git" }],
+      }),
+    },
+    agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }) },
+    workspaces: { create: async () => { throw new Error("self workspace should not be created"); } },
+  };
+
+  // Configure maxConcurrent: 1 on both remote workers and 0 on self so fan-out saturates cleanly.
+  await srv.call("mesh.routing-policy", { action: "setHost", serverId: "srv_mbp", patch: { role: "coordinator", maxConcurrent: 0 } }, paseo);
+  await srv.call("mesh.routing-policy", { action: "setHost", serverId: "srv_maca", patch: { role: "worker", os: "darwin", arch: "arm64", maxConcurrent: 1 } }, paseo);
+  await srv.call("mesh.routing-policy", { action: "setHost", serverId: "srv_win", patch: { role: "worker", os: "win32", arch: "x64", maxConcurrent: 1 } }, paseo);
+
+  // AC-1.1 & AC-1.2: invalid input combos rejected fail-closed with zero remote calls
+  const badCwd = await srv.call("mesh.dispatch", { targetServerId: "auto", project: "agentmesh", prompt: "x", cwd: "/tmp/x" }, paseo);
+  assert.equal(badCwd.ok, false);
+  assert.equal(badCwd.errorCode, "DISPATCH_CONFIG_INVALID");
+  const badExplicitRouting = await srv.call("mesh.dispatch", { targetServerId: "srv_maca", project: "agentmesh", prompt: "x", routing: { requiredOs: "darwin" } }, paseo);
+  assert.equal(badExplicitRouting.ok, false);
+  assert.equal(badExplicitRouting.errorCode, "DISPATCH_CONFIG_INVALID");
+  assert.equal(createdOn.length, 0);
+
+  // AC-2.5: stay_in_session & blocked verdicts stop fail-closed with zero side effects
+  const stayRes = await srv.call("mesh.dispatch", {
+    targetServerId: "auto",
+    project: "agentmesh",
+    prompt: "Edit local file",
+    routing: { requiresLocalState: true },
+  }, paseo);
+  assert.equal(stayRes.ok, false);
+  assert.equal(stayRes.errorCode, "ROUTE_STAY_IN_SESSION");
+  const conflictRes = await srv.call("mesh.dispatch", {
+    targetServerId: "auto",
+    project: "agentmesh",
+    prompt: "Build on Windows with local state",
+    routing: { requiresLocalState: true, requiredOs: "win32" },
+  }, paseo);
+  assert.equal(conflictRes.ok, false);
+  assert.equal(conflictRes.errorCode, "ROUTE_BLOCKED");
+  assert.equal(createdOn.length, 0);
+
+  // AC-2.3: external permission-waiting agent appearing between planRoute() and Step 6d re-check -> ROUTE_CAPACITY_CHANGED
+  macaAgentsCalls = 0;
+  injectExternalOnRecheck = true;
+  const toctouRes = await srv.call("mesh.dispatch", { targetServerId: "auto", project: "agentmesh", prompt: "TOCTOU check" }, paseo);
+  assert.equal(toctouRes.ok, false);
+  assert.equal(toctouRes.errorCode, "ROUTE_CAPACITY_CHANGED");
+  assert.equal(createdOn.length, 0);
+  injectExternalOnRecheck = false;
+
+  // AC-2.4: hasMore: true on Step 6d re-check -> ROUTE_LOAD_UNAVAILABLE
+  macaAgentsCalls = 0;
+  injectHasMoreOnRecheck = true;
+  const hasMoreRes = await srv.call("mesh.dispatch", { targetServerId: "auto", project: "agentmesh", prompt: "hasMore check" }, paseo);
+  assert.equal(hasMoreRes.ok, false);
+  assert.equal(hasMoreRes.errorCode, "ROUTE_LOAD_UNAVAILABLE");
+  assert.equal(createdOn.length, 0);
+  injectHasMoreOnRecheck = false;
+
+  // AC-2.1 & AC-2.2: Concurrent fan-out of 2 auto dispatches serializes cleanly -> #1 on srv_maca, #2 on srv_win, #3 ROUTE_BLOCKED
+  const [d1, d2, d3] = await Promise.all([
+    srv.call("mesh.dispatch", { targetServerId: "auto", project: "agentmesh", prompt: "Task 1", idempotencyKey: "k-fan-1" }, paseo),
+    srv.call("mesh.dispatch", { targetServerId: "auto", project: "agentmesh", prompt: "Task 2", idempotencyKey: "k-fan-2" }, paseo),
+    srv.call("mesh.dispatch", { targetServerId: "auto", project: "agentmesh", prompt: "Task 3", idempotencyKey: "k-fan-3" }, paseo),
+  ]);
+  assert.equal(d1.ok, true);
+  assert.equal(d1.receipt.targetServerId, "srv_maca");
+  assert.equal(d1.receipt.selectionMode, "auto");
+  assert.equal(d1.routeSummary?.selectionMode, "auto");
+  assert.equal(d2.ok, true);
+  assert.equal(d2.receipt.targetServerId, "srv_win");
+  assert.equal(d2.receipt.selectionMode, "auto");
+  assert.equal(d3.ok, false);
+  assert.equal(d3.errorCode, "ROUTE_BLOCKED");
+  assert.deepEqual(createdOn, ["srv_maca", "srv_win"]);
+
+  // AC-3.1: Retry k-fan-1 with targetServerId: "auto" while all hosts are full -> reuses confirmed receipt (never re-routes!)
+  const retry1 = await srv.call("mesh.dispatch", { targetServerId: "auto", project: "agentmesh", prompt: "Task 1", idempotencyKey: "k-fan-1" }, paseo);
+  assert.equal(retry1.ok, true);
+  assert.equal(retry1.reused, true);
+  assert.equal(retry1.receipt.targetServerId, "srv_maca");
+  assert.equal(createdOn.length, 2);
+
+  // AC-3.3: Conflict when changing prompt or switching to explicit serverId on k-fan-1
+  const conflictMode = await srv.call("mesh.dispatch", { targetServerId: "srv_maca", project: "agentmesh", prompt: "Task 1", idempotencyKey: "k-fan-1" }, paseo);
+  assert.equal(conflictMode.ok, false);
+  assert.equal(conflictMode.errorCode, "DISPATCH_CONFLICT");
+
+  // AC-3.2: Dropped agent creation holds DISPATCH_OUTCOME_UNKNOWN bound to concrete winner and reconciles via mesh.task-status
+  macaAgents = [];
+  failAgentCreate = true;
+  const dropped = await srv.call("mesh.dispatch", { targetServerId: "auto", project: "agentmesh", prompt: "Dropped", idempotencyKey: "k-drop" }, paseo);
+  assert.equal(dropped.ok, false);
+  assert.equal(dropped.errorCode, "DISPATCH_OUTCOME_UNKNOWN");
+  assert.equal(dropped.receipt?.targetServerId, "srv_maca");
+  assert.equal(dropped.receipt?.selectionMode, "auto");
+  failAgentCreate = false;
+
+  const heldRetry = await srv.call("mesh.dispatch", { targetServerId: "auto", project: "agentmesh", prompt: "Dropped", idempotencyKey: "k-drop" }, paseo);
+  assert.equal(heldRetry.ok, false);
+  assert.equal(heldRetry.errorCode, "DISPATCH_OUTCOME_UNKNOWN");
+
+  const reconciled = await srv.call("mesh.task-status", { idempotencyKey: "k-drop" }, paseo);
+  assert.equal(reconciled.ok, true);
+  assert.equal(reconciled.targetServerId, "srv_maca");
+  assert.equal(reconciled.state, "not_started");
+  assert.equal(reconciled.safeToRedistribute, true);
+
+  // AC-1.3: Corrupt routing.json fails closed with DISPATCH_CONFIG_INVALID (never falls back to default/allow)
+  await writeFile(join(home, "plugins", "agentmesh-v2", "routing.json"), "{not-valid-json");
+  const corruptRes = await srv.call("mesh.dispatch", { targetServerId: "auto", project: "agentmesh", prompt: "Corrupt config" }, paseo);
+  assert.equal(corruptRes.ok, false);
+  assert.equal(corruptRes.errorCode, "DISPATCH_CONFIG_INVALID");
 });

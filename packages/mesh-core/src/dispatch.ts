@@ -20,14 +20,31 @@ export const dispatchErrorCodeSchema = z.enum([
   "DISPATCH_OUTCOME_UNKNOWN",
   "CAPABILITY_UNAVAILABLE",
   "DISPATCH_CONFIG_INVALID",
+  "ROUTE_STAY_IN_SESSION",
+  "ROUTE_BLOCKED",
+  "ROUTE_LOAD_UNAVAILABLE",
+  "ROUTE_CAPACITY_CHANGED",
 ]);
 export type DispatchErrorCode = z.infer<typeof dispatchErrorCodeSchema>;
+
+export const dispatchSelectionModeSchema = z.enum(["explicit", "auto"]);
+export type DispatchSelectionMode = z.infer<typeof dispatchSelectionModeSchema>;
 
 const CONTROLS_RE = /[\x00-\x1f\x7f-\x9f]/;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function safeId(value: string): boolean {
   return !FORBIDDEN_KEYS.has(value) && !Object.hasOwn(Object.prototype, value);
+}
+
+function stripUndefined(value: unknown): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(stripUndefined);
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (v !== undefined) out[k] = stripUndefined(v);
+  }
+  return out;
 }
 
 function canonicalJson(value: unknown): string {
@@ -39,15 +56,38 @@ function canonicalJson(value: unknown): string {
 }
 
 function sha256Hex(value: unknown): string {
-  return createHash("sha256").update(canonicalJson(value)).digest("hex");
+  return createHash("sha256").update(canonicalJson(stripUndefined(value))).digest("hex");
 }
 
 const idSchema = z.string().min(1).max(128).refine(safeId, "Reserved identifier.");
 const selectorSchema = z.string().regex(/^[\w.-]{1,64}$/);
+const dispatchTagSchema = z.string().regex(/^[\w.:-]{1,32}$/);
 export const projectRefSchema = z.string().trim().min(1).max(256).refine(v => !CONTROLS_RE.test(v), "Invalid project reference.");
 
-const identityShape = {
-  targetServerId: serverIdSchema.refine(safeId, "Reserved identifier."),
+const concreteServerIdSchema = serverIdSchema.refine(safeId, "Reserved identifier.");
+export const dispatchTargetServerIdSchema = z.union([z.literal("auto"), concreteServerIdSchema]);
+
+export const dispatchRoutingConstraintsSchema = z.strictObject({
+  executionHint: z.enum(["local", "offload", "any"]).optional(),
+  requiresLocalState: z.boolean().optional(),
+  requiredOs: z.enum(["darwin", "win32", "linux"]).optional(),
+  requiredArch: z.enum(["arm64", "x64"]).optional(),
+  requiredTags: z.array(dispatchTagSchema).max(12).optional(),
+  preferredTags: z.array(dispatchTagSchema).max(12).optional(),
+  allowSelfDispatch: z.boolean().optional(),
+});
+export type DispatchRoutingConstraints = z.infer<typeof dispatchRoutingConstraintsSchema>;
+
+const receiptIdentityShape = {
+  targetServerId: concreteServerIdSchema,
+  project: projectRefSchema,
+  taskId: idSchema,
+  attemptId: idSchema,
+  idempotencyKey: idSchema,
+};
+
+const intentIdentityShape = {
+  targetServerId: dispatchTargetServerIdSchema,
   project: projectRefSchema,
   taskId: idSchema,
   attemptId: idSchema,
@@ -55,7 +95,7 @@ const identityShape = {
 };
 
 export const dispatchIntentSchema = z.strictObject({
-  ...identityShape,
+  ...intentIdentityShape,
   prompt: z.string().min(1).max(65_536),
   provider: selectorSchema.optional(),
   model: z.string().regex(/^[\w.:/-]{1,128}$/).optional(),
@@ -64,12 +104,33 @@ export const dispatchIntentSchema = z.strictObject({
   role: z.string().min(1).max(64).optional(),
   title: z.string().min(1).max(160).optional(),
   cwd: z.string().min(1).max(1024).refine(p => p === p.trim() && !CONTROLS_RE.test(p)).optional(),
+  routing: dispatchRoutingConstraintsSchema.optional(),
 });
 export type DispatchIntent = z.infer<typeof dispatchIntentSchema>;
 
+export function validateDispatchIntentConstraints(intent: DispatchIntent):
+  | { ok: true }
+  | { ok: false; errorCode: "DISPATCH_CONFIG_INVALID"; reason: string } {
+  if (intent.targetServerId === "auto" && intent.cwd !== undefined) {
+    return {
+      ok: false,
+      errorCode: "DISPATCH_CONFIG_INVALID",
+      reason: "Explicit cwd cannot be combined with targetServerId: 'auto'; let the router resolve the live project path per host.",
+    };
+  }
+  if (intent.targetServerId !== "auto" && intent.routing !== undefined) {
+    return {
+      ok: false,
+      errorCode: "DISPATCH_CONFIG_INVALID",
+      reason: "Routing constraints apply only when targetServerId is 'auto'.",
+    };
+  }
+  return { ok: true };
+}
+
 export function computeDispatchDigest(intent: DispatchIntent): string {
   const parsed = dispatchIntentSchema.parse(intent);
-  return sha256Hex(Object.fromEntries(Object.entries(parsed).filter(([, value]) => value !== undefined)));
+  return sha256Hex(parsed);
 }
 
 export function formatAgentLabel(role: string | undefined, hex4 = randomBytes(2).toString("hex")): string {
@@ -79,7 +140,8 @@ export function formatAgentLabel(role: string | undefined, hex4 = randomBytes(2)
 
 export const dispatchReceiptStatusSchema = z.enum(["pending", "confirmed", "unknown", "failed"]);
 const storedReceiptSchema = z.strictObject({
-  ...identityShape,
+  ...receiptIdentityShape,
+  selectionMode: dispatchSelectionModeSchema.optional(),
   normalizedConfigDigest: z.string().regex(/^[a-f0-9]{64}$/),
   status: dispatchReceiptStatusSchema,
   workspaceId: idSchema.optional(),
@@ -100,9 +162,16 @@ export function resolveDispatchReceipt(intent: DispatchIntent, existing: Dispatc
   const digest = computeDispatchDigest(intent);
   if (existing === undefined) return { action: "create", digest } as const;
   storedReceiptSchema.parse(existing);
+  const existingMode: DispatchSelectionMode = existing.selectionMode ?? "explicit";
+  const intentMode: DispatchSelectionMode = intent.targetServerId === "auto" ? "auto" : "explicit";
   const mismatch =
+    existingMode !== intentMode ||
     existing.normalizedConfigDigest !== digest ||
-    (Object.keys(identityShape) as Array<keyof typeof identityShape>).some(key => existing[key] !== intent[key]);
+    existing.project !== intent.project ||
+    existing.taskId !== intent.taskId ||
+    existing.attemptId !== intent.attemptId ||
+    existing.idempotencyKey !== intent.idempotencyKey ||
+    (existingMode === "explicit" && existing.targetServerId !== intent.targetServerId);
   if (mismatch) return { action: "reject", digest, errorCode: "DISPATCH_CONFLICT" as const } as const;
   if (existing.status !== "confirmed" || !existing.workspaceId || !existing.agentId) {
     return { action: "hold", digest, errorCode: "DISPATCH_OUTCOME_UNKNOWN" as const, receipt: existing } as const;

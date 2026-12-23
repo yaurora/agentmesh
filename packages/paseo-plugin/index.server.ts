@@ -14,7 +14,7 @@ export default function contribute(server: PluginServerContext) {
   const routing = registerRouting(server, blocks);
   registerPaseoNodes(server, routing.getAllTags);
   registerLive(server);
-  const dispatcher = registerDispatch(server, blocks);
+  const dispatcher = registerDispatch(server, blocks, routing);
 
   async function discoverLiveProjects(paseo: Parameters<typeof nativeDiscovery>[0]) {
     const [directory, blocked] = await Promise.all([
@@ -90,7 +90,7 @@ export default function contribute(server: PluginServerContext) {
 
   const dispatchTool = defineAgentTool({
     name: "mesh_dispatch_task",
-    description: "Dispatch a single task to a daemon-linked Paseo host (or self). Only targetServerId, project (name, projectId, or path), and prompt are required — project path resolves live from the target host, provider defaults to its first ready provider, and idempotencyKey auto-generates if omitted. Default-allow with optional per-project Block denylist (host-level-guardrail).",
+    description: "Dispatch a single task to a concrete daemon-linked Paseo host (or self), OR pass targetServerId: 'auto' (with optional routing constraints) for atomic deterministic host selection + serialized live load re-check before workspace creation. Fails closed on stay_in_session, blocked, load unavailable/hasMore, or capacity change. Default-allow with optional per-project Block denylist (host-level-guardrail).",
     input: dispatchRpc.input,
     async execute(input, { paseo }) {
       const result = await dispatcher.dispatch(input, paseo);
@@ -146,9 +146,9 @@ export default function contribute(server: PluginServerContext) {
         ...(request.appendSystemPrompt ?? []),
         "Paseo Native full-mesh workflow: stay local for small edits or unpushed local state. " +
         "Before remote work, ensure needed commits are pushed, then: " +
-        "(1) call mesh_plan_task({ project, executionHint, requiresLocalState, targetServerId, requiredOs, requiredArch, requiredTags, preferredTags, provider, model, modeId }) to deterministically decide stay_in_session vs dispatch vs blocked (never override a blocked verdict by guessing another host); " +
+        "(1) call mesh_plan_task(...) to preview stay_in_session vs dispatch vs blocked, OR call mesh_dispatch_task({ targetServerId: 'auto', project, prompt, routing }) directly for atomic deterministic selection + serialized live load re-check (never override ROUTE_STAY_IN_SESSION, ROUTE_BLOCKED, ROUTE_LOAD_UNAVAILABLE, or ROUTE_CAPACITY_CHANGED by guessing another host); " +
         "(2) optionally call mesh_discover_peers({ includeCapabilities: true }) or mesh_list_repos({}) to inspect topology or blocked projects; " +
-        "(3) call mesh_dispatch_task({ targetServerId, project, prompt }) using the planned host (pass a stable idempotencyKey when retrying); " +
+        "(3) pass a stable idempotencyKey when retrying mesh_dispatch_task; " +
         "(4) call mesh_task_status({ idempotencyKey }) to monitor status, outcomeExcerpt, and safeToRedistribute. " +
         "Never silently fall back to another host/OS if the requested target is offline. " +
         "Re-distribute (with a new attemptId and idempotencyKey) ONLY when safeToRedistribute is true (reconciled not_started, or failed after user confirmation); never duplicate running, waiting_permission, or unreachable tasks.",

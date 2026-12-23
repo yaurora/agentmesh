@@ -6,6 +6,7 @@ import {
   mapPaseoAgentCreateOptions,
   resolveDispatchReceipt,
   resolveTargetProject,
+  validateDispatchIntentConstraints,
   type DispatchIntent,
   type PaseoProjectSummary,
 } from "../src/index.js";
@@ -68,6 +69,60 @@ test("resolveDispatchReceipt handles create, reuse, conflict, and unknown hold",
   assert.equal(resolveDispatchReceipt({ ...baseIntent, prompt: "Changed" }, confirmed).action, "reject");
   assert.equal(resolveDispatchReceipt(baseIntent, { ...confirmed, status: "unknown" }).action, "hold");
   assert.equal(resolveDispatchReceipt(baseIntent, { ...confirmed, status: "pending" }).action, "hold");
+  // Switching a legacy explicit receipt key to "auto" conflicts cleanly.
+  assert.equal(resolveDispatchReceipt({ ...baseIntent, targetServerId: "auto" }, confirmed).action, "reject");
+});
+
+test("0.5.1 auto-dispatch constraints, digest stability, reuse, hold, and mode conflict", () => {
+  const autoIntent: DispatchIntent = {
+    targetServerId: "auto",
+    project: "agentmesh",
+    taskId: "t-auto",
+    attemptId: "a1",
+    idempotencyKey: "k-auto",
+    prompt: "Run tests",
+    routing: { requiredOs: "darwin", executionHint: "offload" },
+  };
+
+  // AC-1.1 & AC-1.2: reject invalid combinations
+  assert.equal(validateDispatchIntentConstraints(autoIntent).ok, true);
+  assert.equal(validateDispatchIntentConstraints({ ...autoIntent, cwd: "/tmp/repo" }).ok, false);
+  assert.equal(validateDispatchIntentConstraints({ ...baseIntent, routing: { requiredOs: "darwin" } }).ok, false);
+
+  // Undefined fields inside routing do not perturb digest stability
+  assert.equal(
+    computeDispatchDigest(autoIntent),
+    computeDispatchDigest({ ...autoIntent, routing: { requiredOs: "darwin", executionHint: "offload", requiredArch: undefined } }),
+  );
+
+  // Confirmed auto receipt stores concrete winner targetServerId + selectionMode: "auto"
+  const confirmedAuto = {
+    targetServerId: "srv_maca",
+    selectionMode: "auto" as const,
+    project: autoIntent.project,
+    taskId: autoIntent.taskId,
+    attemptId: autoIntent.attemptId,
+    idempotencyKey: autoIntent.idempotencyKey,
+    normalizedConfigDigest: computeDispatchDigest(autoIntent),
+    status: "confirmed" as const,
+    workspaceId: "ws_auto",
+    agentId: "ag_auto",
+    createdAt: 10,
+    updatedAt: 20,
+  };
+
+  assert.equal(resolveDispatchReceipt(autoIntent, confirmedAuto).action, "reuse");
+  assert.equal(resolveDispatchReceipt(autoIntent, { ...confirmedAuto, status: "unknown" }).action, "hold");
+  assert.equal(resolveDispatchReceipt(autoIntent, { ...confirmedAuto, status: "pending" }).action, "hold");
+  // Changing routing constraints or switching to explicit targetServerId triggers DISPATCH_CONFLICT
+  assert.equal(
+    resolveDispatchReceipt({ ...autoIntent, routing: { requiredOs: "win32" } }, confirmedAuto).action,
+    "reject",
+  );
+  assert.equal(
+    resolveDispatchReceipt({ ...autoIntent, targetServerId: "srv_maca", routing: undefined }, confirmedAuto).action,
+    "reject",
+  );
 });
 
 test("checkTargetRoute and mapPaseoAgentCreateOptions auto-select ready provider/model and fail closed when absent", () => {

@@ -8,16 +8,24 @@ import {
   mapPaseoAgentCreateOptions,
   resolveDispatchReceipt,
   resolveTargetProject,
+  validateDispatchIntentConstraints,
   type DispatchErrorCode,
   type DispatchIntent,
   type DispatchReceipt,
+  type DispatchSelectionMode,
 } from "@agentmesh/core";
 import type { PaseoApi, PaseoWorkspaceAgentCreateOptions, PaseoWorkspaceHandle } from "@getpaseo/client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { dispatchReceiptsRpc, dispatchRpc, taskStatusRpc } from "../shared/repos";
+import {
+  dispatchReceiptsRpc,
+  dispatchRpc,
+  taskStatusRpc,
+  type DispatchRouteSummary,
+} from "../shared/repos";
 import { agentMeshV2Dir, readJsonStore, writeJsonStore, type BlockStore } from "./blocks";
 import { readCapabilities, readPaseoNodes } from "./paseo-nodes";
+import { getEffectiveHostCapacity, readHostLoadFromHandle, type RoutingStore } from "./routing";
 
 const receiptStoreSchema = z.strictObject({
   version: z.literal(1),
@@ -29,17 +37,25 @@ function validId(value: unknown): value is string {
     value !== "__proto__" && value !== "constructor" && value !== "prototype";
 }
 
-function fail(errorCode: DispatchErrorCode, reason: string, receipt?: DispatchReceipt) {
+function fail(
+  errorCode: DispatchErrorCode,
+  reason: string,
+  receipt?: DispatchReceipt,
+  routeSummary?: DispatchRouteSummary,
+) {
   return {
     ok: false as const,
     errorCode,
     reason,
     ...(receipt ? { receipt } : {}),
+    ...(routeSummary ? { routeSummary } : {}),
   };
 }
 
 function makeReceipt(
   intent: DispatchIntent,
+  resolvedTargetServerId: string,
+  selectionMode: DispatchSelectionMode,
   digest: string,
   status: DispatchReceipt["status"],
   createdAt: number,
@@ -47,7 +63,8 @@ function makeReceipt(
   extra: Partial<Pick<DispatchReceipt, "workspaceId" | "agentId" | "agentLabel" | "errorCode">> = {},
 ): DispatchReceipt {
   return dispatchReceiptSchema.parse({
-    targetServerId: intent.targetServerId,
+    targetServerId: resolvedTargetServerId,
+    ...(selectionMode === "auto" ? { selectionMode } : {}),
     project: intent.project,
     taskId: intent.taskId,
     attemptId: intent.attemptId,
@@ -87,10 +104,15 @@ export interface Dispatcher {
   status(input: z.output<typeof taskStatusRpc.input>, paseo: PaseoApi): Promise<z.output<typeof taskStatusRpc.output>>;
 }
 
-export function registerDispatch(server: PluginServerContext, blocks: BlockStore, options?: {
-  storePath?: string;
-  now?: () => number;
-}): Dispatcher {
+export function registerDispatch(
+  server: PluginServerContext,
+  blocks: BlockStore,
+  routing?: RoutingStore,
+  options?: {
+    storePath?: string;
+    now?: () => number;
+  },
+): Dispatcher {
   // Separate filename from 0.2.x repoId-keyed receipts so upgrades never fail schema validation.
   const storePath = options?.storePath ?? join(agentMeshV2Dir(), "dispatch-receipts-v3.json");
   const now = options?.now ?? Date.now;
@@ -124,7 +146,20 @@ export function registerDispatch(server: PluginServerContext, blocks: BlockStore
       attemptId,
     };
 
-    const store = await load();
+    // 1. Validate caller input constraints before any disk/network work.
+    const constraintCheck = validateDispatchIntentConstraints(intent);
+    if (!constraintCheck.ok) {
+      return fail(constraintCheck.errorCode, constraintCheck.reason);
+    }
+
+    // 2. Load receipt store fail-closed and resolve idempotency FIRST (before any routing or network call).
+    let store: z.output<typeof receiptStoreSchema>;
+    try {
+      store = await load();
+    } catch {
+      return fail("DISPATCH_CONFIG_INVALID", "Local dispatch receipt store is invalid or unreadable.");
+    }
+
     const existing = Object.hasOwn(store.receipts, intent.idempotencyKey) ? store.receipts[intent.idempotencyKey] : undefined;
     const resolution = resolveDispatchReceipt(intent, existing);
     if (resolution.action === "reject") {
@@ -134,68 +169,199 @@ export function registerDispatch(server: PluginServerContext, blocks: BlockStore
       return fail(resolution.errorCode, "Prior dispatch outcome is unconfirmed. Reconcile on the target host before retrying.", resolution.receipt);
     }
 
-    if (await blocks.isBlocked(intent.targetServerId, [intent.project, intent.cwd])) {
-      return fail(
-        "PROJECT_BLOCKED",
-        "This project is blocked for plugin-initiated dispatch on the target host (host-level-guardrail).",
-        resolution.action === "reuse" ? resolution.receipt : undefined,
-      );
-    }
-
     if (resolution.action === "reuse") {
+      try {
+        if (await blocks.isBlocked(resolution.receipt.targetServerId, [resolution.receipt.project, intent.cwd])) {
+          return fail(
+            "PROJECT_BLOCKED",
+            "This project is blocked for plugin-initiated dispatch on the target host (host-level-guardrail).",
+            resolution.receipt,
+          );
+        }
+      } catch {
+        return fail("DISPATCH_CONFIG_INVALID", "Local blocklist configuration is invalid or unreadable.");
+      }
       return { ok: true as const, reused: true, trustBoundary: "host-level-guardrail" as const, receipt: resolution.receipt };
     }
 
-    let directory;
+    const isAuto = intent.targetServerId === "auto";
+    const selectionMode: DispatchSelectionMode = isAuto ? "auto" : "explicit";
+
+    // 3. Validate local policy & blocklist stores strictly (never silently fall back to empty/allow-all).
     try {
-      directory = await readPaseoNodes(paseo, false);
+      await blocks.list();
+      if (isAuto) {
+        if (!routing) {
+          return fail("DISPATCH_CONFIG_INVALID", "Automatic routing store is unavailable.");
+        }
+        await routing.getPolicy();
+      }
     } catch {
-      return fail("NODE_OFFLINE", "Paseo host directory unavailable.");
+      return fail("DISPATCH_CONFIG_INVALID", "Local routing or blocklist configuration is invalid or unreadable.");
     }
-    const targetNode = directory.nodes.find(node => node.serverId === intent.targetServerId);
-    const route = checkTargetRoute({
-      selfServerId: directory.self.serverId,
-      targetServerId: intent.targetServerId,
-      node: targetNode,
-    });
-    if (!route.ok) return fail(route.errorCode, route.reason);
+
+    let resolvedTargetServerId: string;
+    let isSelf: boolean;
+    let routeSummary: DispatchRouteSummary | undefined;
+
+    if (isAuto) {
+      let plan;
+      try {
+        plan = await routing!.plan({
+          project: intent.project,
+          ...(intent.routing ?? {}),
+          ...(intent.provider ? { provider: intent.provider } : {}),
+          ...(intent.model ? { model: intent.model } : {}),
+          ...(intent.modeId ? { modeId: intent.modeId } : {}),
+        }, paseo);
+      } catch {
+        return fail("DISPATCH_CONFIG_INVALID", "Automatic routing failed due to invalid local routing configuration.");
+      }
+
+      routeSummary = {
+        selectionMode: "auto",
+        candidatesCount: plan.candidates.length,
+        eligibleCount: plan.candidates.filter(c => c.eligible).length,
+        ...(plan.action === "dispatch" ? { matchedRules: plan.matchedRules } : { reasonCode: plan.reasonCode }),
+      };
+
+      if (plan.action === "stay_in_session") {
+        return fail("ROUTE_STAY_IN_SESSION", plan.reason, undefined, routeSummary);
+      }
+      if (plan.action === "blocked") {
+        return fail("ROUTE_BLOCKED", plan.reason, undefined, routeSummary);
+      }
+      resolvedTargetServerId = plan.selectedServerId;
+      isSelf = plan.isSelf;
+    } else {
+      try {
+        if (await blocks.isBlocked(intent.targetServerId, [intent.project, intent.cwd])) {
+          return fail(
+            "PROJECT_BLOCKED",
+            "This project is blocked for plugin-initiated dispatch on the target host (host-level-guardrail).",
+          );
+        }
+      } catch {
+        return fail("DISPATCH_CONFIG_INVALID", "Local blocklist configuration is invalid or unreadable.");
+      }
+
+      let directory;
+      try {
+        directory = await readPaseoNodes(paseo, false);
+      } catch {
+        return fail("NODE_OFFLINE", "Paseo host directory unavailable.");
+      }
+      const targetNode = directory.nodes.find(node => node.serverId === intent.targetServerId);
+      const route = checkTargetRoute({
+        selfServerId: directory.self.serverId,
+        targetServerId: intent.targetServerId,
+        node: targetNode,
+      });
+      if (!route.ok) return fail(route.errorCode, route.reason);
+      resolvedTargetServerId = intent.targetServerId;
+      isSelf = route.isSelf;
+    }
 
     let remote: PaseoApi | undefined;
     const createdAt = now();
     const agentLabel = formatAgentLabel(intent.role);
 
     try {
-      const target = route.isSelf ? paseo : (remote = await paseo.hosts.client(intent.targetServerId));
-      if (!route.isSelf) {
+      const target = isSelf ? paseo : (remote = await paseo.hosts.client(resolvedTargetServerId));
+      if (!isSelf) {
         const remoteDir = await target.hosts.list();
         const verifiedId = typeof remoteDir?.self?.serverId === "string" && SERVER_ID_RE.test(remoteDir.self.serverId)
           ? remoteDir.self.serverId
           : null;
-        if (verifiedId !== intent.targetServerId) {
-          return fail("NODE_IDENTITY_MISMATCH", "Target host identity did not match the requested server ID.");
+        if (verifiedId !== resolvedTargetServerId) {
+          return fail("NODE_IDENTITY_MISMATCH", "Target host identity did not match the requested server ID.", undefined, routeSummary);
         }
       }
 
-      const capabilities = await readCapabilities(target, route.isSelf, () => false);
+      // Single-handle live policy, blocklist, and load re-check for targetServerId: "auto" right before side effects.
+      if (isAuto) {
+        let freshPolicy;
+        try {
+          freshPolicy = await routing!.getPolicy();
+          if (await blocks.isBlocked(resolvedTargetServerId, [intent.project])) {
+            return fail(
+              "PROJECT_BLOCKED",
+              "This project is blocked for plugin-initiated dispatch on the selected host (host-level-guardrail).",
+              undefined,
+              routeSummary,
+            );
+          }
+        } catch {
+          return fail("DISPATCH_CONFIG_INVALID", "Local routing or blocklist configuration is invalid or unreadable.", undefined, routeSummary);
+        }
+
+        const { effectiveRole, maxConcurrent, drain } = getEffectiveHostCapacity(freshPolicy, resolvedTargetServerId, isSelf);
+        if (drain || effectiveRole === "reserved" || maxConcurrent === 0) {
+          return fail(
+            "ROUTE_CAPACITY_CHANGED",
+            "Selected host became draining or reserved before workspace creation.",
+            undefined,
+            routeSummary,
+          );
+        }
+
+        const liveLoad = await readHostLoadFromHandle(target, resolvedTargetServerId);
+        if (liveLoad.unavailable || liveLoad.hasMore) {
+          return fail(
+            "ROUTE_LOAD_UNAVAILABLE",
+            "Selected host active load could not be verified (unavailable, timed out, or paginated).",
+            undefined,
+            routeSummary,
+          );
+        }
+        if (liveLoad.activeCount >= maxConcurrent) {
+          return fail(
+            "ROUTE_CAPACITY_CHANGED",
+            `Selected host reached capacity (${liveLoad.activeCount}/${maxConcurrent}) before workspace creation.`,
+            undefined,
+            routeSummary,
+          );
+        }
+      }
+
+      const capabilities = await readCapabilities(target, isSelf, () => false);
 
       // Resolve project path directly from target's live Paseo projects unless cwd was explicitly supplied.
       let targetCwd = intent.cwd;
       let workspaceKind: "worktree" | "directory" = "worktree";
       if (!targetCwd) {
         const resolved = resolveTargetProject(intent.project, capabilities.projects ?? []);
-        if (!resolved.ok) return fail(resolved.errorCode, resolved.reason);
-        if (await blocks.isBlocked(intent.targetServerId, [intent.project, resolved.project.projectId, resolved.project.name, resolved.project.rootPath])) {
-          return fail("PROJECT_BLOCKED", "This project is blocked for plugin-initiated dispatch on the target host (host-level-guardrail).");
+        if (!resolved.ok) return fail(resolved.errorCode, resolved.reason, undefined, routeSummary);
+        try {
+          if (await blocks.isBlocked(resolvedTargetServerId, [intent.project, resolved.project.projectId, resolved.project.name, resolved.project.rootPath])) {
+            return fail(
+              "PROJECT_BLOCKED",
+              "This project is blocked for plugin-initiated dispatch on the target host (host-level-guardrail).",
+              undefined,
+              routeSummary,
+            );
+          }
+        } catch {
+          return fail("DISPATCH_CONFIG_INVALID", "Local blocklist configuration is invalid or unreadable.", undefined, routeSummary);
         }
         targetCwd = resolved.project.rootPath;
         workspaceKind = resolved.project.kind === "git" ? "worktree" : "directory";
       }
 
       const mapped = mapPaseoAgentCreateOptions({ cwd: targetCwd, intent, capabilities, agentLabel });
-      if (!mapped.ok) return fail(mapped.errorCode, mapped.reason);
+      if (!mapped.ok) return fail(mapped.errorCode, mapped.reason, undefined, routeSummary);
 
       // Persist pending BEFORE creating remote side effects so crashes fail closed as unknown.
-      let pending = await saveReceipt(makeReceipt(intent, resolution.digest, "pending", createdAt, now(), { agentLabel }));
+      let pending = await saveReceipt(makeReceipt(
+        intent,
+        resolvedTargetServerId,
+        selectionMode,
+        resolution.digest,
+        "pending",
+        createdAt,
+        now(),
+        { agentLabel },
+      ));
 
       let workspace: PaseoWorkspaceHandle;
       try {
@@ -206,25 +372,43 @@ export function registerDispatch(server: PluginServerContext, blocks: BlockStore
           idempotencyKey: intent.idempotencyKey,
         });
       } catch {
-        const unknown = await saveReceipt(makeReceipt(intent, resolution.digest, "unknown", createdAt, now(), {
-          agentLabel,
-          errorCode: "DISPATCH_OUTCOME_UNKNOWN",
-        }));
-        return fail("DISPATCH_OUTCOME_UNKNOWN", "Workspace creation outcome could not be confirmed.", unknown);
+        const unknown = await saveReceipt(makeReceipt(
+          intent,
+          resolvedTargetServerId,
+          selectionMode,
+          resolution.digest,
+          "unknown",
+          createdAt,
+          now(),
+          { agentLabel, errorCode: "DISPATCH_OUTCOME_UNKNOWN" },
+        ));
+        return fail("DISPATCH_OUTCOME_UNKNOWN", "Workspace creation outcome could not be confirmed.", unknown, routeSummary);
       }
 
       const workspaceId = validId(workspace?.id) ? workspace.id : undefined;
       if (!workspaceId) {
-        const unknown = await saveReceipt(makeReceipt(intent, resolution.digest, "unknown", createdAt, now(), {
-          agentLabel,
-          errorCode: "DISPATCH_OUTCOME_UNKNOWN",
-        }));
-        return fail("DISPATCH_OUTCOME_UNKNOWN", "Workspace handle missing workspace identifier.", unknown);
+        const unknown = await saveReceipt(makeReceipt(
+          intent,
+          resolvedTargetServerId,
+          selectionMode,
+          resolution.digest,
+          "unknown",
+          createdAt,
+          now(),
+          { agentLabel, errorCode: "DISPATCH_OUTCOME_UNKNOWN" },
+        ));
+        return fail("DISPATCH_OUTCOME_UNKNOWN", "Workspace handle missing workspace identifier.", unknown, routeSummary);
       }
-      pending = await saveReceipt(makeReceipt(intent, resolution.digest, "pending", createdAt, now(), {
-        workspaceId,
-        agentLabel,
-      }));
+      pending = await saveReceipt(makeReceipt(
+        intent,
+        resolvedTargetServerId,
+        selectionMode,
+        resolution.digest,
+        "pending",
+        createdAt,
+        now(),
+        { workspaceId, agentLabel },
+      ));
 
       let agentId: string | undefined;
       try {
@@ -236,29 +420,50 @@ export function registerDispatch(server: PluginServerContext, blocks: BlockStore
             : undefined;
         agentId = validId(agent?.id) ? agent.id : undefined;
       } catch {
-        const unknown = await saveReceipt(makeReceipt(intent, resolution.digest, "unknown", createdAt, now(), {
-          workspaceId: pending.workspaceId,
-          agentLabel,
-          errorCode: "DISPATCH_OUTCOME_UNKNOWN",
-        }));
-        return fail("DISPATCH_OUTCOME_UNKNOWN", "Agent launch outcome could not be confirmed.", unknown);
+        const unknown = await saveReceipt(makeReceipt(
+          intent,
+          resolvedTargetServerId,
+          selectionMode,
+          resolution.digest,
+          "unknown",
+          createdAt,
+          now(),
+          { workspaceId: pending.workspaceId, agentLabel, errorCode: "DISPATCH_OUTCOME_UNKNOWN" },
+        ));
+        return fail("DISPATCH_OUTCOME_UNKNOWN", "Agent launch outcome could not be confirmed.", unknown, routeSummary);
       }
 
       if (!agentId) {
-        const unknown = await saveReceipt(makeReceipt(intent, resolution.digest, "unknown", createdAt, now(), {
-          workspaceId: pending.workspaceId,
-          agentLabel,
-          errorCode: "DISPATCH_OUTCOME_UNKNOWN",
-        }));
-        return fail("DISPATCH_OUTCOME_UNKNOWN", "Agent handle missing agent identifier.", unknown);
+        const unknown = await saveReceipt(makeReceipt(
+          intent,
+          resolvedTargetServerId,
+          selectionMode,
+          resolution.digest,
+          "unknown",
+          createdAt,
+          now(),
+          { workspaceId: pending.workspaceId, agentLabel, errorCode: "DISPATCH_OUTCOME_UNKNOWN" },
+        ));
+        return fail("DISPATCH_OUTCOME_UNKNOWN", "Agent handle missing agent identifier.", unknown, routeSummary);
       }
 
-      const confirmed = await saveReceipt(makeReceipt(intent, resolution.digest, "confirmed", createdAt, now(), {
-        workspaceId,
-        agentId,
-        agentLabel,
-      }));
-      return { ok: true as const, reused: false, trustBoundary: "host-level-guardrail" as const, receipt: confirmed };
+      const confirmed = await saveReceipt(makeReceipt(
+        intent,
+        resolvedTargetServerId,
+        selectionMode,
+        resolution.digest,
+        "confirmed",
+        createdAt,
+        now(),
+        { workspaceId, agentId, agentLabel },
+      ));
+      return {
+        ok: true as const,
+        reused: false,
+        trustBoundary: "host-level-guardrail" as const,
+        receipt: confirmed,
+        ...(routeSummary ? { routeSummary } : {}),
+      };
     } finally {
       if (remote && typeof remote.dispose === "function") {
         try {
