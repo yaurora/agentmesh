@@ -1,0 +1,247 @@
+import { join } from "node:path";
+import {
+  SERVER_ID_RE,
+  checkTargetRoute,
+  dispatchReceiptSchema,
+  formatAgentLabel,
+  mapPaseoAgentCreateOptions,
+  resolveDispatchReceipt,
+  type DispatchErrorCode,
+  type DispatchIntent,
+  type DispatchReceipt,
+} from "@agentmesh/core";
+import type { PaseoApi, PaseoWorkspaceAgentCreateOptions, PaseoWorkspaceHandle } from "@getpaseo/client";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import { dispatchReceiptsRpc, dispatchRpc } from "../shared/repos";
+import { readCapabilities, readPaseoNodes } from "./paseo-nodes";
+import { agentMeshV2Dir, readJsonStore, writeJsonStore, type RepoRegistry } from "./repos";
+
+const receiptStoreSchema = z.strictObject({
+  version: z.literal(1),
+  receipts: z.record(z.string(), dispatchReceiptSchema),
+});
+
+function validId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 128 &&
+    value !== "__proto__" && value !== "constructor" && value !== "prototype";
+}
+
+function fail(errorCode: DispatchErrorCode, reason: string, receipt?: DispatchReceipt) {
+  return {
+    ok: false as const,
+    errorCode,
+    reason,
+    ...(receipt ? { receipt } : {}),
+  };
+}
+
+function makeReceipt(
+  intent: DispatchIntent,
+  digest: string,
+  status: DispatchReceipt["status"],
+  createdAt: number,
+  updatedAt: number,
+  extra: Partial<Pick<DispatchReceipt, "workspaceId" | "agentId" | "agentLabel" | "errorCode">> = {},
+): DispatchReceipt {
+  return dispatchReceiptSchema.parse({
+    targetServerId: intent.targetServerId,
+    repoId: intent.repoId,
+    taskId: intent.taskId,
+    attemptId: intent.attemptId,
+    idempotencyKey: intent.idempotencyKey,
+    normalizedConfigDigest: digest,
+    status,
+    createdAt,
+    updatedAt,
+    ...extra,
+  });
+}
+
+export interface Dispatcher {
+  dispatch(intent: DispatchIntent, paseo: PaseoApi): Promise<z.output<typeof dispatchRpc.output>>;
+}
+
+export function registerDispatch(server: PluginServerContext, repos: RepoRegistry, options?: {
+  storePath?: string;
+  now?: () => number;
+}): Dispatcher {
+  const storePath = options?.storePath ?? join(agentMeshV2Dir(), "dispatch-receipts.json");
+  const now = options?.now ?? Date.now;
+  let queue: Promise<unknown> = Promise.resolve();
+
+  function serialized<T>(fn: () => Promise<T>): Promise<T> {
+    const next = queue.then(fn, fn);
+    queue = next.catch(() => {});
+    return next;
+  }
+
+  async function load(): Promise<z.output<typeof receiptStoreSchema>> {
+    return (await readJsonStore(storePath, receiptStoreSchema)) ?? { version: 1, receipts: {} };
+  }
+
+  async function saveReceipt(receipt: DispatchReceipt): Promise<DispatchReceipt> {
+    const store = await load();
+    store.receipts[receipt.idempotencyKey] = receipt;
+    await writeJsonStore(storePath, store);
+    return receipt;
+  }
+
+  async function checkGuardrail(repoId: string, targetServerId: string) {
+    const repo = await repos.get(repoId);
+    if (!repo) return { ok: false as const, errorCode: "REPO_NOT_FOUND" as const, reason: "Repository is not registered on this host." };
+    const grant = await repos.getGrant(repoId, targetServerId);
+    if (!grant.read) {
+      return { ok: false as const, errorCode: "REPO_NODE_UNAUTHORIZED" as const, reason: "Target host lacks local read guardrail grant for this repository." };
+    }
+    if (!grant.execute) {
+      return { ok: false as const, errorCode: "REPO_EXECUTION_UNAUTHORIZED" as const, reason: "Target host lacks local execute guardrail grant for this repository." };
+    }
+    return { ok: true as const, repo };
+  }
+
+  const dispatch: Dispatcher["dispatch"] = (intent, paseo) => serialized(async () => {
+    const store = await load();
+    const existing = Object.hasOwn(store.receipts, intent.idempotencyKey) ? store.receipts[intent.idempotencyKey] : undefined;
+    const resolution = resolveDispatchReceipt(intent, existing);
+    if (resolution.action === "reject") {
+      return fail(resolution.errorCode, "Idempotency key already used with different dispatch parameters.");
+    }
+    if (resolution.action === "hold") {
+      return fail(resolution.errorCode, "Prior dispatch outcome is unconfirmed. Reconcile on the target host before retrying.", resolution.receipt);
+    }
+    if (resolution.action === "reuse") {
+      const guardrail = await checkGuardrail(intent.repoId, intent.targetServerId);
+      if (!guardrail.ok) return fail(guardrail.errorCode, guardrail.reason, resolution.receipt);
+      return { ok: true as const, reused: true, trustBoundary: "host-level-guardrail" as const, receipt: resolution.receipt };
+    }
+
+    const guardrail = await checkGuardrail(intent.repoId, intent.targetServerId);
+    if (!guardrail.ok) return fail(guardrail.errorCode, guardrail.reason);
+
+    let directory;
+    try {
+      directory = await readPaseoNodes(paseo, false);
+    } catch {
+      return fail("NODE_OFFLINE", "Paseo host directory unavailable.");
+    }
+    const targetNode = directory.nodes.find(node => node.serverId === intent.targetServerId);
+    const route = checkTargetRoute({
+      selfServerId: directory.self.serverId,
+      targetServerId: intent.targetServerId,
+      node: targetNode,
+    });
+    if (!route.ok) return fail(route.errorCode, route.reason);
+
+    const targetCwd = route.isSelf
+      ? (intent.cwd ?? guardrail.repo.localPath)
+      : (intent.cwd ?? (Object.hasOwn(guardrail.repo.targetPaths, intent.targetServerId) ? guardrail.repo.targetPaths[intent.targetServerId] : undefined));
+    if (!targetCwd) {
+      return fail("REPO_PATH_REQUIRED", "Configure a checkout path for this target host or pass cwd.");
+    }
+
+    let remote: PaseoApi | undefined;
+    const createdAt = now();
+    const agentLabel = formatAgentLabel(intent.role);
+
+    try {
+      const target = route.isSelf ? paseo : (remote = await paseo.hosts.client(intent.targetServerId));
+      if (!route.isSelf) {
+        const remoteDir = await target.hosts.list();
+        const verifiedId = typeof remoteDir?.self?.serverId === "string" && SERVER_ID_RE.test(remoteDir.self.serverId)
+          ? remoteDir.self.serverId
+          : null;
+        if (verifiedId !== intent.targetServerId) {
+          return fail("NODE_IDENTITY_MISMATCH", "Target host identity did not match the requested server ID.");
+        }
+      }
+
+      const capabilities = await readCapabilities(target, route.isSelf, () => false);
+      const mapped = mapPaseoAgentCreateOptions({ cwd: targetCwd, intent, capabilities, agentLabel });
+      if (!mapped.ok) return fail(mapped.errorCode, mapped.reason);
+
+      // Persist pending BEFORE creating remote side effects so crashes fail closed as unknown.
+      let pending = await saveReceipt(makeReceipt(intent, resolution.digest, "pending", createdAt, now(), { agentLabel }));
+
+      let workspace: PaseoWorkspaceHandle;
+      try {
+        workspace = await target.workspaces.create({
+          source: { kind: "worktree", cwd: targetCwd },
+          idempotencyKey: intent.idempotencyKey,
+        });
+      } catch {
+        const unknown = await saveReceipt(makeReceipt(intent, resolution.digest, "unknown", createdAt, now(), {
+          agentLabel,
+          errorCode: "DISPATCH_OUTCOME_UNKNOWN",
+        }));
+        return fail("DISPATCH_OUTCOME_UNKNOWN", "Worktree creation outcome could not be confirmed.", unknown);
+      }
+
+      const workspaceId = validId(workspace?.id) ? workspace.id : undefined;
+      if (!workspaceId) {
+        const unknown = await saveReceipt(makeReceipt(intent, resolution.digest, "unknown", createdAt, now(), {
+          agentLabel,
+          errorCode: "DISPATCH_OUTCOME_UNKNOWN",
+        }));
+        return fail("DISPATCH_OUTCOME_UNKNOWN", "Worktree handle missing workspace identifier.", unknown);
+      }
+      pending = await saveReceipt(makeReceipt(intent, resolution.digest, "pending", createdAt, now(), {
+        workspaceId,
+        agentLabel,
+      }));
+
+      let agentId: string | undefined;
+      try {
+        const { cwd: _, ...workspaceAgentOptions } = mapped.options;
+        const agent = typeof workspace.agents?.create === "function"
+          ? await workspace.agents.create(workspaceAgentOptions as PaseoWorkspaceAgentCreateOptions)
+          : workspace.directory
+            ? await target.agents.create({ ...mapped.options, cwd: workspace.directory })
+            : undefined;
+        agentId = validId(agent?.id) ? agent.id : undefined;
+      } catch {
+        const unknown = await saveReceipt(makeReceipt(intent, resolution.digest, "unknown", createdAt, now(), {
+          workspaceId: pending.workspaceId,
+          agentLabel,
+          errorCode: "DISPATCH_OUTCOME_UNKNOWN",
+        }));
+        return fail("DISPATCH_OUTCOME_UNKNOWN", "Agent launch outcome could not be confirmed.", unknown);
+      }
+
+      if (!agentId) {
+        const unknown = await saveReceipt(makeReceipt(intent, resolution.digest, "unknown", createdAt, now(), {
+          workspaceId: pending.workspaceId,
+          agentLabel,
+          errorCode: "DISPATCH_OUTCOME_UNKNOWN",
+        }));
+        return fail("DISPATCH_OUTCOME_UNKNOWN", "Agent handle missing agent identifier.", unknown);
+      }
+
+      const confirmed = await saveReceipt(makeReceipt(intent, resolution.digest, "confirmed", createdAt, now(), {
+        workspaceId,
+        agentId,
+        agentLabel,
+      }));
+      return { ok: true as const, reused: false, trustBoundary: "host-level-guardrail" as const, receipt: confirmed };
+    } finally {
+      if (remote && typeof remote.dispose === "function") {
+        try {
+          void Promise.resolve(remote.dispose()).catch(() => {});
+        } catch {
+          // Ignore disposal errors.
+        }
+      }
+    }
+  });
+
+  server.handle(dispatchRpc, (input, { paseo }) => dispatch(input, paseo));
+  server.handle(dispatchReceiptsRpc, async () => {
+    const store = await load();
+    const receipts = Object.values(store.receipts)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, 200);
+    return { receipts };
+  });
+
+  return { dispatch };
+}

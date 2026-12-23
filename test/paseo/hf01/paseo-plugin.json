@@ -1,6 +1,0 @@
-{
-  "id": "agentmesh-hf01",
-  "name": "Mesh transport trial",
-  "description": "Disposable two-host challenge for ADR-0011. Does not introduce machines or authorize work.",
-  "requirements": { "paseo": ">=0.21.3" }
-}

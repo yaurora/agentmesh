@@ -1,4 +1,0 @@
-{
-  "extends": "../../../packages/paseo-plugin/tsconfig.json",
-  "include": ["index.server.ts", "index.client.tsx", "shared"]
-}

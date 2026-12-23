@@ -1,113 +1,28 @@
-import { registerAnchor } from "./server/anchor";
-import { placementTool } from "./server/placement";
-import { registerLead } from "./server/lead";
-import { registerRecovery } from "./server/recovery";
-import { registerQuality } from "./server/quality";
-import { registerEvents } from "./server/events";
-import { registerPairing } from "./server/pairing";
-import { registerSetup } from "./server/doctor";
-import { registerTasks } from "./server/tasks";
-import { registerBridge } from "./server/bridge";
-import {
-  defineAgentTool, type PluginHookContext, type PluginHooks, type PluginServerContext,
-} from "@getpaseo/plugin/server";
-import { discovery, discoveryStatus } from "./server/discovery";
-import { registerTrust } from "./server/trust";
-import { registerMachines } from "./server/machines";
+import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import { registerDispatch } from "./server/dispatch";
 import { nativeDiscovery, registerPaseoNodes } from "./server/paseo-nodes";
-import { registerProjects } from "./server/projects";
+import { registerRepos } from "./server/repos";
 import { peersRpc, statusRpc } from "./shared/discovery";
-
-const REQUEST_HOOKS = new Set<keyof PluginHooks>([
-  "agent.open.before",
-  "agent.create.before",
-  "workspace.create.before",
-  "worktree.create.before",
-  "terminal.create.before",
-  "command.run.before",
-]);
-
-function multiplexEventHooks(server: PluginServerContext): PluginServerContext {
-  const groups = new Map<string, {
-    handlers: Set<(payload: never, context: PluginHookContext) => Promise<unknown>>;
-    remove: () => void;
-  }>();
-  return new Proxy(server, {
-    get(target, prop) {
-      if (prop === "addHook") {
-        return ((name: keyof PluginHooks, handler: (payload: never, context: PluginHookContext) => Promise<unknown>) => {
-          if (REQUEST_HOOKS.has(name)) return target.addHook(name, handler as never);
-          let group = groups.get(name);
-          if (!group) {
-            const handlers = new Set<(payload: never, context: PluginHookContext) => Promise<unknown>>();
-            const remove = target.addHook(name, (async (payload: never, context: PluginHookContext) => {
-              const results = await Promise.allSettled(
-                [...handlers].map(fn => Promise.resolve().then(() => fn(payload, context))),
-              );
-              for (const result of results) {
-                if (result.status === "rejected") {
-                  console.warn(`Mesh lifecycle hook handler failed for ${String(name)}.`);
-                }
-              }
-            }) as never);
-            group = { handlers, remove };
-            groups.set(name, group);
-          }
-          group.handlers.add(handler);
-          return () => {
-            group.handlers.delete(handler);
-            if (group.handlers.size === 0) {
-              groups.delete(name);
-              group.remove();
-            }
-          };
-        }) as PluginServerContext["addHook"];
-      }
-      const value = Reflect.get(target, prop, target);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
-}
+import { dispatchRpc } from "./shared/repos";
 
 export default function contribute(server: PluginServerContext) {
-  const hookedServer = multiplexEventHooks(server);
-  const runtime = registerBridge(server);
-  const stopTrust = registerTrust(server, runtime);
-  const stopMachines = registerMachines(server, runtime);
   registerPaseoNodes(server);
-  registerProjects(server, runtime);
-  registerQuality(server, runtime);
-  registerRecovery(server, runtime);
-  registerLead(server, runtime);
-  registerSetup(server, runtime);
-  const stopEvents = registerEvents(server, runtime);
-  registerPairing(server, runtime);
-  const stopAnchor = registerAnchor(hookedServer, runtime);
+  const repos = registerRepos(server);
+  const dispatcher = registerDispatch(server, repos);
+
   server.handle(statusRpc, async (_, { paseo }) => {
-    runtime.host.capture(paseo);
-    await runtime.settingsLoaded;
-    if (runtime.nativeOnly) {
-      const status = await nativeDiscovery(paseo);
-      return status.ready ? { ready: true as const, runtime: status.runtime, self: status.self } : status;
-    }
-    const result = discoveryStatus(runtime.discoveryClient);
-    return runtime.privateMode && result.ready ? { ...result, runtime: "private" as const } : result;
+    const status = await nativeDiscovery(paseo);
+    return status.ready ? { ready: true as const, runtime: status.runtime, self: status.self } : status;
   });
-  server.handle(peersRpc, async (filter, { paseo }) => {
-    runtime.host.capture(paseo);
-    await runtime.settingsLoaded;
-    if (runtime.nativeOnly) return nativeDiscovery(paseo, filter);
-    const result = discovery(runtime.discoveryClient, filter);
-    return runtime.privateMode && result.ready ? { ...result, runtime: "private" as const } : result;
-  });
-  const tool = defineAgentTool({
+  server.handle(peersRpc, (_, { paseo }) => nativeDiscovery(paseo));
+
+  const discoverTool = defineAgentTool({
     name: "mesh_discover_peers",
-    description: "Paseo MCP (mcp__paseo): call with {} to find a named machine before remote work. Check Paseo nodes by host name and server ID, or optional Google AgentMesh peers by peer ID and service. Do not run agentmesh-node. Discovery alone grants no access.",
-    input: peersRpc.input,
-    async execute(filter, { paseo }) {
-      runtime.host.capture(paseo);
-      await runtime.settingsLoaded;
-      const result = runtime.nativeOnly ? await nativeDiscovery(paseo, filter) : discovery(runtime.discoveryClient, filter);
+    description: "Inspect Paseo Connected Hosts and the verified directed N x N topology (including single points of failure, missing links, and unverified peers). Call with {}. Discovery alone grants no execution access.",
+    input: z.strictObject({}),
+    async execute(_, { paseo }) {
+      const result = await nativeDiscovery(paseo);
       return {
         isError: !result.ready,
         text: result.ready ? JSON.stringify(result) : result.error.message,
@@ -115,47 +30,42 @@ export default function contribute(server: PluginServerContext) {
       };
     },
   });
-  const tasks = registerTasks(hookedServer, runtime);
-  const placement = placementTool(runtime);
-  const remove = server.addHook("agent.open.before", async ({ request }, { paseo }) => {
-    runtime.host.capture(paseo);
-    await runtime.settingsLoaded;
-    const opened = runtime.client && !runtime.privateMode
-      ? await runtime.rawMcp.attach(request, runtime.values, runtime.nodeDir)
-      : request;
+
+  const dispatchTool = defineAgentTool({
+    name: "mesh_dispatch_task",
+    description: "Dispatch a single task to a daemon-linked Paseo host (or self) with local repo read/execute guardrail checks and idempotent receipt tracking. Note: guardrails are local to this plugin; Paseo host-level workspace.write remains authoritative on the receiving daemon.",
+    input: dispatchRpc.input,
+    async execute(input, { paseo }) {
+      const result = await dispatcher.dispatch(input, paseo);
+      return {
+        isError: !result.ok,
+        text: result.ok ? JSON.stringify(result) : `${result.errorCode}: ${result.reason}`,
+        structuredContent: result,
+      };
+    },
+  });
+
+  const tools = [discoverTool, dispatchTool];
+  const removeHook = server.addHook("agent.open.before", async ({ request }) => {
     const { capabilities } = request;
-    // Paseo 0.21.3 Pi reports no general MCP server support, but its built-in
-    // Paseo MCP still delivers attached tools and enforces provider policy.
     if (request.purpose === "history" || (!capabilities.tools && request.provider !== "pi")) {
-      return opened === request ? undefined : opened;
+      return undefined;
     }
-    const additions = (runtime.nativeOnly ? [tool] : [tool, placement, ...tasks.tools]).filter(candidate =>
-      !capabilities.disabledTools.includes(candidate.name) && !request.tools.some(existing => existing.name === candidate.name));
-    if (!additions.length) return opened === request ? undefined : opened;
-    const launch = { ...opened, tools: [...request.tools, ...additions] };
-    if (capabilities.appendSystemPrompt && additions.includes(tool)) {
-      const snapshot = discoveryStatus(runtime.discoveryClient);
-      const node = runtime.nativeOnly ? "Paseo Native discovery lists Connected Hosts in nodes. Check the serverId, enabled flag and online status. Discovery grants no repository or execution access."
-        : snapshot.ready ? `Local mesh peer: ${snapshot.localPeerId}.` : "Mesh discovery is not ready yet.";
-      const available = additions.map(candidate => candidate.name).filter(name =>
-        ["mesh_recommend_workers", "mesh_spawn_task", "mesh_task_status"].includes(name));
-      launch.appendSystemPrompt = [...(request.appendSystemPrompt ?? []),
-        `${node} For a named machine, call mesh_discover_peers first with {} via the Paseo MCP server. ` +
-        "In codemode, inspect api(\"mcp__paseo\") and use its mesh tools. If discovery is unavailable, report it and stop. " +
-        (available.length ? `Related tools when enabled: ${available.join(", ")}. ` : "") +
-        "Do not run agentmesh-node from the shell. " +
-        "Match the verified host label and any supplied exact peer ID before selecting a service. " +
-        "DNS and SSH do not establish mesh availability. On access denial, report the blocked operation and stop. Do not infer trust mode or recommend widening access. Never substitute local execution."];
+    const additions = tools.filter(tool =>
+      !capabilities.disabledTools.includes(tool.name) &&
+      !request.tools.some(existing => existing.name === tool.name));
+    if (additions.length === 0) return undefined;
+    const launch = { ...request, tools: [...request.tools, ...additions] };
+    if (capabilities.appendSystemPrompt) {
+      launch.appendSystemPrompt = [
+        ...(request.appendSystemPrompt ?? []),
+        "Paseo Native full-mesh: call mesh_discover_peers with {} before remote work. " +
+        "Use mesh_dispatch_task for idempotent single-task dispatch against registered repositories with local read/execute guardrails. " +
+        "App-only hosts cannot receive background dispatch. Do not retry DISPATCH_OUTCOME_UNKNOWN without reconciling the target host.",
+      ];
     }
     return launch;
   });
-  return async () => {
-    await stopAnchor();
-    stopEvents();
-    stopMachines();
-    stopTrust();
-    await remove();
-    await tasks.dispose();
-    await runtime.dispose();
-  };
+
+  return () => removeHook();
 }

@@ -1,5 +1,7 @@
 # Paseo Native Mesh specification
 
+> **Route A update (2026-12-23):** [ADR-0018](../adr/0018-pure-paseo-full-mesh.md) narrows the active plugin (`0.2.0`) to pure Paseo full-mesh topology verification (directed N × N link matrix, SPOF detection, unverified/App-only flags) and capability inspection. Optional Google AgentMesh sections are removed from active source and preserved in Git tag `archive/pre-rescue-0.1.7` (`c72851a`).
+
 [ADR-0016](../adr/0016-paseo-native-mesh-and-agent-teams.md) and [ADR-0017](../adr/0017-mesh-only-plugin.md) define discovery, identity, capabilities, repository access and standalone execution. Team management and team state replication are outside the plugin. Old team files must remain untouched.
 
 | Spec | Phase | Status | Evidence Boundary |

@@ -1,6 +1,6 @@
 {
   "name": "@agentmesh/paseo",
-  "version": "0.1.7",
+  "version": "0.2.0",
   "private": true,
   "dependencies": {
     "@agentmesh/core": "0.0.0",
@@ -14,5 +14,5 @@
     "react-native": "0.81.5",
     "zod": "4.6.7"
   },
-  "description": "Discover Paseo Connected Hosts and inspect available agent capabilities. Google AgentMesh is optional."
+  "description": "Verify peer-to-peer Paseo Connected Hosts topology, detect single points of failure, and inspect agent capabilities."
 }
