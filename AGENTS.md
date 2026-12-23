@@ -16,7 +16,7 @@ Pure Paseo full-mesh topology verifier and capability inspector (`@agentmesh/cor
   - `index.client.tsx` — Registers `Mesh` screen, `Agent Mesh` settings screen, and sidebar item.
   - `shared/` — Zod wire contracts (`paseo-nodes.ts`, `discovery.ts`, `paseo-capabilities.ts`, `repos.ts`) plus client-side merge/topology helpers.
   - `server/` — `paseo-nodes.ts` (single-handle remote `hosts.list()` identity check + link extraction + capability inspection with 5s timeout), `repos.ts` (local repo registry & guardrail store under `plugins/agentmesh-v2/`), `dispatch.ts` (serialized cross-host idempotent worktree + agent dispatcher).
-  - `client/` — `mesh-screen.tsx` (`Machines` and `Settings` tabs), `paseo-nodes.tsx`, `topology-view.tsx`, `repos.tsx`, `app-nodes.ts`, `names.tsx` (`paseo-machine-names`), `pulse.tsx`, `settings.tsx`.
+  - `client/` — `mesh-screen.tsx` (`Machines` and `Settings` tabs), `paseo-nodes.tsx`, `topology-view.tsx`, `mesh-graph.tsx` (equal-peer React Native mesh graph + Matrix toggle), `repos.tsx`, `app-nodes.ts`, `names.tsx` (`paseo-machine-names`), `pulse.tsx`, `settings.tsx`.
 - `test/paseo/` — Seam 2 harnesses (`host.mjs`, `client-host.mjs`), `paseo-nodes.test.mjs`, and `dispatch.test.mjs`.
 - `scripts/` — Boundary checks (`check-core-imports.mjs`, `check-imports.mjs`, `check-paseo.mjs`) and standalone packager/release checks (`package-paseo.mjs`, `paseo-build.mjs`, `verify-paseo.mjs`, `check-paseo-release.sh`, `check-paseo-git.mjs`).
 

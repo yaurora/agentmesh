@@ -27,6 +27,13 @@ export const paseoNodeCapabilitiesSchema = z.strictObject({
   error: z.string().min(1).max(240).optional(),
 });
 
+export const paseoHostErrorCodeSchema = z.enum([
+  "server_id_mismatch",
+  "duplicate_host",
+  "authentication_failed",
+  "other",
+]);
+
 export const paseoNodeEntrySchema = z.strictObject({
   serverId: serverIdSchema.nullable(),
   registrationId: z.string().min(1).max(128).optional(),
@@ -36,6 +43,7 @@ export const paseoNodeEntrySchema = z.strictObject({
   enabled: z.boolean(),
   linkKind: paseoNodeLinkKindSchema,
   routeKind: paseoRouteKindSchema.optional(),
+  errorCode: paseoHostErrorCodeSchema.optional(),
   capabilities: paseoNodeCapabilitiesSchema.optional(),
 });
 
@@ -45,7 +53,15 @@ export const paseoDirectoryLinkSchema = z.strictObject({
   status: paseoNodeStatusSchema,
   enabled: z.boolean(),
   routeKind: paseoRouteKindSchema,
-  errorCode: z.enum(["server_id_mismatch"]).optional(),
+  errorCode: paseoHostErrorCodeSchema.optional(),
+});
+
+export const paseoHostIssueSchema = z.strictObject({
+  sourceServerId: serverIdSchema,
+  registrationId: z.string().min(1).max(128).optional(),
+  targetServerId: serverIdSchema.nullable(),
+  label: z.string().min(1).max(80),
+  errorCode: paseoHostErrorCodeSchema,
 });
 
 export const paseoDirectoryObservationSchema = z.strictObject({
@@ -104,6 +120,8 @@ export type PaseoNodeLinkKind = z.infer<typeof paseoNodeLinkKindSchema>;
 export type PaseoEdgeStatus = z.infer<typeof paseoEdgeStatusSchema>;
 export type PaseoRouteKind = z.infer<typeof paseoRouteKindSchema>;
 export type PaseoEdgeSource = z.infer<typeof paseoEdgeSourceSchema>;
+export type PaseoHostErrorCode = z.infer<typeof paseoHostErrorCodeSchema>;
+export type PaseoHostIssue = z.infer<typeof paseoHostIssueSchema>;
 export type PaseoProviderCapability = z.infer<typeof paseoProviderCapabilitySchema>;
 export type PaseoNodeCapabilities = z.infer<typeof paseoNodeCapabilitiesSchema>;
 export type PaseoNodeEntry = z.infer<typeof paseoNodeEntrySchema>;
@@ -124,6 +142,7 @@ export const paseoNodesRpc = defineRpc({
     observations: z.array(paseoDirectoryObservationSchema).max(129),
     edges: z.array(paseoMeshEdgeSchema).max(2048),
     topology: paseoMeshTopologySchema,
+    issues: z.array(paseoHostIssueSchema).max(128).optional(),
   }),
 });
 
@@ -211,8 +230,17 @@ function compareRoutes(a: PaseoNodeEntry, b: PaseoNodeEntry): number {
 }
 
 function selectRoutes(hosts: readonly PaseoNodeEntry[], linkKind: "daemon-linked" | "peer-observed" | "app-only") {
+  const hasNonDuplicate = new Set<string>();
+  for (const host of hosts) {
+    if (host.serverId !== null && host.errorCode !== "duplicate_host") {
+      hasNonDuplicate.add(host.serverId);
+    }
+  }
   const routes = new Map<string | symbol, PaseoNodeEntry>();
   for (const host of hosts) {
+    if (host.serverId !== null && host.errorCode === "duplicate_host" && hasNonDuplicate.has(host.serverId)) {
+      continue;
+    }
     const key = host.serverId ?? (host.registrationId ? ":" + host.registrationId : Symbol());
     const candidate: PaseoNodeEntry = { ...host, linkKind };
     const prior = routes.get(key);
@@ -271,9 +299,11 @@ export function mergeClientPaseoNodes(input: {
 }
 
 function selectWorstLink(links: readonly PaseoDirectoryLink[]): PaseoDirectoryLink {
-  let chosen = links[0]!;
-  for (let i = 1; i < links.length; i++) {
-    const candidate = links[i]!;
+  const active = links.filter(link => link.errorCode !== "duplicate_host");
+  const pool = active.length > 0 ? active : links;
+  let chosen = pool[0]!;
+  for (let i = 1; i < pool.length; i++) {
+    const candidate = pool[i]!;
     const aDisabled = !candidate.enabled;
     const bDisabled = !chosen.enabled;
     if (aDisabled !== bDisabled) {
@@ -380,7 +410,7 @@ export function analyzeClientMeshTopology(input: {
         } else {
           const chosen = selectWorstLink(matches);
           const status: PaseoEdgeStatus = !chosen.enabled ? "disabled" :
-            chosen.errorCode === "server_id_mismatch" ? "error" : chosen.status;
+            chosen.errorCode === "server_id_mismatch" || chosen.errorCode === "authentication_failed" ? "error" : chosen.status;
           edge = { from, to, status, routeKind: chosen.routeKind, observedVia: obs.observedVia };
           if (status === "online") {
             out.push(to);

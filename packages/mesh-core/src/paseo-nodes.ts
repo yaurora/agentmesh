@@ -26,6 +26,13 @@ export const paseoNodeCapabilitiesSchema = z.strictObject({
   error: z.string().min(1).max(240).optional(),
 });
 
+export const paseoHostErrorCodeSchema = z.enum([
+  "server_id_mismatch",
+  "duplicate_host",
+  "authentication_failed",
+  "other",
+]);
+
 export const paseoNodeEntrySchema = z.strictObject({
   serverId: serverIdSchema.nullable(),
   registrationId: z.string().min(1).max(128).optional(),
@@ -35,6 +42,7 @@ export const paseoNodeEntrySchema = z.strictObject({
   enabled: z.boolean(),
   linkKind: paseoNodeLinkKindSchema,
   routeKind: paseoRouteKindSchema.optional(),
+  errorCode: paseoHostErrorCodeSchema.optional(),
   capabilities: paseoNodeCapabilitiesSchema.optional(),
 });
 
@@ -44,7 +52,15 @@ export const paseoDirectoryLinkSchema = z.strictObject({
   status: paseoNodeStatusSchema,
   enabled: z.boolean(),
   routeKind: paseoRouteKindSchema,
-  errorCode: z.enum(["server_id_mismatch"]).optional(),
+  errorCode: paseoHostErrorCodeSchema.optional(),
+});
+
+export const paseoHostIssueSchema = z.strictObject({
+  sourceServerId: serverIdSchema,
+  registrationId: z.string().min(1).max(128).optional(),
+  targetServerId: serverIdSchema.nullable(),
+  label: z.string().min(1).max(80),
+  errorCode: paseoHostErrorCodeSchema,
 });
 
 export const paseoDirectoryObservationSchema = z.strictObject({
@@ -101,6 +117,8 @@ export type PaseoNodeLinkKind = z.infer<typeof paseoNodeLinkKindSchema>;
 export type PaseoEdgeStatus = z.infer<typeof paseoEdgeStatusSchema>;
 export type PaseoRouteKind = z.infer<typeof paseoRouteKindSchema>;
 export type PaseoEdgeSource = z.infer<typeof paseoEdgeSourceSchema>;
+export type PaseoHostErrorCode = z.infer<typeof paseoHostErrorCodeSchema>;
+export type PaseoHostIssue = z.infer<typeof paseoHostIssueSchema>;
 export type ProviderCapability = z.infer<typeof providerCapabilitySchema>;
 export type PaseoNodeCapabilities = z.infer<typeof paseoNodeCapabilitiesSchema>;
 export type PaseoNodeEntry = z.infer<typeof paseoNodeEntrySchema>;
@@ -196,8 +214,18 @@ function compareRoutes(a: PaseoNodeEntry, b: PaseoNodeEntry): number {
 }
 
 function selectRoutes(hosts: readonly PaseoNodeEntry[], linkKind: "daemon-linked" | "peer-observed" | "app-only") {
+  // Ignore duplicate_host shadow registrations when a non-duplicate registration owns the same serverId.
+  const hasNonDuplicate = new Set<string>();
+  for (const host of hosts) {
+    if (host.serverId !== null && host.errorCode !== "duplicate_host") {
+      hasNonDuplicate.add(host.serverId);
+    }
+  }
   const routes = new Map<string | symbol, PaseoNodeEntry>();
   for (const host of hosts) {
+    if (host.serverId !== null && host.errorCode === "duplicate_host" && hasNonDuplicate.has(host.serverId)) {
+      continue;
+    }
     // A registration only identifies repeated unresolved observations within its own source.
     const key = host.serverId ?? (host.registrationId ? ":" + host.registrationId : Symbol());
     const candidate: PaseoNodeEntry = { ...host, linkKind };

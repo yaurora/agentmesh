@@ -16,9 +16,11 @@ const edgeStatusPriority: Record<PaseoNodeStatus, number> = {
 };
 
 function selectWorstLink(links: readonly PaseoDirectoryLink[]): PaseoDirectoryLink {
-  let chosen = links[0]!;
-  for (let i = 1; i < links.length; i++) {
-    const candidate = links[i]!;
+  const active = links.filter(link => link.errorCode !== "duplicate_host");
+  const pool = active.length > 0 ? active : links;
+  let chosen = pool[0]!;
+  for (let i = 1; i < pool.length; i++) {
+    const candidate = pool[i]!;
     const aDisabled = !candidate.enabled;
     const bDisabled = !chosen.enabled;
     if (aDisabled !== bDisabled) {
@@ -38,7 +40,7 @@ function selectWorstLink(links: readonly PaseoDirectoryLink[]): PaseoDirectoryLi
 
 function linkToEdgeStatus(link: PaseoDirectoryLink): PaseoEdgeStatus {
   if (!link.enabled) return "disabled";
-  if (link.errorCode === "server_id_mismatch") return "error";
+  if (link.errorCode === "server_id_mismatch" || link.errorCode === "authentication_failed") return "error";
   return link.status;
 }
 

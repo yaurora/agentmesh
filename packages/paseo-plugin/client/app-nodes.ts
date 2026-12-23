@@ -9,6 +9,7 @@ import {
   sanitizeClientPaseoHostName,
   type PaseoDirectoryLink,
   type PaseoDirectoryObservation,
+  type PaseoHostErrorCode,
   type PaseoNodeCapabilities,
   type PaseoNodeEntry,
   type PaseoNodeStatus,
@@ -35,6 +36,12 @@ export function useAppNodes(): PaseoNodeEntry[] {
   return nodes;
 }
 
+function normalizeAppErrorCode(raw: unknown): PaseoHostErrorCode | undefined {
+  if (typeof raw !== "string" || !raw) return undefined;
+  if (raw === "server_id_mismatch" || raw === "duplicate_host" || raw === "authentication_failed") return raw;
+  return "other";
+}
+
 function parseAppDirectoryLinks(rawHosts: readonly unknown[]): PaseoDirectoryLink[] {
   const links: PaseoDirectoryLink[] = [];
   for (const item of rawHosts.slice(0, paseoHostLimit)) {
@@ -53,7 +60,8 @@ function parseAppDirectoryLinks(rawHosts: readonly unknown[]): PaseoDirectoryLin
     const fallbackId = (targetServerId ?? regId ?? "node").slice(0, 6);
     const label = sanitizeClientPaseoHostName(typeof host.label === "string" ? host.label : null, "Paseo host " + fallbackId);
     const parsedStatus = paseoNodeStatusSchema.safeParse(host.status);
-    const mismatch = host.error?.code === "server_id_mismatch";
+    const errorCode = normalizeAppErrorCode(host.error?.code);
+    const mismatch = errorCode === "server_id_mismatch";
     const status: PaseoNodeStatus = mismatch || !parsedStatus.success ? "error" : parsedStatus.data;
     const routeKind = classifyClientRouteKind(typeof host.targetDescription === "string" ? host.targetDescription : null);
     links.push({
@@ -62,7 +70,7 @@ function parseAppDirectoryLinks(rawHosts: readonly unknown[]): PaseoDirectoryLin
       status,
       enabled: host.enabled === true,
       routeKind,
-      ...(mismatch ? { errorCode: "server_id_mismatch" as const } : {}),
+      ...(errorCode ? { errorCode } : {}),
     });
   }
   return links;

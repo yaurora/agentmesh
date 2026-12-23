@@ -163,3 +163,31 @@ test("mergePaseoNodes keeps self > daemon-linked > peer-observed > app-only prio
   );
   assert.equal(merged[1]?.hostId, "h1");
 });
+
+test("duplicate_host shadow registrations never hide an active owning link while non-duplicate errors remain restrictive", () => {
+  const self: PaseoNodeEntry = { serverId: "mbp", name: "My MacBook Pro", status: "online", enabled: true, linkKind: "self" };
+  const merged = mergePaseoNodes({
+    self,
+    daemonHosts: [
+      { serverId: "mac-a", registrationId: "hst_ok", name: "mac-a", status: "online", enabled: true, linkKind: "daemon-linked", routeKind: "relay" },
+      { serverId: "mac-a", registrationId: "hst_dup", name: "SWO", status: "error", enabled: true, linkKind: "daemon-linked", routeKind: "relay", errorCode: "duplicate_host" },
+      { serverId: "truenas", registrationId: "hst_t_ok", name: "truenas", status: "online", enabled: true, linkKind: "daemon-linked", routeKind: "relay" },
+      { serverId: "truenas", registrationId: "hst_t_err", name: "truenas", status: "error", enabled: true, linkKind: "daemon-linked", routeKind: "relay", errorCode: "server_id_mismatch" },
+    ],
+  });
+  assert.equal(merged.find(n => n.serverId === "mac-a")?.status, "online");
+  assert.equal(merged.find(n => n.serverId === "truenas")?.status, "error");
+
+  const topo = analyzeMeshTopology({
+    selfServerId: "mbp",
+    observations: [
+      obs("mbp", [
+        { targetServerId: "mac-a", label: "mac-a", status: "online", enabled: true, routeKind: "relay" },
+        { targetServerId: "mac-a", label: "SWO", status: "error", enabled: true, routeKind: "relay", errorCode: "duplicate_host" },
+      ]),
+      obs("mac-a", [link("mbp", "online", "relay")]),
+    ],
+  });
+  assert.equal(topo.topology.verdict, "two-node-link");
+  assert.equal(topo.edges.find(e => e.from === "mbp" && e.to === "mac-a")?.status, "online");
+});

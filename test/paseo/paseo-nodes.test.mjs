@@ -159,6 +159,52 @@ test("server detects star SPOF, discovers peer-observed hosts, verifies identity
   srv.cleanup();
 });
 
+test("server keeps online links alive despite duplicate_host shadows and surfaces cleanup issues", async () => {
+  const srv = serverHarness();
+  const remoteApis = {
+    "mac-a": {
+      hosts: { list: async () => ({ self: { serverId: "mac-a", label: "mac-a" }, hosts: [hostRow("mbp", "My MacBook Pro"), hostRow("truenas", "truenas")] }) },
+      dispose: async () => {},
+    },
+    "truenas": {
+      hosts: { list: async () => ({ self: { serverId: "truenas", label: "truenas" }, hosts: [hostRow("mbp", "My MacBook Pro"), hostRow("mac-a", "mac-a")] }) },
+      dispose: async () => {},
+    },
+  };
+  const paseo = {
+    hosts: {
+      list: async () => ({
+        self: { serverId: "mbp", label: "My MacBook Pro" },
+        hosts: [
+          hostRow("mac-a", "mac-a", "online", "relay://relay.paseo.sh:443/mac-a"),
+          { ...hostRow("mac-a", "SWO", "error", "relay://relay.paseo.sh:443/mac-a"), registrationId: "hst_dup_maca", error: { code: "duplicate_host", message: "CANARY" } },
+          hostRow("truenas", "truenas", "online", "relay://relay.paseo.sh:443/truenas"),
+          { ...hostRow("truenas", "truenas", "error", "relay://relay.paseo.sh:443/truenas"), registrationId: "hst_dup_nas", error: { code: "duplicate_host", message: "CANARY" } },
+          { ...hostRow(null, "MacBook-Pro", "error", "relay://relay.paseo.sh:443/mbp"), registrationId: "hst_self_bad", error: { code: "authentication_failed", message: "CANARY" } },
+        ],
+      }),
+      client: async id => remoteApis[id],
+    },
+  };
+
+  const rpc = srv.rpcs.get("mesh.paseo-nodes");
+  const result = rpc.contract.output.parse(await rpc.fn({ includeCapabilities: false }, { paseo }));
+  assert.equal(JSON.stringify(result).includes("CANARY"), false);
+  assert.equal(result.topology.verdict, "full-mesh");
+  assert.equal(result.topology.fullMesh, true);
+  assert.equal(result.topology.unverifiedSources.length, 0);
+  assert.equal(result.issues?.length, 3);
+  assert.deepEqual(
+    result.issues?.map(i => [i.registrationId, i.errorCode]),
+    [
+      ["hst_dup_maca", "duplicate_host"],
+      ["hst_dup_nas", "duplicate_host"],
+      ["hst_self_bad", "authentication_failed"],
+    ],
+  );
+  srv.cleanup();
+});
+
 test("client and core topology analyzers match on full mesh, SPOF, and unverified graphs", () => {
   const cases = [
     {
@@ -233,6 +279,9 @@ test("Machines screen renders SPOF verdict, merges App-only observations without
         appOnlyNodes: [],
         relayEdgeCount: 0,
       },
+      issues: [
+        { sourceServerId: "mbp", registrationId: "hst_dup_1", targetServerId: "mac-a", label: "SWO", errorCode: "duplicate_host" },
+      ],
     };
   }, app.sdk);
 
@@ -241,10 +290,23 @@ test("Machines screen renders SPOF verdict, merges App-only observations without
 
   const text1 = visible(view);
   assert.match(text1, /Incomplete/);
+  assert.match(text1, /Peer-to-peer mesh/);
+  assert.match(text1, /Stale host registrations \(1\)/);
+  assert.match(text1, /paseo host rm hst_dup_1/);
   assert.match(text1, /X-TOOL-8966/);
   assert.match(text1, /App only/);
   assert.match(text1, /App connected · Background route unavailable/);
   assert.match(text1, /Unreachable/);
+
+  // Verify real mesh graph nodes are interactive and toggle cleanly to Matrix and back.
+  const meshNodeBtn = view.root.findAllByType("Pressable").find(node => node.props.accessibilityLabel === "Mesh node My MacBook Pro");
+  assert.ok(meshNodeBtn);
+  await press(view, "Matrix view");
+  await act(async () => { await flush(); });
+  assert.match(visible(view), /Directed link matrix \(from → to\)/);
+  await press(view, "Mesh view");
+  await act(async () => { await flush(); });
+  assert.match(visible(view), /Peer-to-peer mesh/);
 
   // Switch to Settings tab and verify no Google / Anchor / Teams controls or tabs exist.
   await press(view, "Settings");
@@ -256,7 +318,7 @@ test("Machines screen renders SPOF verdict, merges App-only observations without
   // Return to Machines and verify node merge helper honors priority.
   await press(view, "Machines");
   await act(async () => { await flush(); await flush(); });
-  assert.match(visible(view), /Directed link matrix \(from → to\)/);
+  assert.match(visible(view), /Peer-to-peer mesh/);
   const merged = mergeClientPaseoNodes({
     self: { serverId: "mbp", name: "My MacBook Pro", status: "online", enabled: true, linkKind: "self" },
     daemonHosts: [{ serverId: "mac-a", name: "mac-a", status: "offline", enabled: true, linkKind: "daemon-linked" }],

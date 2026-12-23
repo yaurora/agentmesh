@@ -7,6 +7,8 @@ import {
   sanitizePaseoHostName,
   type PaseoDirectoryLink,
   type PaseoDirectoryObservation,
+  type PaseoHostErrorCode,
+  type PaseoHostIssue,
   type PaseoNodeCapabilities,
   type PaseoNodeEntry,
   type PaseoNodeStatus,
@@ -46,7 +48,13 @@ function normalizeServerId(value: unknown): string | null {
   return typeof value === "string" && SERVER_ID_RE.test(value) ? value : null;
 }
 
-function parseDirectoryLinks(rawHosts: readonly unknown[]): PaseoDirectoryLink[] {
+function normalizeErrorCode(raw: unknown): PaseoHostErrorCode | undefined {
+  if (typeof raw !== "string" || !raw) return undefined;
+  if (raw === "server_id_mismatch" || raw === "duplicate_host" || raw === "authentication_failed") return raw;
+  return "other";
+}
+
+function parseDirectoryLinks(rawHosts: readonly unknown[], sourceServerId?: string, issues?: PaseoHostIssue[]): PaseoDirectoryLink[] {
   const links: PaseoDirectoryLink[] = [];
   for (const item of rawHosts.slice(0, paseoHostLimit)) {
     if (!item || typeof item !== "object") continue;
@@ -60,20 +68,32 @@ function parseDirectoryLinks(rawHosts: readonly unknown[]): PaseoDirectoryLink[]
       error?: { code?: unknown } | null;
     };
     const targetServerId = normalizeServerId(host.serverId);
-    const regId = typeof host.registrationId === "string" ? host.registrationId : undefined;
+    const regId = typeof host.registrationId === "string" && host.registrationId.length > 0 && host.registrationId.length <= 128
+      ? host.registrationId
+      : undefined;
     const fallbackId = (targetServerId ?? regId ?? "node").slice(0, 6);
     const label = sanitizePaseoHostName(typeof host.label === "string" ? host.label : null, "Paseo host " + fallbackId);
     const parsedStatus = paseoNodeStatusSchema.safeParse(host.status);
-    const mismatch = host.error?.code === "server_id_mismatch";
+    const errorCode = normalizeErrorCode(host.error?.code);
+    const mismatch = errorCode === "server_id_mismatch";
     const status: PaseoNodeStatus = mismatch || !parsedStatus.success ? "error" : parsedStatus.data;
     const routeKind = classifyRouteKind(typeof host.targetDescription === "string" ? host.targetDescription : null);
+    if (errorCode && sourceServerId && issues && issues.length < 128) {
+      issues.push({
+        sourceServerId,
+        ...(regId ? { registrationId: regId } : {}),
+        targetServerId,
+        label,
+        errorCode,
+      });
+    }
     links.push({
       targetServerId,
       label,
       status,
       enabled: host.enabled === true,
       routeKind,
-      ...(mismatch ? { errorCode: "server_id_mismatch" as const } : {}),
+      ...(errorCode ? { errorCode } : {}),
     });
   }
   return links;
@@ -155,7 +175,7 @@ async function inspectPeer(
   paseo: PaseoApi,
   serverId: string,
   includeCapabilities: boolean,
-): Promise<{ observation?: PaseoDirectoryObservation; capabilities?: PaseoNodeCapabilities }> {
+): Promise<{ observation?: PaseoDirectoryObservation; capabilities?: PaseoNodeCapabilities; issues?: PaseoHostIssue[] }> {
   if (typeof paseo.hosts.client !== "function") {
     return includeCapabilities ? { capabilities: unavailableCapabilities(false) } : {};
   }
@@ -175,12 +195,13 @@ async function inspectPeer(
     }
   };
 
-  const work = (async (): Promise<{ observation?: PaseoDirectoryObservation; capabilities?: PaseoNodeCapabilities }> => {
+  const work = (async (): Promise<{ observation?: PaseoDirectoryObservation; capabilities?: PaseoNodeCapabilities; issues?: PaseoHostIssue[] }> => {
     const target = await paseo.hosts.client(serverId);
     remote = target;
     if (cancelled) return includeCapabilities ? { capabilities: unavailableCapabilities(false) } : {};
 
     let observation: PaseoDirectoryObservation | undefined;
+    const peerIssues: PaseoHostIssue[] = [];
     if (typeof target.hosts?.list === "function") {
       try {
         const remoteDir = await target.hosts.list();
@@ -193,7 +214,7 @@ async function inspectPeer(
         observation = {
           sourceServerId: serverId,
           observedVia: "daemon",
-          links: parseDirectoryLinks(remoteDir.hosts),
+          links: parseDirectoryLinks(remoteDir.hosts, serverId, peerIssues),
         };
       } catch {
         // Directory unreadable (for example missing daemon.read); leave outgoing edges unknown.
@@ -207,6 +228,7 @@ async function inspectPeer(
     return {
       ...(observation ? { observation } : {}),
       ...(capabilities ? { capabilities } : {}),
+      ...(peerIssues.length > 0 ? { issues: peerIssues } : {}),
     };
   })()
     .catch(() => (includeCapabilities ? { capabilities: unavailableCapabilities(false) } : {}))
@@ -264,7 +286,8 @@ export async function readPaseoNodes(paseo: PaseoApi, includeCapabilities: boole
     const fallbackId = (serverId ?? registrationId ?? "node").slice(0, 6);
     const name = sanitizePaseoHostName(host.label, "Paseo host " + fallbackId);
     const parsedStatus = paseoNodeStatusSchema.safeParse(host.status);
-    const status: PaseoNodeStatus = host.error?.code === "server_id_mismatch" || !parsedStatus.success ? "error" : parsedStatus.data;
+    const errorCode = normalizeErrorCode(host.error?.code);
+    const status: PaseoNodeStatus = errorCode === "server_id_mismatch" || !parsedStatus.success ? "error" : parsedStatus.data;
     const routeKind = classifyRouteKind(host.targetDescription);
     return {
       serverId,
@@ -274,15 +297,17 @@ export async function readPaseoNodes(paseo: PaseoApi, includeCapabilities: boole
       enabled: host.enabled === true,
       linkKind: "daemon-linked",
       routeKind,
+      ...(errorCode ? { errorCode } : {}),
     };
   });
 
+  const issues: PaseoHostIssue[] = [];
   const observations: PaseoDirectoryObservation[] = [];
   if (selfServerId !== null) {
     observations.push({
       sourceServerId: selfServerId,
       observedVia: "daemon",
-      links: parseDirectoryLinks(rawHosts),
+      links: parseDirectoryLinks(rawHosts, selfServerId, issues),
     });
   }
 
@@ -299,6 +324,11 @@ export async function readPaseoNodes(paseo: PaseoApi, includeCapabilities: boole
     }
     const peer = await inspectPeer(paseo, serverId, includeCapabilities);
     if (peer.observation) observations.push(peer.observation);
+    if (peer.issues) {
+      for (const issue of peer.issues) {
+        if (issues.length < 128) issues.push(issue);
+      }
+    }
     return peer.capabilities ? { ...node, capabilities: peer.capabilities } : node;
   }));
 
@@ -342,6 +372,7 @@ export async function readPaseoNodes(paseo: PaseoApi, includeCapabilities: boole
     observations,
     edges,
     topology,
+    ...(issues.length > 0 ? { issues } : {}),
   });
 }
 
