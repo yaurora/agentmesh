@@ -260,11 +260,13 @@ export function QuickDispatchModal({
     setSubmitting(true);
     setResultMsg(null);
     try {
-      const res = await dispatch({ targetServerId: effectiveHostId, project, prompt: prompt.trim() });
+      const targetServerId = isRecommend ? "auto" : effectiveHostId;
+      const res = await dispatch({ targetServerId, project, prompt: prompt.trim() });
       if (res.ok) {
-        setResultMsg({ ok: true, text: `Dispatched (${res.receipt.idempotencyKey}) · ${res.receipt.status}` });
+        const hostLabel = nameFor(res.receipt.targetServerId);
+        setResultMsg({ ok: true, text: `Dispatched to ${hostLabel} (${res.receipt.idempotencyKey}) · ${res.receipt.status}` });
         setPrompt("");
-        onDispatched(effectiveHostId);
+        onDispatched(res.receipt.targetServerId);
       } else {
         setResultMsg({ ok: false, text: `${res.errorCode}: ${res.reason}` });
       }
