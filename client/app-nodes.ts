@@ -1,14 +1,24 @@
 import { getPaseoClient, useHosts } from "@getpaseo/plugin/client";
 import { CAPABILITY_TIMEOUT_MS, snapshotProviders } from "../shared/paseo-capabilities";
 import {
+  SERVER_ID_RE,
+  classifyClientRouteKind,
+  paseoHostLimit,
   paseoNodeEntrySchema,
+  paseoNodeStatusSchema,
   sanitizeClientPaseoHostName,
+  type PaseoDirectoryLink,
+  type PaseoDirectoryObservation,
   type PaseoNodeCapabilities,
   type PaseoNodeEntry,
+  type PaseoNodeStatus,
 } from "../shared/paseo-nodes";
 
-// The picker renders one installation at a time. Subscribe to Paseo's App directory
-// instead of inferring connected hosts from the lifetime of other plugin screens.
+export interface AppHostSnapshot {
+  capabilities: PaseoNodeCapabilities;
+  observation: PaseoDirectoryObservation;
+}
+
 export function useAppNodes(): PaseoNodeEntry[] {
   const nodes: PaseoNodeEntry[] = [];
   for (const { serverId, label, status } of useHosts()) {
@@ -25,7 +35,40 @@ export function useAppNodes(): PaseoNodeEntry[] {
   return nodes;
 }
 
-export async function readAppCapabilities(serverId: string, signal: AbortSignal): Promise<PaseoNodeCapabilities> {
+function parseAppDirectoryLinks(rawHosts: readonly unknown[]): PaseoDirectoryLink[] {
+  const links: PaseoDirectoryLink[] = [];
+  for (const item of rawHosts.slice(0, paseoHostLimit)) {
+    if (!item || typeof item !== "object") continue;
+    const host = item as {
+      serverId?: unknown;
+      registrationId?: unknown;
+      label?: unknown;
+      status?: unknown;
+      enabled?: unknown;
+      targetDescription?: unknown;
+      error?: { code?: unknown } | null;
+    };
+    const targetServerId = typeof host.serverId === "string" && SERVER_ID_RE.test(host.serverId) ? host.serverId : null;
+    const regId = typeof host.registrationId === "string" ? host.registrationId : undefined;
+    const fallbackId = (targetServerId ?? regId ?? "node").slice(0, 6);
+    const label = sanitizeClientPaseoHostName(typeof host.label === "string" ? host.label : null, "Paseo host " + fallbackId);
+    const parsedStatus = paseoNodeStatusSchema.safeParse(host.status);
+    const mismatch = host.error?.code === "server_id_mismatch";
+    const status: PaseoNodeStatus = mismatch || !parsedStatus.success ? "error" : parsedStatus.data;
+    const routeKind = classifyClientRouteKind(typeof host.targetDescription === "string" ? host.targetDescription : null);
+    links.push({
+      targetServerId,
+      label,
+      status,
+      enabled: host.enabled === true,
+      routeKind,
+      ...(mismatch ? { errorCode: "server_id_mismatch" as const } : {}),
+    });
+  }
+  return links;
+}
+
+export async function readAppHostSnapshot(serverId: string, signal: AbortSignal): Promise<AppHostSnapshot> {
   let expired = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
@@ -34,24 +77,41 @@ export async function readAppCapabilities(serverId: string, signal: AbortSignal)
       reject(new Error("Capabilities unavailable"));
     }, CAPABILITY_TIMEOUT_MS);
   });
-  async function inspect() {
-    // This handle is shared within the installation. Paseo owns its lifetime.
+
+  async function inspect(): Promise<AppHostSnapshot> {
+    // Shared installation handle owned by Paseo; never dispose it here.
     const api = getPaseoClient(serverId);
     const directory = await api.hosts.list();
-    if (expired || signal.aborted || directory.self?.serverId !== serverId) {
+    if (expired || signal.aborted || directory.self?.serverId !== serverId || !Array.isArray(directory.hosts)) {
       throw new Error("Unverified Paseo host");
     }
-    const [snapshot, projects] = await Promise.all([api.providers.snapshot(), api.projects.list()]);
-    return {
-      providers: snapshotProviders(snapshot.entries),
-      projectCount: Math.min(10_000, projects.projects.length),
-      observedAt: Date.now(),
+    const observation: PaseoDirectoryObservation = {
+      sourceServerId: serverId,
+      observedVia: "app",
+      links: parseAppDirectoryLinks(directory.hosts),
     };
+    let capabilities: PaseoNodeCapabilities;
+    try {
+      const [snapshot, projects] = await Promise.all([api.providers.snapshot(), api.projects.list()]);
+      capabilities = {
+        providers: snapshotProviders(snapshot.entries),
+        projectCount: Math.min(10_000, projects.projects.length),
+        observedAt: Date.now(),
+      };
+    } catch {
+      capabilities = {
+        providers: [],
+        projectCount: 0,
+        observedAt: Date.now(),
+        error: "Capabilities unavailable",
+      };
+    }
+    return { capabilities, observation };
   }
+
   try {
     return await Promise.race([inspect(), timeout]);
   } catch {
-    // Connection errors can include transport addresses. Keep them out of the query cache.
     throw new Error("Capabilities unavailable");
   } finally {
     clearTimeout(timer);

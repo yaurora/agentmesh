@@ -1,57 +1,21 @@
-Agent Mesh uses Paseo Native by default. It shows the hosts in your Paseo app alongside the selected daemon’s Connected Hosts on Windows, Linux, Docker and macOS.
+Agent Mesh verifies peer-to-peer connectivity across your Paseo Connected Hosts, flags single points of failure, and inspects ready agent capabilities.
 
-## How it works
+## What it does
 
-Open **Machines** on one host. Agent Mesh automatically uses existing Paseo connections to check online hosts’ providers and project counts. Changes in the app’s host list appear without switching hosts. A host with different names in the two lists appears once when the server IDs match.
+- Reads the selected daemon's saved Connected Hosts and, on each online linked peer, verifies its own host directory (`hosts.list()`) using a single scoped Paseo client within a 5-second timeout.
+- Builds the real directed N x N link matrix (`from -> to`) and classifies each link as `tailscale`, `direct`, `relay`, `missing`, `disabled`, `offline`, `error`, or `unknown` without ever returning target URLs, IPs, or credentials.
+- Flags single points of failure (cut vertices whose loss disconnects surviving peers), asymmetric links, unverified directories, and App-only hosts that have no background daemon link.
+- Exposes `mesh_discover_peers` (`{}`) so agents see the real topology verdict before remote work.
+- Provides a local repository registry and idempotent cross-host dispatcher (`mesh_dispatch_task`) under `~/.paseo/plugins/agentmesh-v2/` with credential-free Git URL validation, `read`/`execute` dispatch guardrails, remote identity/capability verification, and fail-closed `DISPATCH_OUTCOME_UNKNOWN` receipt holds.
+- **Trust boundary:** Repository `read`/`execute` toggles only guard plugin-initiated dispatches. Paseo permissions remain host-level (`workspace.write`).
+- Inspects ready providers, selectable models, modes, and project counts on online hosts.
 
-**App connected** means the open app supplies the connection. **Daemon linked** means the selected daemon has a saved connection. Its status can be offline or disabled even while the app is connected. Run checks and agent discovery read the selected daemon’s directory only. Being online grants no repository access or permission to run tasks.
+## What it does not do
 
-The plugin opens directly on the machine map. Select a host to inspect its route, identity and capabilities. A solid line represents an online daemon link. A dotted line uses the open app. Select a provider for reported models and modes. Renaming a machine changes its label on this device only.
-
-### Optional Google AgentMesh features
-
-The plugin talks to the local mesh node. The node routes requests to a peer, where a loopback bridge checks a private bearer token and admits only machines its owner accepted. Each machine reaches only the projects shared with it. The remote Paseo daemon runs delegated work. Requests for permission return to the caller for review.
-
-The Mesh screen lists egress destinations for discovery only. Seeing a hostname grants no access.
-
-When the network is ready, **Tasks** lets you send one authorized assignment or review an existing attempt, including its progress, evidence and recovery options. Team management belongs to the caller. The plugin leaves prior team files untouched.
-
-Checkpoint recovery is off by default. A portable mapping allows source files to leave the worker. Configure matching grants only for trusted peers and repositories. Confirm a replacement only after checking that the original worker stopped and reconciling any external actions.
+- Paseo plugins cannot export daemon credentials or auto-pair daemons. Link machines once via `paseo pair` and `paseo host add <url> --label <name>` (preferring Tailscale addresses over relay).
+- This release removes the optional Google AgentMesh bridge, Delivery Anchor, Agent Team orchestration, and SDLC Cockpit. Existing legacy files on disk are left untouched and are no longer loaded.
+- Seeing a host online grants no execution access beyond Paseo's own host permissions.
 
 ## Setup
 
-On Paseo 0.21.3 or later, select your host and open **Settings → Plugins**. Enable plugins, enter `https://github.com/yaurora/agentmesh.git` in **Plugin source** and choose **Install plugin**. Only approve code you trust to run on that host. Your project can use any repository host.
-
-For each upgrade, review the change under **Settings → Plugins** on that host. Approve it there or decline to keep your existing build. Updating in place keeps settings and project grants. **Advanced → Check for updates** in Agent Mesh settings shows the installed and offered Git revisions separately from the running build’s source revision. If the check says **unknown**, reconnect and check the Git source in Paseo.
-
-The default connection uses Paseo directly. You do not need a Google node, additional credentials, a bridge port or another container.
-
-The plugin adds mesh tools and discovery instructions to eligible agent sessions. Installation grants no project access and publishes no remote execution service. Use **Settings → Advanced → Run checks** to see the connection state.
-
-### Optional Google AgentMesh setup
-
-Use **Settings → Advanced → Google AgentMesh** to enable or disable the extra network. Explicit node settings, the daemon’s `AGENTMESH_DATA_DIR`, direct Mesh MCP or an enabled Anchor retain the existing integration on upgrade. A saved directory alone does not activate it. Switching it off preserves saved settings and credentials.
-
-With this integration enabled, Apple Silicon Macs can start a private Google network. **LOCAL ONLY** means the private node is ready with no remote work enabled. Other platforms require an external Google node for this integration. Connection problems leave the Paseo host directory available.
-
-On macOS, Agent Mesh automatically restores a missing local bridge token for a stopped, unmanaged Apple Silicon follower or a stopped node managed by the verified dedicated Paseo LaunchAgent, without taking over that job. It keeps the same identity and project access. If verification fails, **Settings → Advanced → Run checks** lists the specific check that needs attention. If the plugin cannot save the token, check the plugin folder permissions and use **Settings → Restore bridge token** to retry.
-
-The Delivery Anchor uses stock Agent Mesh v0.4.0. Legacy MCP and A2A task delegation requires the peer binding extension on both nodes. An incompatible token exchange stops delegation. External integrations use a loopback bridge on 127.0.0.1:6780 by default. Keep its token private and leave remote services and pairing off until both nodes have passed the identity and bearer checks.
-
-On macOS and Linux the optional node connection uses an owner-only Unix socket. Windows uses loopback mutual TLS with a trusted CA, client certificate, private key and api-token file. Restrict those files to the daemon account. The node and plugin must use matching ports.
-
-Raw MCP access and native host pairing are optional. Agents run on each machine's own signed-in providers. Pairing gives native access to the other Paseo host. Enable it only for trusted peers.
-
-## Data and limits
-
-Paseo Native combines the open app's host list with the selected daemon's directory on this device. It does not copy the app's directory to other daemons. The optional Google integration can exchange peer and server IDs, host labels and service names for discovery. This exchange excludes credentials and pairing links.
-
-Prompts, tool results, task summaries, permission requests and Git information may travel to the selected peer and the configured agent providers. The daemon keeps task records locally. Never put credentials in prompts, service descriptions or project labels.
-
-### Google AgentMesh peer permissions
-
-Remote actions require a ready mesh and a trusted caller identity at the receiving bridge. A node that does not forward verified caller identity cannot authorize those actions. Discovery alone grants no project access.
-
-In **Machines**, select a peer and choose **Connect** and **Send request**. The other owner can accept or decline. Connecting shares no projects. Matching Git repositories grant no access.
-
-Project overview manages **Read repository** and **Run tasks** separately. The receiving host checks its own policy and executor availability before starting work. Disconnecting blocks new tasks. Existing workers must be stopped separately.
+On Paseo 0.21.3 or later, install `https://github.com/yaurora/agentmesh.git` under **Settings -> Plugins**. Open **Agent Mesh -> Machines** to verify your topology, and use **Settings** for full-mesh pairing steps.

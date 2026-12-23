@@ -1,7 +1,7 @@
 {
   "name": "@agentmesh/paseo",
-  "version": "0.1.7",
-  "description": "Discover Paseo Connected Hosts and inspect available agent capabilities. Google AgentMesh is optional.",
+  "version": "0.2.0",
+  "description": "Verify peer-to-peer Paseo Connected Hosts topology, detect single points of failure, and inspect agent capabilities.",
   "files": [
     "OVERVIEW.md",
     "paseo-plugin.json",

@@ -1,7 +1,7 @@
 {
   "id": "agentmesh",
-  "name": "Agent Mesh Bridge",
-  "description": "Discover Paseo Connected Hosts and inspect available agent capabilities. Google AgentMesh is optional.",
+  "name": "Agent Mesh",
+  "description": "Verify peer-to-peer Paseo Connected Hosts topology, detect single points of failure, and inspect agent capabilities.",
   "media": ["assets/machines-wide-light.png", "assets/machines-compact-dark.png", "assets/settings-compact-light.png"],
   "requirements": { "paseo": ">=0.21.3" }
 }
