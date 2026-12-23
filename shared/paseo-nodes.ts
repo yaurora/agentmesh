@@ -34,6 +34,8 @@ export const paseoHostErrorCodeSchema = z.enum([
   "other",
 ]);
 
+export const nodeTagSchema = z.string().regex(/^[\w.:-]{1,32}$/);
+
 export const paseoNodeEntrySchema = z.strictObject({
   serverId: serverIdSchema.nullable(),
   registrationId: z.string().min(1).max(128).optional(),
@@ -44,7 +46,20 @@ export const paseoNodeEntrySchema = z.strictObject({
   linkKind: paseoNodeLinkKindSchema,
   routeKind: paseoRouteKindSchema.optional(),
   errorCode: paseoHostErrorCodeSchema.optional(),
+  tags: z.array(nodeTagSchema).max(12).optional(),
   capabilities: paseoNodeCapabilitiesSchema.optional(),
+});
+
+export const nodeTagsRpc = defineRpc({
+  name: "mesh.node-tags",
+  input: z.strictObject({
+    serverId: serverIdSchema,
+    tags: z.array(nodeTagSchema).max(12),
+  }),
+  output: z.strictObject({
+    serverId: serverIdSchema,
+    tags: z.array(nodeTagSchema).max(12),
+  }),
 });
 
 export const paseoDirectoryLinkSchema = z.strictObject({

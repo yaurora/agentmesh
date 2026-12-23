@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { Icon } from "@getpaseo/plugin/client/ui";
+import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   analyzeClientMeshTopology,
   mergeClientPaseoNodes,
+  nodeTagSchema,
+  nodeTagsRpc,
   paseoHostLimit,
   paseoNodesRpc,
   sanitizeClientPaseoHostName,
@@ -90,8 +92,20 @@ function displayName(node: PaseoNodeEntry, names: Names): string {
   return node.serverId ? names.aliases.get(node.serverId) ?? node.name : node.name;
 }
 
-function MachineDetails({ node, theme, names }: { node: PaseoNodeEntry; theme: Theme; names: Names }) {
+function MachineDetails({
+  node,
+  theme,
+  names,
+  onSaveTags,
+}: {
+  node: PaseoNodeEntry;
+  theme: Theme;
+  names: Names;
+  onSaveTags: (serverId: string, tags: string[]) => Promise<void>;
+}) {
   const [open, expand] = useState("");
+  const [tagDraft, setTagDraft] = useState((node.tags ?? []).join(", "));
+  const [tagError, setTagError] = useState("");
   const { colors, fontSize } = theme;
   const title = { color: colors.foreground, fontSize: fontSize?.base ?? 14, fontWeight: "600" as const };
   const detail = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 12 };
@@ -99,6 +113,18 @@ function MachineDetails({ node, theme, names }: { node: PaseoNodeEntry; theme: T
   const ready = node.status === "online" && node.enabled;
   const info = ready ? node.capabilities : undefined;
   const providers = info?.providers.filter(p => p.ready) ?? [];
+
+  async function saveTags() {
+    if (!node.serverId) return;
+    const raw = tagDraft.split(",").map(s => s.trim()).filter(Boolean);
+    const invalid = raw.find(tag => !nodeTagSchema.safeParse(tag).success);
+    if (invalid || raw.length > 12) {
+      setTagError("Use up to 12 tags matching [A-Za-z0-9_.:-] (max 32 chars each).");
+      return;
+    }
+    setTagError("");
+    await onSaveTags(node.serverId, raw);
+  }
 
   return <View style={{
     backgroundColor: colors.surface2,
@@ -124,6 +150,28 @@ function MachineDetails({ node, theme, names }: { node: PaseoNodeEntry; theme: T
       <Text style={detail}>Reported by another daemon. Not directly linked from this daemon.</Text>
     )}
     {node.serverId && <RenameMachine machineId={node.serverId} reported={node.name} theme={theme} preferences={names} />}
+    {node.serverId && (
+      <View style={{ gap: 6 }}>
+        <Text style={detail}>Routing tags (e.g. linux, always-on, windows, macos)</Text>
+        <TextInput
+          accessibilityLabel={`Routing tags for ${displayName(node, names)}`}
+          placeholder="linux, docker, always-on"
+          value={tagDraft}
+          onChangeText={setTagDraft}
+          style={{
+            color: colors.foreground,
+            fontSize: fontSize?.sm ?? 12,
+            padding: 10,
+            backgroundColor: colors.surface1,
+            borderRadius: 8,
+            borderWidth: 1,
+            borderColor: colors.border,
+          }}
+        />
+        {tagError ? <Text style={{ ...detail, color: colors.statusDanger }}>{tagError}</Text> : null}
+        <PulseButton theme={theme} compact label="Save tags" onPress={() => void saveTags()} />
+      </View>
+    )}
     {ready && (info && !info.error ? <>
       <Text style={detail}>
         {[info.os, info.arch, info.projectCount + (info.projectCount === 1 ? " project" : " projects")].filter(Boolean).join(" · ")}
@@ -160,6 +208,7 @@ export function PaseoNodesView({
 }: Pick<PluginScreenProps, "host" | "layout" | "theme">) {
   const names = usePaseoNames();
   const read = useRpc(paseoNodesRpc);
+  const saveTagsRpc = useRpc(nodeTagsRpc);
   const queryClient = useQueryClient();
   const appHosts = useAppNodes();
   const [selectedId, select] = useState("");
@@ -353,6 +402,13 @@ export function PaseoNodesView({
             {daemonName && appName && appName !== daemonName && !daemonRouteUnavailable && (
               <Text style={detail}>In Paseo · {appName}</Text>
             )}
+            {node.tags && node.tags.length > 0 && (
+              <View style={row}>
+                {node.tags.map(tag => (
+                  <StatusPill key={tag} theme={theme} mono label={tag} />
+                ))}
+              </View>
+            )}
             {node.capabilities && <NodeCapabilities capabilities={node.capabilities} theme={theme} />}
             {appOnline && node.serverId && !node.capabilities && (
               <Text style={detail}>Reading capabilities…</Text>
@@ -370,7 +426,18 @@ export function PaseoNodesView({
         })}
       </View>
 
-      {selected && <MachineDetails key={selected.serverId ?? selected.name} node={selected} theme={theme} names={names} />}
+      {selected && (
+        <MachineDetails
+          key={`${selected.serverId ?? selected.name}:${(selected.tags ?? []).join(",")}`}
+          node={selected}
+          theme={theme}
+          names={names}
+          onSaveTags={async (serverId, tags) => {
+            await saveTagsRpc({ serverId, tags });
+            await queryClient.invalidateQueries({ queryKey: ["agentmesh", host.id, paseoNodesRpc.name] });
+          }}
+        />
+      )}
 
       <ReposSection host={host} theme={theme} nodes={mergedNodes} nameFor={nameFor} />
     </>}

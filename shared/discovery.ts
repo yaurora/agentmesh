@@ -22,7 +22,7 @@ export const statusRpc = defineRpc({
 
 export const peersRpc = defineRpc({
   name: "mesh.peers",
-  input: z.strictObject({}),
+  input: z.strictObject({ includeCapabilities: z.boolean().default(false) }),
   output: z.union([
     paseoNodesRpc.output.extend({ ...native.shape }),
     unavailable,
