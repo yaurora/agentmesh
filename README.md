@@ -13,7 +13,6 @@ Agent Mesh verifies peer-to-peer connectivity across your Paseo Connected Hosts,
 ## What it does not do
 
 - Paseo plugins cannot export daemon credentials or auto-pair daemons. Link machines once via `paseo pair` and `paseo host add <url> --label <name>` (preferring Tailscale addresses over relay).
-- This release removes the optional Google AgentMesh bridge, Delivery Anchor, Agent Team orchestration, and SDLC Cockpit. Existing legacy files on disk are left untouched and are no longer loaded.
 - Seeing a host online grants no execution access beyond Paseo's own host permissions.
 
 ## Setup
