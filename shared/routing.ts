@@ -100,6 +100,7 @@ export const routePlanInputSchema = z.strictObject({
   model: z.string().regex(/^[\w.:/-]{1,128}$/).optional(),
   modeId: selectorSchema.optional(),
   allowSelfDispatch: z.boolean().optional(),
+  excludeServerIds: z.array(serverIdSchema).max(32).optional(),
 });
 export type RoutePlanInput = z.infer<typeof routePlanInputSchema>;
 
@@ -120,6 +121,7 @@ export const routeDisqualificationCodeSchema = z.enum([
   "LOAD_UNAVAILABLE",
   "AT_CAPACITY",
   "SELF_DISPATCH_DISABLED",
+  "HOST_EXCLUDED",
 ]);
 export type RouteDisqualificationCode = z.infer<typeof routeDisqualificationCodeSchema>;
 
@@ -127,7 +129,7 @@ export const routeCandidateEvaluationSchema = z.strictObject({
   serverId: serverIdSchema,
   hostName: z.string().min(1).max(80),
   eligible: z.boolean(),
-  disqualifications: z.array(routeDisqualificationCodeSchema).max(16),
+  disqualifications: z.array(routeDisqualificationCodeSchema).max(17),
   effectiveRole: hostRoleSchema,
   effectiveOs: hostOsSchema.optional(),
   effectiveArch: hostArchSchema.optional(),
