@@ -41,6 +41,7 @@ function clientHost(t, invoke, sdk = {}) {
     },
   });
   const screens = new Map();
+  const settingsScreens = new Map();
   const items = new Map();
   const panels = new Set();
   const add = map => item => {
@@ -51,17 +52,17 @@ function clientHost(t, invoke, sdk = {}) {
     const remove = add(items)(item);
     panels.add(item);
     return () => { panels.delete(item); remove(); };
-  }, addComposerPillItem: add(items), addSettingsScreen: () => () => {}, addScreen: add(screens), addSidebarHeaderItem: add(items) });
+  }, addComposerPillItem: add(items), addSettingsScreen: add(settingsScreens), addScreen: add(screens), addSidebarHeaderItem: add(items) });
   const client = new query.QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   let root;
   t.after(async () => {
     await act(async () => root?.unmount());
     dispose();
     client.clear();
-    assert.equal(screens.size + items.size, 0);
+    assert.equal(screens.size + items.size + settingsScreens.size, 0);
   });
   return {
-    screens, items, panels,
+    screens, settingsScreens, items, panels,
     async render(Component, props) {
       const element = h(query.QueryClientProvider, { client }, h(Component, props));
       await act(async () => {

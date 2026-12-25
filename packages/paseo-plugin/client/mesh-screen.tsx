@@ -16,6 +16,7 @@ import {
 } from "../shared/paseo-nodes";
 import { dispatchReceiptsRpc, reposListRpc } from "../shared/repos";
 import { routingPolicyRpc } from "../shared/routing";
+import { isActiveTransferState, transferLiveSub, type TransferReceiptView } from "../shared/transfer";
 import { readAppHostSnapshot, useAppNodes } from "./app-nodes";
 import { FleetDrawer } from "./fleet-drawer";
 import { MachineInspector } from "./machine-inspector";
@@ -23,6 +24,8 @@ import { NewProjectModal, PairHostPopover, QuickDispatchModal } from "./modals";
 import { MeshGraph, type RouteFilter } from "./mesh-graph";
 import { usePaseoNames } from "./names";
 import { ProjectsTab } from "./repos";
+import { TransfersDrawer } from "./transfer-drawer";
+import { TransferFileModal } from "./transfer-modal";
 import { toneColor } from "./pulse";
 
 type Tab = "canvas" | "projects";
@@ -48,10 +51,13 @@ export function MeshScreen({ host, layout, theme }: PluginScreenProps) {
   const [routeFilter, setRouteFilter] = useState<RouteFilter>("all");
   const [showPair, setShowPair] = useState(false);
   const [fleetOpen, setFleetOpen] = useState(false);
+  const [transfersOpen, setTransfersOpen] = useState(false);
   const [projectHostFilter, setProjectHostFilter] = useState("");
   const [dispatchState, setDispatchState] = useState<{ open: boolean; serverId?: string; project?: string }>({ open: false });
+  const [transferState, setTransferState] = useState<{ open: boolean; sourceServerId?: string; destServerId?: string }>({ open: false });
   const [newProjectState, setNewProjectState] = useState<{ open: boolean; serverId?: string }>({ open: false });
   const [fleetByHost, setFleetByHost] = useState<Map<string, FleetLiveEvent>>(() => new Map());
+  const [transfersById, setTransfersById] = useState<Map<string, TransferReceiptView>>(() => new Map());
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const query = useQuery({
@@ -74,7 +80,7 @@ export function MeshScreen({ host, layout, theme }: PluginScreenProps) {
     queryFn: () => listRepos({}),
     retry: false,
     gcTime: 0,
-    enabled: dispatchState.open || newProjectState.open,
+    enabled: dispatchState.open || transferState.open || newProjectState.open,
   });
 
   useSubscription(fleetLiveSub, EMPTY_INPUT, event => {
@@ -84,6 +90,22 @@ export function MeshScreen({ host, layout, theme }: PluginScreenProps) {
       return next;
     });
   });
+
+  useSubscription(transferLiveSub, EMPTY_INPUT, event => {
+    setTransfersById(prev => {
+      if (event.type === "snapshot") {
+        const next = new Map<string, TransferReceiptView>();
+        for (const r of event.receipts) next.set(r.transferId, r);
+        return next;
+      }
+      const next = new Map(prev);
+      next.set(event.receipt.transferId, event.receipt);
+      return next;
+    });
+  });
+
+  const transferReceipts = [...transfersById.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+  const activeTransferCount = transferReceipts.filter(r => isActiveTransferState(r.state)).length;
 
   const activeTotal = [...fleetByHost.values()].reduce((acc, ev) => acc + ev.runningCount, 0);
   const waitingTotal = [...fleetByHost.values()].reduce((acc, ev) => acc + ev.waitingCount, 0);
@@ -404,6 +426,29 @@ export function MeshScreen({ host, layout, theme }: PluginScreenProps) {
                       </Text>
                     </Pressable>
 
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Toggle mesh transfers"
+                      accessibilityState={{ selected: transfersOpen }}
+                      onPress={() => setTransfersOpen(!transfersOpen)}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 6,
+                        minHeight: 34,
+                        paddingHorizontal: 12,
+                        borderRadius: 999,
+                        backgroundColor: transfersOpen ? colors.surface2 : colors.surface1,
+                        borderWidth: 1,
+                        borderColor: transfersOpen ? colors.accent : colors.border,
+                      }}
+                    >
+                      <Icon name="ArrowLeftRight" size={11} color={activeTransferCount > 0 ? colors.accent : colors.foregroundMuted} />
+                      <Text style={{ fontSize: xs, fontWeight: "700", color: colors.foreground }}>
+                        {activeTransferCount > 0 ? `${activeTransferCount} Transfers` : "Transfers"}
+                      </Text>
+                    </Pressable>
+
                     <View style={{
                       flexDirection: "row",
                       gap: 2,
@@ -444,28 +489,61 @@ export function MeshScreen({ host, layout, theme }: PluginScreenProps) {
                     </View>
                   </View>
 
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Quick Dispatch"
-                    onPress={() => setDispatchState({ open: true })}
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 7,
-                      minHeight: 34,
-                      paddingHorizontal: 14,
-                      borderRadius: 999,
-                      backgroundColor: colors.surface1,
-                      borderWidth: 1,
-                      borderColor: colors.border,
-                    }}
-                  >
-                    <Icon name="Terminal" size={12} color={colors.accent} />
-                    <Text style={{ fontSize: xs, fontWeight: "600", color: colors.foreground }}>
-                      Dispatch task to any machine…
-                    </Text>
-                  </Pressable>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Transfer file"
+                      onPress={() => setTransferState({ open: true })}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 6,
+                        minHeight: 34,
+                        paddingHorizontal: 12,
+                        borderRadius: 999,
+                        backgroundColor: colors.surface1,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                      }}
+                    >
+                      <Icon name="ArrowLeftRight" size={12} color={colors.accent} />
+                      <Text style={{ fontSize: xs, fontWeight: "600", color: colors.foreground }}>
+                        Transfer file
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Quick Dispatch"
+                      onPress={() => setDispatchState({ open: true })}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 7,
+                        minHeight: 34,
+                        paddingHorizontal: 14,
+                        borderRadius: 999,
+                        backgroundColor: colors.surface1,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                      }}
+                    >
+                      <Icon name="Terminal" size={12} color={colors.accent} />
+                      <Text style={{ fontSize: xs, fontWeight: "600", color: colors.foreground }}>
+                        Dispatch task to any machine…
+                      </Text>
+                    </Pressable>
+                  </View>
                 </View>
+
+                {transfersOpen && (
+                  <TransfersDrawer
+                    theme={theme}
+                    receipts={transferReceipts}
+                    nameFor={nameFor}
+                    onOpenNewTransfer={() => setTransferState({ open: true })}
+                    onClose={() => setTransfersOpen(false)}
+                  />
+                )}
 
                 {fleetOpen && (
                   <FleetDrawer
@@ -504,6 +582,14 @@ export function MeshScreen({ host, layout, theme }: PluginScreenProps) {
                     onClearSelection={() => { setSelectedId(""); setSelectedPair(undefined); setExpandedAgentId(undefined); }}
                     onOpenProjectsForHost={id => { setProjectHostFilter(id); setTab("projects"); }}
                     onOpenDispatch={serverId => setDispatchState({ open: true, serverId })}
+                    onOpenTransfer={serverId => {
+                      const isSelfHost = serverId === daemonSelfId;
+                      setTransferState({
+                        open: true,
+                        sourceServerId: isSelfHost ? serverId : (daemonSelfId ?? undefined),
+                        destServerId: isSelfHost ? undefined : serverId,
+                      });
+                    }}
                     onOpenNewProject={serverId => setNewProjectState({ open: true, serverId })}
                     onSaveTags={async (serverId, tags) => {
                       await saveTagsRpc({ serverId, tags });
@@ -554,6 +640,20 @@ export function MeshScreen({ host, layout, theme }: PluginScreenProps) {
           onDispatched={() => {
             void queryClient.invalidateQueries({ queryKey: ["agentmesh", host.id, dispatchReceiptsRpc.name] });
           }}
+        />
+      )}
+
+      {transferState.open && (
+        <TransferFileModal
+          open={transferState.open}
+          onOpenChange={open => setTransferState(cur => ({ ...cur, open }))}
+          theme={theme}
+          nodes={mergedNodes}
+          projects={reposQuery.data?.projects ?? []}
+          initialSourceServerId={transferState.sourceServerId}
+          initialDestServerId={transferState.destServerId}
+          nameFor={nameFor}
+          onStarted={() => setTransfersOpen(true)}
         />
       )}
 

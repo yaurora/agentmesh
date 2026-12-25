@@ -1,6 +1,6 @@
 {
   "name": "@agentmesh/paseo",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "private": true,
   "dependencies": {
     "@agentmesh/core": "0.0.0",

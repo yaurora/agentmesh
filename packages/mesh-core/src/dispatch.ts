@@ -75,6 +75,7 @@ export const dispatchRoutingConstraintsSchema = z.strictObject({
   requiredTags: z.array(dispatchTagSchema).max(12).optional(),
   preferredTags: z.array(dispatchTagSchema).max(12).optional(),
   allowSelfDispatch: z.boolean().optional(),
+  excludeServerIds: z.array(concreteServerIdSchema).max(32).optional(),
 });
 export type DispatchRoutingConstraints = z.infer<typeof dispatchRoutingConstraintsSchema>;
 

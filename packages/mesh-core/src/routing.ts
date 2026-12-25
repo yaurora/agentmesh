@@ -130,6 +130,7 @@ export const routePlanRequestSchema = z.strictObject({
   model: z.string().regex(/^[\w.:/-]{1,128}$/).optional(),
   modeId: selectorSchema.optional(),
   allowSelfDispatch: z.boolean().optional(),
+  excludeServerIds: z.array(serverIdSchema.refine(safeKey, "Reserved identifier.")).max(32).optional(),
 });
 export type RoutePlanRequest = z.infer<typeof routePlanRequestSchema>;
 
@@ -160,6 +161,7 @@ export const routeDisqualificationCodeSchema = z.enum([
   "LOAD_UNAVAILABLE",
   "AT_CAPACITY",
   "SELF_DISPATCH_DISABLED",
+  "HOST_EXCLUDED",
 ]);
 export type RouteDisqualificationCode = z.infer<typeof routeDisqualificationCodeSchema>;
 
@@ -167,7 +169,7 @@ export const routeCandidateEvaluationSchema = z.strictObject({
   serverId: serverIdSchema,
   hostName: z.string().min(1).max(80),
   eligible: z.boolean(),
-  disqualifications: z.array(routeDisqualificationCodeSchema).max(16),
+  disqualifications: z.array(routeDisqualificationCodeSchema).max(17),
   effectiveRole: hostRoleSchema,
   effectiveOs: hostOsSchema.optional(),
   effectiveArch: hostArchSchema.optional(),
@@ -349,6 +351,7 @@ function evaluateCandidates(input: PlanRouteInput, req: RoutePlanRequest): Inter
   const defaults = { ...DEFAULT_ROUTING_POLICY_DEFAULTS, ...policy.defaults };
   const requiredTags = req.requiredTags ? [...new Set(req.requiredTags)] : [];
   const preferredTags = req.preferredTags ? [...new Set(req.preferredTags)] : [];
+  const excludedServerIds = new Set(req.excludeServerIds ?? []);
 
   // Deduplicate and deterministically sort nodes by serverId so input order never affects output.
   const byServerId = new Map<string, PaseoNodeEntry>();
@@ -379,9 +382,12 @@ function evaluateCandidates(input: PlanRouteInput, req: RoutePlanRequest): Inter
       if (!disqualifications.includes(code)) disqualifications.push(code);
     };
 
-    // 1. Explicit target pin
+    // 1. Explicit target pin & failover exclusions
     if (req.targetServerId && serverId !== req.targetServerId) {
       addDisq("EXPLICIT_TARGET_MISMATCH");
+    }
+    if (excludedServerIds.has(serverId)) {
+      addDisq("HOST_EXCLUDED");
     }
 
     // 2. Identity & daemon liveness

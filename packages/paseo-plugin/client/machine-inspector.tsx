@@ -267,6 +267,7 @@ function MachineDetailPanel({
   onSelectPair,
   onOpenProjectsForHost,
   onOpenDispatch,
+  onOpenTransfer,
   onOpenNewProject,
   onSaveTags,
   routingPolicy,
@@ -285,6 +286,7 @@ function MachineDetailPanel({
   onSelectPair: (a: string, b: string) => void;
   onOpenProjectsForHost: (serverId: string) => void;
   onOpenDispatch: (serverId: string) => void;
+  onOpenTransfer?: (serverId: string) => void;
   onOpenNewProject: (serverId: string) => void;
   onSaveTags: (serverId: string, tags: string[]) => Promise<void>;
   routingPolicy?: HostRoutingPolicy;
@@ -510,6 +512,26 @@ function MachineDetailPanel({
             >
               <Text style={{ color: colors.accentForeground ?? colors.surface0, fontSize: sm, fontWeight: "700" }}>
                 Dispatch task
+              </Text>
+            </Pressable>
+          )}
+          {onOpenTransfer && canInspectLive && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Transfer file with ${displayName(node, names)}`}
+              onPress={() => onOpenTransfer(node.serverId!)}
+              style={{
+                minHeight: 36,
+                paddingHorizontal: 12,
+                borderRadius: 9,
+                justifyContent: "center",
+                backgroundColor: colors.surface2,
+                borderWidth: 1,
+                borderColor: colors.border,
+              }}
+            >
+              <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "600" }}>
+                Transfer file
               </Text>
             </Pressable>
           )}
@@ -1210,6 +1232,7 @@ export function MachineInspector({
   onClearSelection,
   onOpenProjectsForHost,
   onOpenDispatch,
+  onOpenTransfer,
   onOpenNewProject,
   onSaveTags,
   routingPolicyByServerId,
@@ -1230,6 +1253,7 @@ export function MachineInspector({
   onClearSelection: () => void;
   onOpenProjectsForHost: (serverId: string) => void;
   onOpenDispatch: (serverId: string) => void;
+  onOpenTransfer?: (serverId: string) => void;
   onOpenNewProject: (serverId: string) => void;
   onSaveTags: (serverId: string, tags: string[]) => Promise<void>;
   routingPolicyByServerId?: Readonly<Record<string, HostRoutingPolicy>>;
@@ -1263,6 +1287,7 @@ export function MachineInspector({
           onSelectPair={onSelectPair}
           onOpenProjectsForHost={onOpenProjectsForHost}
           onOpenDispatch={onOpenDispatch}
+          onOpenTransfer={onOpenTransfer}
           onOpenNewProject={onOpenNewProject}
           onSaveTags={onSaveTags}
           routingPolicy={selectedNode.serverId ? routingPolicyByServerId?.[selectedNode.serverId] : undefined}

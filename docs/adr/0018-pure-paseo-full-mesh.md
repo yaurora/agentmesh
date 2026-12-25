@@ -1,6 +1,6 @@
 # ADR-0018 — Pure Paseo full-mesh topology and slimmed plugin
 
-**Accepted · 2026-12-23 · Amended for 0.3.0 zero-friction project discovery, 0.4.0 Spatial Canvas + Live Activity UI, 0.5.0 deterministic task routing, and 0.5.1 automatic dispatch**
+**Accepted · 2026-12-23 · Amended for 0.3.0 zero-friction project discovery, 0.4.0 Spatial Canvas + Live Activity UI, 0.5.0 deterministic task routing, 0.5.1 automatic dispatch, [ADR-0019](0019-task-level-lease-failover.md) (`0.6.0` opt-in task-level lease & epoch failover), and [ADR-0020](0020-hybrid-e2ee-mesh-file-transfer.md) (`0.6.0` hybrid E2EE mesh file transfer)**
 
 ## Decision
 
