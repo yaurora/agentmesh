@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
-import { homedir, networkInterfaces } from "node:os";
+import { networkInterfaces } from "node:os";
 import { join, sep } from "node:path";
 import {
   DEFAULT_TRANSFER_CONFIG,
@@ -326,6 +326,92 @@ function asTransferErrorCode(raw: string | undefined): TransferErrorCode {
   }
 }
 
+async function prepareLocalSendFile(
+  rootReal: string,
+  segs: readonly string[],
+  maxFileBytes: number,
+): Promise<{ rootReal: string; targetPath: string; size: number; fileName: string }> {
+  const candidate = join(rootReal, ...segs);
+  let targetReal: string;
+  let st;
+  try {
+    targetReal = await realpath(candidate);
+    st = await lstat(targetReal);
+  } catch {
+    throw new TransferError("SOURCE_NOT_FOUND", "Local source file not found.");
+  }
+  if (!isInsideRoot(rootReal, targetReal) || targetReal === rootReal) {
+    throw new TransferError("TRANSFER_PATH_INVALID", "Source path escapes the allowed root.");
+  }
+  if (!st.isFile()) {
+    throw new TransferError("TRANSFER_PATH_INVALID", "Source path must be a regular file.");
+  }
+  if (st.size > maxFileBytes) {
+    throw new TransferError("SOURCE_TOO_LARGE", "Source file exceeds maxFileBytes.");
+  }
+  return { rootReal, targetPath: targetReal, size: st.size, fileName: segs[segs.length - 1]! };
+}
+
+async function inspectLstatAllowMissing(pathToCheck: string, errMsg: string) {
+  try {
+    return await lstat(pathToCheck);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw new TransferError("TRANSFER_PATH_INVALID", errMsg);
+  }
+}
+
+async function ensureLocalParentDirs(rootReal: string, dirSegs: readonly string[]): Promise<string> {
+  let cur = rootReal;
+  for (const seg of dirSegs) {
+    cur = join(cur, seg);
+    const st = await inspectLstatAllowMissing(cur, "Cannot inspect local parent directory.");
+    if (!st) {
+      await mkdir(cur, { mode: 0o700 });
+      continue;
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new TransferError("TRANSFER_PATH_INVALID", "Local parent path contains a symlink or non-directory.");
+    }
+  }
+  let parentReal: string;
+  try {
+    parentReal = await realpath(cur);
+  } catch {
+    throw new TransferError("TRANSFER_PATH_INVALID", "Local parent directory resolution failed.");
+  }
+  if (!isInsideRoot(rootReal, parentReal)) {
+    throw new TransferError("TRANSFER_PATH_INVALID", "Destination directory escapes the allowed root.");
+  }
+  return parentReal;
+}
+
+async function prepareLocalReceiveFile(
+  rootReal: string,
+  segs: readonly string[],
+  overwrite: boolean,
+  transferId: string,
+): Promise<{ rootReal: string; targetPath: string; partPath: string; fileName: string }> {
+  const parentReal = await ensureLocalParentDirs(rootReal, segs.slice(0, -1));
+  const fileName = segs[segs.length - 1]!;
+  const destPath = join(parentReal, fileName);
+  const existing = await inspectLstatAllowMissing(destPath, "Cannot inspect local destination path.");
+  if (existing) {
+    if (existing.isSymbolicLink() || !existing.isFile()) {
+      throw new TransferError("TRANSFER_PATH_INVALID", "Destination exists and is not a regular file.");
+    }
+    if (!overwrite) {
+      throw new TransferError("DEST_EXISTS", "Destination file already exists.");
+    }
+  }
+  return {
+    rootReal,
+    targetPath: destPath,
+    partPath: join(parentReal, `.agentmesh-xfer-${transferId}.part`),
+    fileName,
+  };
+}
+
 async function prepareLocalFile(
   endpoint: TransferEndpoint,
   ioMode: "send" | "receive",
@@ -346,80 +432,9 @@ async function prepareLocalFile(
   } catch {
     throw new TransferError("TRANSFER_PATH_INVALID", "Local root directory does not exist.");
   }
-
-  if (ioMode === "send") {
-    const candidate = join(rootReal, ...segs);
-    let targetReal: string;
-    let st;
-    try {
-      targetReal = await realpath(candidate);
-      st = await lstat(targetReal);
-    } catch {
-      throw new TransferError("SOURCE_NOT_FOUND", "Local source file not found.");
-    }
-    if (!isInsideRoot(rootReal, targetReal) || targetReal === rootReal) {
-      throw new TransferError("TRANSFER_PATH_INVALID", "Source path escapes the allowed root.");
-    }
-    if (!st.isFile()) {
-      throw new TransferError("TRANSFER_PATH_INVALID", "Source path must be a regular file.");
-    }
-    if (st.size > maxFileBytes) {
-      throw new TransferError("SOURCE_TOO_LARGE", "Source file exceeds maxFileBytes.");
-    }
-    return { rootReal, targetPath: targetReal, size: st.size, fileName: segs[segs.length - 1]! };
-  }
-
-  let cur = rootReal;
-  for (let i = 0; i < segs.length - 1; i++) {
-    cur = join(cur, segs[i]!);
-    let st = null;
-    try {
-      st = await lstat(cur);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw new TransferError("TRANSFER_PATH_INVALID", "Cannot inspect local parent directory.");
-      }
-    }
-    if (st) {
-      if (st.isSymbolicLink() || !st.isDirectory()) {
-        throw new TransferError("TRANSFER_PATH_INVALID", "Local parent path contains a symlink or non-directory.");
-      }
-    } else {
-      await mkdir(cur, { mode: 0o700 });
-    }
-  }
-  let parentReal: string;
-  try {
-    parentReal = await realpath(cur);
-  } catch {
-    throw new TransferError("TRANSFER_PATH_INVALID", "Local parent directory resolution failed.");
-  }
-  if (!isInsideRoot(rootReal, parentReal)) {
-    throw new TransferError("TRANSFER_PATH_INVALID", "Destination directory escapes the allowed root.");
-  }
-  const destPath = join(parentReal, segs[segs.length - 1]!);
-  let existing = null;
-  try {
-    existing = await lstat(destPath);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw new TransferError("TRANSFER_PATH_INVALID", "Cannot inspect local destination path.");
-    }
-  }
-  if (existing) {
-    if (existing.isSymbolicLink() || !existing.isFile()) {
-      throw new TransferError("TRANSFER_PATH_INVALID", "Destination exists and is not a regular file.");
-    }
-    if (!overwrite) {
-      throw new TransferError("DEST_EXISTS", "Destination file already exists.");
-    }
-  }
-  return {
-    rootReal,
-    targetPath: destPath,
-    partPath: join(parentReal, `.agentmesh-xfer-${transferId}.part`),
-    fileName: segs[segs.length - 1]!,
-  };
+  return ioMode === "send"
+    ? prepareLocalSendFile(rootReal, segs, maxFileBytes)
+    : prepareLocalReceiveFile(rootReal, segs, overwrite, transferId);
 }
 
 function sendChunkedWorkerConfig(terminal: PaseoTerminalHandle, cfg: Record<string, unknown>): void {
@@ -573,31 +588,163 @@ async function waitForWorkerResult(
   return undefined;
 }
 
+function resolveTransferPaths(baseDir: string, opts: TransferOptions) {
+  return {
+    configPath: opts.configPath ?? join(baseDir, "transfer-config.json"),
+    receiptsPath: opts.receiptsPath ?? join(baseDir, "transfer-receipts.json"),
+    inboxDir: opts.inboxDir ?? join(baseDir, "inbox"),
+    binDir: opts.binDir ?? join(baseDir, "bin"),
+    cfHomeDir: opts.cfHomeDir ?? join(baseDir, "cf-home"),
+  };
+}
+
+function resolveTransferRuntimeConfig(options?: TransferOptions) {
+  const opts: TransferOptions = options ?? {};
+  const paths = resolveTransferPaths(agentMeshV2Dir(), opts);
+  const baseSetup = createCloudflaredSetupManager({
+    binDir: paths.binDir,
+    cfHomeDir: paths.cfHomeDir,
+    cloudflaredBinOverride: opts.cloudflaredBinOverride,
+  });
+  return {
+    configPath: paths.configPath,
+    receiptsPath: paths.receiptsPath,
+    inboxDir: paths.inboxDir,
+    binDir: paths.binDir,
+    cfHomeDir: paths.cfHomeDir,
+    now: opts.now ?? Date.now,
+    pollIntervalMs: opts.workerPollIntervalMs ?? WORKER_POLL_INTERVAL_MS,
+    workerNodeCommand: opts.workerNodeCommand ?? "node",
+    directBindHost: opts.directBindHost ?? "0.0.0.0",
+    setup: { ...baseSetup, ...(opts.setupOverrides ?? {}) } as CloudflaredSetupOps,
+  };
+}
+
+function resolveOptionalTunnelField<T extends string>(
+  raw: string | null | undefined,
+  currentVal: string | undefined,
+  validate: (v: string) => { ok: true; value: T } | { ok: false; reason: string },
+): { ok: true; value: string | undefined } | { ok: false; reason: string } {
+  if (raw === undefined) return { ok: true, value: currentVal };
+  if (raw === null || raw.trim() === "") return { ok: true, value: undefined };
+  const res = validate(raw);
+  return res.ok ? { ok: true, value: res.value } : { ok: false, reason: res.reason };
+}
+
+function buildNextTransferConfig(
+  current: TransferConfigStore,
+  patch: Extract<z.output<typeof transferConfigRpc.input>, { action: "set" }>["patch"],
+  relayUrl: string,
+  nextTunnelName: string | undefined,
+  nextTunnelHostname: string | undefined,
+): TransferConfigStore {
+  const unchanged = nextTunnelName === current.tunnelName && nextTunnelHostname === current.tunnelHostname;
+  const keepManaged = Boolean(current.tunnelManaged && current.tunnelId && unchanged && nextTunnelName !== undefined);
+  const base: TransferConfigStore = {
+    version: TRANSFER_CONFIG_VERSION,
+    transportMode: patch.transportMode ?? current.transportMode,
+    relayUrl,
+    directTimeoutMs: patch.directTimeoutMs ?? current.directTimeoutMs,
+    maxFileBytes: patch.maxFileBytes ?? current.maxFileBytes,
+    chunkSize: current.chunkSize,
+    tunnelEnabled: patch.tunnelEnabled ?? current.tunnelEnabled,
+    tunnelProtocol: patch.tunnelProtocol ?? current.tunnelProtocol,
+    tunnelStartupTimeoutMs: patch.tunnelStartupTimeoutMs ?? current.tunnelStartupTimeoutMs,
+    tunnelManaged: keepManaged,
+  };
+  if (keepManaged && current.tunnelId) base.tunnelId = current.tunnelId;
+  if (nextTunnelName !== undefined) base.tunnelName = nextTunnelName;
+  if (nextTunnelHostname !== undefined) base.tunnelHostname = nextTunnelHostname;
+  return base;
+}
+
+function applyTransferConfigPatch(
+  current: TransferConfigStore,
+  patch: Extract<z.output<typeof transferConfigRpc.input>, { action: "set" }>["patch"],
+): { ok: true; next: TransferConfigStore } | { ok: false; reason: string } {
+  const nextRelay = patch.relayUrl !== undefined ? validateRelayUrl(patch.relayUrl) : undefined;
+  if (nextRelay && !nextRelay.ok) return { ok: false, reason: nextRelay.reason };
+
+  const nameRes = resolveOptionalTunnelField(patch.tunnelName, current.tunnelName, v => {
+    const c = validateTunnelName(v);
+    return c.ok ? { ok: true, value: c.name } : c;
+  });
+  if (!nameRes.ok) return nameRes;
+
+  const hostRes = resolveOptionalTunnelField(patch.tunnelHostname, current.tunnelHostname, v => {
+    const c = validateTunnelHostname(v);
+    return c.ok ? { ok: true, value: c.hostname } : c;
+  });
+  if (!hostRes.ok) return hostRes;
+
+  if ((nameRes.value !== undefined) !== (hostRes.value !== undefined)) {
+    return { ok: false, reason: "Named tunnel configuration requires both tunnelName and tunnelHostname." };
+  }
+  const relayUrl = nextRelay && nextRelay.ok ? nextRelay.url : current.relayUrl;
+  return { ok: true, next: buildNextTransferConfig(current, patch, relayUrl, nameRes.value, hostRes.value) };
+}
+
+function assertSenderHealthy(
+  signal: AbortSignal,
+  getRemoteErr: () => { code?: string; reason?: string } | undefined,
+): void {
+  if (signal.aborted) throw new TransferError("TRANSFER_CANCELLED", "Transfer cancelled.");
+  const err = getRemoteErr();
+  if (err) throw new TransferError(asTransferErrorCode(err.code), err.reason ?? "Remote receiver failed.");
+}
+
+async function commitReceivedPartFile(partPath: string, targetPath: string, overwrite: boolean): Promise<void> {
+  try {
+    await rename(partPath, targetPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (overwrite && (code === "EEXIST" || code === "EPERM")) {
+      await unlink(targetPath);
+      await rename(partPath, targetPath);
+      return;
+    }
+    throw err;
+  }
+}
+
+function buildTransferFailurePatch(
+  err: unknown,
+  aborted: boolean,
+  extraRedact: readonly string[] | undefined,
+): Partial<TransferReceipt> {
+  const isCancel = aborted || (err instanceof TransferError && err.errorCode === "TRANSFER_CANCELLED");
+  const state: TransferState = isCancel ? "cancelled" : "failed";
+  const errorCode: TransferErrorCode = isCancel
+    ? "TRANSFER_CANCELLED"
+    : err instanceof TransferError
+      ? err.errorCode
+      : "TRANSFER_TRANSPORT_FAILED";
+  const fallbackReason = err instanceof TransferError ? err.fallbackReason : undefined;
+  return {
+    state,
+    errorCode,
+    errorSummary: sanitizeTransferErrorText(err, extraRedact),
+    ...(fallbackReason ? { fallbackReason } : {}),
+  };
+}
+
 export function registerTransfer(
   server: PluginServerContext,
   blocks: BlockStore,
   options?: TransferOptions,
 ): TransferService {
-  const baseDir = agentMeshV2Dir();
-  const configPath = options?.configPath ?? join(baseDir, "transfer-config.json");
-  const receiptsPath = options?.receiptsPath ?? join(baseDir, "transfer-receipts.json");
-  const inboxDir = options?.inboxDir ?? join(baseDir, "inbox");
-  const binDir = options?.binDir ?? join(baseDir, "bin");
-  const cfHomeDir = options?.cfHomeDir ?? join(baseDir, "cf-home");
-  const now = options?.now ?? Date.now;
-  const pollIntervalMs = options?.workerPollIntervalMs ?? WORKER_POLL_INTERVAL_MS;
-  const workerNodeCommand = options?.workerNodeCommand ?? "node";
-  const directBindHost = options?.directBindHost ?? "0.0.0.0";
-
-  const baseSetup = createCloudflaredSetupManager({
+  const {
+    configPath,
+    receiptsPath,
+    inboxDir,
     binDir,
     cfHomeDir,
-    cloudflaredBinOverride: options?.cloudflaredBinOverride,
-  });
-  const setup: CloudflaredSetupOps = {
-    ...baseSetup,
-    ...(options?.setupOverrides ?? {}),
-  };
+    now,
+    pollIntervalMs,
+    workerNodeCommand,
+    directBindHost,
+    setup,
+  } = resolveTransferRuntimeConfig(options);
   const activeTests = new Set<AbortController>();
 
   let queue: Promise<unknown> = Promise.resolve();
@@ -1087,6 +1234,63 @@ export function registerTransfer(
     };
   }
 
+  function startSenderReadLoop(ch: FrameChannel, key: Buffer, sessionId: string) {
+    let recvSeq = 1n;
+    let lastAck = 0n;
+    let ackWaiter: (() => void) | undefined;
+    let remoteErr: { code?: string; reason?: string } | undefined;
+    let verified: { ok?: boolean; sha256?: string } | undefined;
+
+    const wakeAck = () => {
+      if (!ackWaiter) return;
+      const w = ackWaiter;
+      ackWaiter = undefined;
+      w();
+    };
+
+    const handleFrame = (frameType: number, plaintext: Buffer) => {
+      if (frameType === TRANSFER_FRAME_TYPE.ACK) {
+        const msg = JSON.parse(plaintext.toString("utf8")) as { ackSeq?: string };
+        const ack = BigInt(msg.ackSeq ?? "0");
+        if (ack > lastAck) lastAck = ack;
+        wakeAck();
+      } else if (frameType === TRANSFER_FRAME_TYPE.VERIFIED) {
+        verified = JSON.parse(plaintext.toString("utf8")) as { ok?: boolean; sha256?: string };
+        wakeAck();
+      } else if (frameType === TRANSFER_FRAME_TYPE.ERROR) {
+        remoteErr = JSON.parse(plaintext.toString("utf8")) as { code?: string; reason?: string };
+        wakeAck();
+      }
+    };
+
+    const done = (async () => {
+      try {
+        while (!verified && !remoteErr) {
+          const raw = await ch.nextFrame(60_000);
+          const f = decryptTransferFrame(key, sessionId, TRANSFER_DIR.CLIENT_TO_SERVER, recvSeq, raw);
+          if (f.seq !== recvSeq) throw new TransferError("TRANSFER_AUTH_FAILED", "Unexpected frame sequence.");
+          recvSeq++;
+          handleFrame(f.frameType, f.plaintext);
+        }
+      } catch (err) {
+        if (!verified) {
+          remoteErr = err instanceof TransferError
+            ? { code: err.errorCode, reason: err.message }
+            : { code: "TRANSFER_TRANSPORT_FAILED", reason: sanitizeTransferErrorText(err) };
+        }
+        wakeAck();
+      }
+    })();
+
+    return {
+      done,
+      getLastAck: () => lastAck,
+      getRemoteErr: () => remoteErr,
+      getVerified: () => verified,
+      waitForAck: () => new Promise<void>(resolve => { ackWaiter = resolve; }),
+    };
+  }
+
   async function runLocalSender(params: {
     ch: FrameChannel;
     key: Buffer;
@@ -1097,47 +1301,10 @@ export function registerTransfer(
     onProgress: (bytes: number, total: number) => void;
   }): Promise<{ bytesTransferred: number; sha256: string }> {
     let sendSeq = 1n;
-    let recvSeq = 1n;
-    let lastAck = 0n;
-    let ackWaiter: (() => void) | undefined;
-    let remoteErr: { code?: string; reason?: string } | undefined;
-    let verified: { ok?: boolean; sha256?: string } | undefined;
-    const getRemoteErr = () => remoteErr;
-    const getVerified = () => verified;
-
     const sendFrame = (ft: (typeof TRANSFER_FRAME_TYPE)[keyof typeof TRANSFER_FRAME_TYPE], pt: Buffer) => {
       params.ch.sendRaw(encryptTransferFrame(params.key, params.sessionId, TRANSFER_DIR.SERVER_TO_CLIENT, sendSeq++, ft, pt));
     };
-
-    const readLoop = (async () => {
-      try {
-        while (!verified && !remoteErr) {
-          const raw = await params.ch.nextFrame(60_000);
-          const f = decryptTransferFrame(params.key, params.sessionId, TRANSFER_DIR.CLIENT_TO_SERVER, recvSeq, raw);
-          if (f.seq !== recvSeq) throw new TransferError("TRANSFER_AUTH_FAILED", "Unexpected frame sequence.");
-          recvSeq++;
-          if (f.frameType === TRANSFER_FRAME_TYPE.ACK) {
-            const msg = JSON.parse(f.plaintext.toString("utf8")) as { ackSeq?: string };
-            const ack = BigInt(msg.ackSeq ?? "0");
-            if (ack > lastAck) lastAck = ack;
-            if (ackWaiter) { const w = ackWaiter; ackWaiter = undefined; w(); }
-          } else if (f.frameType === TRANSFER_FRAME_TYPE.VERIFIED) {
-            verified = JSON.parse(f.plaintext.toString("utf8")) as { ok?: boolean; sha256?: string };
-            if (ackWaiter) { const w = ackWaiter; ackWaiter = undefined; w(); }
-          } else if (f.frameType === TRANSFER_FRAME_TYPE.ERROR) {
-            remoteErr = JSON.parse(f.plaintext.toString("utf8")) as { code?: string; reason?: string };
-            if (ackWaiter) { const w = ackWaiter; ackWaiter = undefined; w(); }
-          }
-        }
-      } catch (err) {
-        if (!verified) {
-          remoteErr = err instanceof TransferError
-            ? { code: err.errorCode, reason: err.message }
-            : { code: "TRANSFER_TRANSPORT_FAILED", reason: sanitizeTransferErrorText(err) };
-        }
-        if (ackWaiter) { const w = ackWaiter; ackWaiter = undefined; w(); }
-      }
-    })();
+    const reader = startSenderReadLoop(params.ch, params.key, params.sessionId);
 
     sendFrame(
       TRANSFER_FRAME_TYPE.META,
@@ -1151,19 +1318,15 @@ export function registerTransfer(
     try {
       const chunkBuf = Buffer.allocUnsafe(params.chunkSize);
       while (pos < params.fileInfo.size) {
-        if (params.signal.aborted) throw new TransferError("TRANSFER_CANCELLED", "Transfer cancelled.");
-        const errNow = getRemoteErr();
-        if (errNow) throw new TransferError(asTransferErrorCode(errNow.code), errNow.reason ?? "Remote receiver failed.");
+        assertSenderHealthy(params.signal, reader.getRemoteErr);
         const { bytesRead } = await fh.read(chunkBuf, 0, Math.min(params.chunkSize, params.fileInfo.size - pos), pos);
         if (bytesRead === 0) break;
         const slice = Buffer.from(chunkBuf.subarray(0, bytesRead));
         hash.update(slice);
-        while (!getRemoteErr() && !params.signal.aborted && (sendSeq - 1n) - lastAck >= MAX_IN_FLIGHT_FRAMES) {
-          await new Promise<void>(resolve => { ackWaiter = resolve; });
+        while (!reader.getRemoteErr() && !params.signal.aborted && (sendSeq - 1n) - reader.getLastAck() >= MAX_IN_FLIGHT_FRAMES) {
+          await reader.waitForAck();
         }
-        if (params.signal.aborted) throw new TransferError("TRANSFER_CANCELLED", "Transfer cancelled.");
-        const errAfter = getRemoteErr();
-        if (errAfter) throw new TransferError(asTransferErrorCode(errAfter.code), errAfter.reason ?? "Remote receiver failed.");
+        assertSenderHealthy(params.signal, reader.getRemoteErr);
         sendFrame(TRANSFER_FRAME_TYPE.DATA, slice);
         pos += bytesRead;
         bytesSent += bytesRead;
@@ -1175,14 +1338,78 @@ export function registerTransfer(
 
     const sha256 = hash.digest("hex");
     sendFrame(TRANSFER_FRAME_TYPE.DONE, Buffer.from(JSON.stringify({ totalBytes: bytesSent, sha256 }), "utf8"));
-    await readLoop;
-    const finalErr = getRemoteErr();
+    await reader.done;
+    const finalErr = reader.getRemoteErr();
     if (finalErr) throw new TransferError(asTransferErrorCode(finalErr.code), finalErr.reason ?? "Remote transfer failed.");
-    const finalVerified = getVerified();
+    const finalVerified = reader.getVerified();
     if (!finalVerified || finalVerified.ok !== true || finalVerified.sha256 !== sha256) {
       throw new TransferError("TRANSFER_INTEGRITY_MISMATCH", "Receiver failed SHA-256 verification.");
     }
     return { bytesTransferred: bytesSent, sha256 };
+  }
+
+  async function readReceiverMeta(
+    ch: FrameChannel,
+    key: Buffer,
+    sessionId: string,
+    maxFileBytes: number,
+    sendErr: (code: TransferErrorCode, reason: string) => void,
+  ): Promise<number> {
+    const metaRaw = await ch.nextFrame(30_000);
+    const metaF = decryptTransferFrame(key, sessionId, TRANSFER_DIR.CLIENT_TO_SERVER, 1n, metaRaw);
+    if (metaF.seq !== 1n || metaF.frameType !== TRANSFER_FRAME_TYPE.META) {
+      throw new TransferError("TRANSFER_TRANSPORT_FAILED", "Expected META frame.");
+    }
+    const meta = JSON.parse(metaF.plaintext.toString("utf8")) as { totalBytes?: number };
+    const totalBytes = Number(meta.totalBytes);
+    if (!Number.isSafeInteger(totalBytes) || totalBytes < 0 || totalBytes > maxFileBytes) {
+      sendErr("SOURCE_TOO_LARGE", "Incoming file exceeds maxFileBytes.");
+      throw new TransferError("SOURCE_TOO_LARGE", "Incoming file exceeds maxFileBytes.");
+    }
+    return totalBytes;
+  }
+
+  async function receiveDataFrames(params: {
+    ch: FrameChannel;
+    key: Buffer;
+    sessionId: string;
+    fh: Awaited<ReturnType<typeof open>>;
+    hash: ReturnType<typeof createHash>;
+    totalBytes: number;
+    signal: AbortSignal;
+    onProgress: (bytes: number, total: number) => void;
+    sendFrame: (ft: (typeof TRANSFER_FRAME_TYPE)[keyof typeof TRANSFER_FRAME_TYPE], pt: Buffer) => void;
+    sendErr: (code: TransferErrorCode, reason: string) => void;
+  }): Promise<{ bytesWritten: number; doneMsg: { totalBytes?: number; sha256?: string } }> {
+    let recvSeq = 2n;
+    let bytesWritten = 0;
+    let chunks = 0;
+    while (true) {
+      if (params.signal.aborted) throw new TransferError("TRANSFER_CANCELLED", "Transfer cancelled.");
+      const raw = await params.ch.nextFrame(60_000);
+      const f = decryptTransferFrame(params.key, params.sessionId, TRANSFER_DIR.CLIENT_TO_SERVER, recvSeq, raw);
+      if (f.seq !== recvSeq) throw new TransferError("TRANSFER_AUTH_FAILED", "Unexpected frame sequence.");
+      recvSeq++;
+      if (f.frameType === TRANSFER_FRAME_TYPE.DATA) {
+        if (bytesWritten + f.plaintext.length > params.totalBytes) {
+          params.sendErr("TRANSFER_INTEGRITY_MISMATCH", "Received more bytes than declared.");
+          throw new TransferError("TRANSFER_INTEGRITY_MISMATCH", "Received more bytes than declared.");
+        }
+        await params.fh.write(f.plaintext, 0, f.plaintext.length, bytesWritten);
+        params.hash.update(f.plaintext);
+        bytesWritten += f.plaintext.length;
+        chunks++;
+        params.onProgress(bytesWritten, params.totalBytes);
+        if (chunks % 4 === 0 || bytesWritten === params.totalBytes) {
+          params.sendFrame(TRANSFER_FRAME_TYPE.ACK, Buffer.from(JSON.stringify({ ackSeq: String(f.seq), bytesReceived: bytesWritten }), "utf8"));
+        }
+      } else if (f.frameType === TRANSFER_FRAME_TYPE.DONE) {
+        return { bytesWritten, doneMsg: JSON.parse(f.plaintext.toString("utf8")) as { totalBytes?: number; sha256?: string } };
+      } else if (f.frameType === TRANSFER_FRAME_TYPE.ERROR) {
+        const er = JSON.parse(f.plaintext.toString("utf8")) as { code?: string; reason?: string };
+        throw new TransferError(asTransferErrorCode(er.code), er.reason ?? "Remote sender failed.");
+      }
+    }
   }
 
   async function runLocalReceiver(params: {
@@ -1197,7 +1424,6 @@ export function registerTransfer(
     onVerifying: () => void;
   }): Promise<{ bytesTransferred: number; sha256: string }> {
     let sendSeq = 1n;
-    let recvSeq = 1n;
     const sendFrame = (ft: (typeof TRANSFER_FRAME_TYPE)[keyof typeof TRANSFER_FRAME_TYPE], pt: Buffer) => {
       params.ch.sendRaw(encryptTransferFrame(params.key, params.sessionId, TRANSFER_DIR.SERVER_TO_CLIENT, sendSeq++, ft, pt));
     };
@@ -1205,53 +1431,24 @@ export function registerTransfer(
       try { sendFrame(TRANSFER_FRAME_TYPE.ERROR, Buffer.from(JSON.stringify({ code, reason }), "utf8")); } catch {}
     };
 
-    const metaRaw = await params.ch.nextFrame(30_000);
-    const metaF = decryptTransferFrame(params.key, params.sessionId, TRANSFER_DIR.CLIENT_TO_SERVER, recvSeq, metaRaw);
-    if (metaF.seq !== recvSeq || metaF.frameType !== TRANSFER_FRAME_TYPE.META) {
-      throw new TransferError("TRANSFER_TRANSPORT_FAILED", "Expected META frame.");
-    }
-    recvSeq++;
-    const meta = JSON.parse(metaF.plaintext.toString("utf8")) as { totalBytes?: number };
-    const totalBytes = Number(meta.totalBytes);
-    if (!Number.isSafeInteger(totalBytes) || totalBytes < 0 || totalBytes > params.maxFileBytes) {
-      sendErr("SOURCE_TOO_LARGE", "Incoming file exceeds maxFileBytes.");
-      throw new TransferError("SOURCE_TOO_LARGE", "Incoming file exceeds maxFileBytes.");
-    }
-
+    const totalBytes = await readReceiverMeta(params.ch, params.key, params.sessionId, params.maxFileBytes, sendErr);
     const fh = await open(params.fileInfo.partPath, "wx", 0o600);
     const hash = createHash("sha256");
-    let bytesWritten = 0;
-    let chunks = 0;
-    let doneMsg: { totalBytes?: number; sha256?: string } | undefined;
     let committed = false;
 
     try {
-      while (!doneMsg) {
-        if (params.signal.aborted) throw new TransferError("TRANSFER_CANCELLED", "Transfer cancelled.");
-        const raw = await params.ch.nextFrame(60_000);
-        const f = decryptTransferFrame(params.key, params.sessionId, TRANSFER_DIR.CLIENT_TO_SERVER, recvSeq, raw);
-        if (f.seq !== recvSeq) throw new TransferError("TRANSFER_AUTH_FAILED", "Unexpected frame sequence.");
-        recvSeq++;
-        if (f.frameType === TRANSFER_FRAME_TYPE.DATA) {
-          if (bytesWritten + f.plaintext.length > totalBytes) {
-            sendErr("TRANSFER_INTEGRITY_MISMATCH", "Received more bytes than declared.");
-            throw new TransferError("TRANSFER_INTEGRITY_MISMATCH", "Received more bytes than declared.");
-          }
-          await fh.write(f.plaintext, 0, f.plaintext.length, bytesWritten);
-          hash.update(f.plaintext);
-          bytesWritten += f.plaintext.length;
-          chunks++;
-          params.onProgress(bytesWritten, totalBytes);
-          if (chunks % 4 === 0 || bytesWritten === totalBytes) {
-            sendFrame(TRANSFER_FRAME_TYPE.ACK, Buffer.from(JSON.stringify({ ackSeq: String(f.seq), bytesReceived: bytesWritten }), "utf8"));
-          }
-        } else if (f.frameType === TRANSFER_FRAME_TYPE.DONE) {
-          doneMsg = JSON.parse(f.plaintext.toString("utf8")) as { totalBytes?: number; sha256?: string };
-        } else if (f.frameType === TRANSFER_FRAME_TYPE.ERROR) {
-          const er = JSON.parse(f.plaintext.toString("utf8")) as { code?: string; reason?: string };
-          throw new TransferError(asTransferErrorCode(er.code), er.reason ?? "Remote sender failed.");
-        }
-      }
+      const { bytesWritten, doneMsg } = await receiveDataFrames({
+        ch: params.ch,
+        key: params.key,
+        sessionId: params.sessionId,
+        fh,
+        hash,
+        totalBytes,
+        signal: params.signal,
+        onProgress: params.onProgress,
+        sendFrame,
+        sendErr,
+      });
       params.onVerifying();
       await fh.sync();
       await fh.close();
@@ -1261,17 +1458,7 @@ export function registerTransfer(
         sendErr("TRANSFER_INTEGRITY_MISMATCH", "SHA-256 or byte count mismatch.");
         throw new TransferError("TRANSFER_INTEGRITY_MISMATCH", "SHA-256 or byte count mismatch.");
       }
-      try {
-        await rename(params.fileInfo.partPath, params.fileInfo.targetPath);
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (params.overwrite && (code === "EEXIST" || code === "EPERM")) {
-          await unlink(params.fileInfo.targetPath);
-          await rename(params.fileInfo.partPath, params.fileInfo.targetPath);
-        } else {
-          throw err;
-        }
-      }
+      await commitReceivedPartFile(params.fileInfo.partPath, params.fileInfo.targetPath, params.overwrite);
       committed = true;
       sendFrame(TRANSFER_FRAME_TYPE.VERIFIED, Buffer.from(JSON.stringify({ ok: true, bytesWritten, sha256 }), "utf8"));
       return { bytesTransferred: bytesWritten, sha256 };
@@ -1316,31 +1503,39 @@ export function registerTransfer(
     }
   }
 
-  const start: TransferService["start"] = async (rawInput, paseo) => {
+  type StartFailure = { ok: false; errorCode: TransferErrorCode; reason: string; receipt?: TransferReceiptView };
+
+  function normalizeStartEndpoints(rawInput: z.output<typeof transferStartRpc.input>):
+    | { ok: true; source: TransferEndpoint; destination: TransferEndpoint }
+    | StartFailure {
     const normSrc = normalizeEndpointPath(rawInput.source);
-    if (!normSrc.ok) return { ok: false as const, errorCode: normSrc.errorCode, reason: normSrc.reason };
+    if (!normSrc.ok) return { ok: false, errorCode: normSrc.errorCode, reason: normSrc.reason };
     const normDst = normalizeEndpointPath(rawInput.destination);
-    if (!normDst.ok) return { ok: false as const, errorCode: normDst.errorCode, reason: normDst.reason };
-
-    const source = normSrc.endpoint;
-    const destination = normDst.endpoint;
-    if (source.serverId === destination.serverId) {
-      return { ok: false as const, errorCode: "TRANSFER_SAME_HOST" as const, reason: "Source and destination must be different hosts." };
+    if (!normDst.ok) return { ok: false, errorCode: normDst.errorCode, reason: normDst.reason };
+    if (normSrc.endpoint.serverId === normDst.endpoint.serverId) {
+      return { ok: false, errorCode: "TRANSFER_SAME_HOST", reason: "Source and destination must be different hosts." };
     }
+    return { ok: true, source: normSrc.endpoint, destination: normDst.endpoint };
+  }
 
+  async function resolveStartConfigAndReceipt(
+    rawInput: z.output<typeof transferStartRpc.input>,
+    source: TransferEndpoint,
+    destination: TransferEndpoint,
+  ): Promise<
+    | { ok: true; reused: true; response: z.output<typeof transferStartRpc.output> }
+    | { ok: true; reused: false; config: TransferConfigStore; transportMode: TransferTransportMode; idempotencyKey: string; digest: string }
+    | StartFailure
+  > {
     let config: TransferConfigStore;
     try {
       config = await loadConfig();
       await blocks.list();
     } catch {
-      return { ok: false as const, errorCode: "TRANSFER_CONFIG_INVALID" as const, reason: "Local transfer or blocklist configuration is invalid or unreadable." };
+      return { ok: false, errorCode: "TRANSFER_CONFIG_INVALID", reason: "Local transfer or blocklist configuration is invalid or unreadable." };
     }
-
     const transportMode: TransferTransportMode = rawInput.transportMode ?? config.transportMode;
-    const effectiveRelayUrl = options?.relayUrlOverride ?? config.relayUrl;
-    const extraRedact = config.tunnelHostname ? [config.tunnelHostname] : undefined;
     const idempotencyKey = rawInput.idempotencyKey ?? `xfer-${randomUUID().slice(0, 12)}`;
-
     let resolution;
     try {
       const store = await loadReceipts();
@@ -1350,44 +1545,56 @@ export function registerTransfer(
         existing,
       );
     } catch {
-      return { ok: false as const, errorCode: "TRANSFER_CONFIG_INVALID" as const, reason: "Local transfer receipt store is invalid or unreadable." };
+      return { ok: false, errorCode: "TRANSFER_CONFIG_INVALID", reason: "Local transfer receipt store is invalid or unreadable." };
     }
     if (resolution.action === "reject") {
-      return { ok: false as const, errorCode: resolution.errorCode, reason: resolution.reason };
+      return { ok: false, errorCode: resolution.errorCode, reason: resolution.reason };
     }
     if (resolution.action === "reuse") {
       return {
-        ok: true as const,
+        ok: true,
         reused: true,
-        completed: isTerminalTransferState(resolution.receipt.state),
-        trustBoundary: "host-level-guardrail" as const,
-        receipt: toReceiptView(resolution.receipt),
+        response: {
+          ok: true,
+          reused: true,
+          completed: isTerminalTransferState(resolution.receipt.state),
+          trustBoundary: "host-level-guardrail",
+          receipt: toReceiptView(resolution.receipt),
+        },
       };
     }
+    return { ok: true, reused: false, config, transportMode, idempotencyKey, digest: resolution.digest };
+  }
 
+  async function resolveDirectoryAndRoutes(
+    paseo: PaseoApi,
+    source: TransferEndpoint,
+    destination: TransferEndpoint,
+    transportMode: TransferTransportMode,
+  ): Promise<
+    | { ok: true; selfServerId: string; srcIsSelf: boolean; dstIsSelf: boolean; mode: TransferMode; remoteIds: Set<string> }
+    | StartFailure
+  > {
     let directory;
     try {
       directory = await readPaseoNodes(paseo, false);
     } catch {
-      return { ok: false as const, errorCode: "NODE_OFFLINE" as const, reason: "Paseo host directory unavailable." };
+      return { ok: false, errorCode: "NODE_OFFLINE", reason: "Paseo host directory unavailable." };
     }
     const selfServerId = directory.self.serverId;
     if (!selfServerId) {
-      return { ok: false as const, errorCode: "NODE_OFFLINE" as const, reason: "Local Paseo server ID unavailable." };
+      return { ok: false, errorCode: "NODE_OFFLINE", reason: "Local Paseo server ID unavailable." };
     }
-
     const srcIsSelf = source.serverId === selfServerId;
     const dstIsSelf = destination.serverId === selfServerId;
-    const mode: TransferMode = srcIsSelf ? "push" : dstIsSelf ? "pull" : "peer_to_peer";
-
+    const mode: TransferMode = srcIsSelf ? "push" : (dstIsSelf ? "pull" : "peer_to_peer");
     if (mode === "peer_to_peer" && transportMode === "direct-only") {
       return {
-        ok: false as const,
-        errorCode: "TRANSFER_CONFIG_INVALID" as const,
+        ok: false,
+        errorCode: "TRANSFER_CONFIG_INVALID",
         reason: "Peer-to-peer transfers between two remote hosts require tunnel or relay mode (auto, tunnel-only, or relay-only).",
       };
     }
-
     const remoteIds = new Set<string>();
     if (!srcIsSelf) remoteIds.add(source.serverId);
     if (!dstIsSelf) remoteIds.add(destination.serverId);
@@ -1396,60 +1603,828 @@ export function registerTransfer(
       const route = checkTargetRoute({ selfServerId, targetServerId: remoteId, node });
       if (!route.ok) {
         return {
-          ok: false as const,
+          ok: false,
           errorCode: route.errorCode === "NODE_APP_ONLY_UNAVAILABLE" ? "NODE_APP_ONLY_UNAVAILABLE" : "NODE_OFFLINE",
           reason: route.reason,
         };
       }
     }
+    return { ok: true, selfServerId, srcIsSelf, dstIsSelf, mode, remoteIds };
+  }
 
-    const transferId = `xfer-${randomUUID().slice(0, 12)}`;
+  async function openHandlesAndPrepareRoots(params: {
+    paseo: PaseoApi;
+    selfServerId: string;
+    source: TransferEndpoint;
+    destination: TransferEndpoint;
+    srcIsSelf: boolean;
+    dstIsSelf: boolean;
+    remoteIds: Set<string>;
+    overwrite: boolean;
+    maxFileBytes: number;
+    transferId: string;
+  }): Promise<
+    | {
+        ok: true;
+        remoteHandles: Map<string, PaseoApi>;
+        srcProjectRoot: string | undefined;
+        dstProjectRoot: string | undefined;
+        localFileInfo: { rootReal: string; targetPath: string; partPath?: string; size?: number; fileName: string } | undefined;
+      }
+    | StartFailure
+  > {
     const remoteHandles = new Map<string, PaseoApi>();
-    const createdWorkspaces: PaseoWorkspaceHandle[] = [];
-    const createdTerminals: PaseoTerminalHandle[] = [];
     let srcProjectRoot: string | undefined;
     let dstProjectRoot: string | undefined;
     let localFileInfo: { rootReal: string; targetPath: string; partPath?: string; size?: number; fileName: string } | undefined;
-
     try {
-      for (const remoteId of remoteIds) {
-        const handle = await paseo.hosts.client(remoteId);
+      for (const remoteId of params.remoteIds) {
+        const handle = await params.paseo.hosts.client(remoteId);
         remoteHandles.set(remoteId, handle);
         await verifyRemoteIdentity(handle, remoteId);
       }
-
-      if (srcIsSelf) {
-        srcProjectRoot = await resolveLocalProjectPath(paseo, selfServerId, source);
-        localFileInfo = await prepareLocalFile(source, "send", srcProjectRoot, false, config.maxFileBytes, transferId);
+      if (params.srcIsSelf) {
+        srcProjectRoot = await resolveLocalProjectPath(params.paseo, params.selfServerId, params.source);
+        localFileInfo = await prepareLocalFile(params.source, "send", srcProjectRoot, false, params.maxFileBytes, params.transferId);
       } else {
-        srcProjectRoot = await resolveRemoteProjectPath(remoteHandles.get(source.serverId)!, source.serverId, source);
+        srcProjectRoot = await resolveRemoteProjectPath(remoteHandles.get(params.source.serverId)!, params.source.serverId, params.source);
       }
-
-      if (dstIsSelf) {
-        dstProjectRoot = await resolveLocalProjectPath(paseo, selfServerId, destination);
-        localFileInfo = await prepareLocalFile(destination, "receive", dstProjectRoot, rawInput.overwrite, config.maxFileBytes, transferId);
+      if (params.dstIsSelf) {
+        dstProjectRoot = await resolveLocalProjectPath(params.paseo, params.selfServerId, params.destination);
+        localFileInfo = await prepareLocalFile(params.destination, "receive", dstProjectRoot, params.overwrite, params.maxFileBytes, params.transferId);
       } else {
-        dstProjectRoot = await resolveRemoteProjectPath(remoteHandles.get(destination.serverId)!, destination.serverId, destination);
+        dstProjectRoot = await resolveRemoteProjectPath(remoteHandles.get(params.destination.serverId)!, params.destination.serverId, params.destination);
       }
+      return { ok: true, remoteHandles, srcProjectRoot, dstProjectRoot, localFileInfo };
     } catch (err) {
       for (const handle of remoteHandles.values()) await disposeRemote(handle);
-      if (err instanceof TransferError) {
-        return { ok: false as const, errorCode: err.errorCode, reason: err.message };
-      }
-      return { ok: false as const, errorCode: "TRANSFER_TRANSPORT_FAILED" as const, reason: sanitizeTransferErrorText(err) };
+      if (err instanceof TransferError) return { ok: false, errorCode: err.errorCode, reason: err.message };
+      return { ok: false, errorCode: "TRANSFER_TRANSPORT_FAILED", reason: sanitizeTransferErrorText(err) };
     }
+  }
 
+  async function awaitTransferSettlement(
+    run: Promise<TransferReceipt>,
+    getCurrent: () => TransferReceipt,
+    waitForCompletion: boolean,
+    waitTimeoutMs: number,
+  ): Promise<z.output<typeof transferStartRpc.output>> {
+    if (!waitForCompletion) {
+      return { ok: true, reused: false, completed: false, trustBoundary: "host-level-guardrail", receipt: toReceiptView(getCurrent()) };
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = await Promise.race([
+      run.then(receipt => ({ settled: true as const, receipt })),
+      new Promise<{ settled: false }>(resolve => {
+        timer = setTimeout(() => resolve({ settled: false }), waitTimeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (!waited.settled) {
+      return { ok: true, reused: false, completed: false, trustBoundary: "host-level-guardrail", receipt: toReceiptView(getCurrent()) };
+    }
+    if (waited.receipt.state === "completed") {
+      return { ok: true, reused: false, completed: true, trustBoundary: "host-level-guardrail", receipt: toReceiptView(waited.receipt) };
+    }
+    return {
+      ok: false,
+      errorCode: waited.receipt.errorCode ?? "TRANSFER_TRANSPORT_FAILED",
+      reason: waited.receipt.errorSummary ?? "Transfer did not complete.",
+      receipt: toReceiptView(waited.receipt),
+    };
+  }
+
+  type PushPullPhasesState = {
+    activeTcp?: Awaited<ReturnType<typeof openTcpPhase>>;
+    activeTunnel?: Awaited<ReturnType<typeof openTunnelPhase>>;
+    activeRelay?: ReturnType<typeof openRelayPhase>;
+    negotiatedFallbackReason?: TransferFallbackReason;
+    initialDirectCandidates: DirectCandidate[];
+    initialWsCandidate?: { url: string; kind: "tunnel" | "relay"; canFallback: boolean };
+    initialCanFallback: boolean;
+  };
+
+  async function initAutoPushPullPhases(params: {
+    sessionId: string;
+    connectionId: string;
+    secret: Buffer;
+    config: TransferConfigStore;
+    effectiveRelayUrl: string;
+    signal: AbortSignal;
+    state: PushPullPhasesState;
+  }): Promise<void> {
+    const tcp = await openTcpPhase({
+      sessionId: params.sessionId,
+      secret: params.secret,
+      directTimeoutMs: params.config.directTimeoutMs,
+      signal: params.signal,
+    });
+    if (tcp.candidates.length > 0) {
+      params.state.activeTcp = tcp;
+      params.state.initialDirectCandidates = tcp.candidates;
+      params.state.initialCanFallback = true;
+      return;
+    }
+    tcp.close();
+    params.state.negotiatedFallbackReason = "DIRECT_UNREACHABLE";
+    if (params.config.tunnelEnabled) {
+      try {
+        params.state.activeTunnel = await openTunnelPhase({
+          sessionId: params.sessionId,
+          connectionId: params.connectionId,
+          secret: params.secret,
+          config: params.config,
+          signal: params.signal,
+        });
+        params.state.initialWsCandidate = { url: params.state.activeTunnel.wsUrl, kind: "tunnel", canFallback: true };
+        return;
+      } catch {
+        params.state.negotiatedFallbackReason = "TUNNEL_UNAVAILABLE";
+      }
+    }
+    params.state.activeRelay = openRelayPhase({
+      sessionId: params.sessionId,
+      connectionId: params.connectionId,
+      secret: params.secret,
+      relayUrl: params.effectiveRelayUrl,
+      signal: params.signal,
+    });
+    params.state.initialWsCandidate = { url: params.state.activeRelay.wsUrl, kind: "relay", canFallback: false };
+    if (!params.state.negotiatedFallbackReason) params.state.negotiatedFallbackReason = "TUNNEL_UNAVAILABLE";
+  }
+
+  async function initPushPullPhases(params: {
+    transportMode: TransferTransportMode;
+    initialFallbackReason: TransferFallbackReason | undefined;
+    sessionId: string;
+    connectionId: string;
+    secret: Buffer;
+    config: TransferConfigStore;
+    effectiveRelayUrl: string;
+    extraRedact: readonly string[] | undefined;
+    signal: AbortSignal;
+  }): Promise<PushPullPhasesState> {
+    const state: PushPullPhasesState = {
+      negotiatedFallbackReason: params.initialFallbackReason,
+      initialDirectCandidates: [],
+      initialCanFallback: false,
+    };
+    if (params.transportMode === "direct-only") {
+      state.activeTcp = await openTcpPhase({
+        sessionId: params.sessionId,
+        secret: params.secret,
+        directTimeoutMs: params.config.directTimeoutMs,
+        signal: params.signal,
+      });
+      state.initialDirectCandidates = state.activeTcp.candidates;
+      return state;
+    }
+    if (params.transportMode === "tunnel-only") {
+      try {
+        state.activeTunnel = await openTunnelPhase({
+          sessionId: params.sessionId,
+          connectionId: params.connectionId,
+          secret: params.secret,
+          config: params.config,
+          signal: params.signal,
+        });
+      } catch (err) {
+        throw new TransferError(
+          "TRANSFER_TRANSPORT_FAILED",
+          err instanceof Error ? err.message : "cloudflared tunnel unavailable.",
+          "TUNNEL_UNAVAILABLE",
+          params.extraRedact,
+        );
+      }
+      state.initialWsCandidate = { url: state.activeTunnel.wsUrl, kind: "tunnel", canFallback: false };
+      state.negotiatedFallbackReason = "POLICY_TUNNEL_ONLY";
+      return state;
+    }
+    if (params.transportMode === "relay-only") {
+      state.activeRelay = openRelayPhase({
+        sessionId: params.sessionId,
+        connectionId: params.connectionId,
+        secret: params.secret,
+        relayUrl: params.effectiveRelayUrl,
+        signal: params.signal,
+      });
+      state.initialWsCandidate = { url: state.activeRelay.wsUrl, kind: "relay", canFallback: false };
+      state.negotiatedFallbackReason = "POLICY_RELAY_ONLY";
+      return state;
+    }
+    await initAutoPushPullPhases({ ...params, state });
+    return state;
+  }
+
+  async function raceWithAbortSignal<T>(outerSignal: AbortSignal, fn: (pollSignal: AbortSignal) => Promise<T>): Promise<T> {
+    const pollAc = new AbortController();
+    const onOuterAbort = () => pollAc.abort();
+    outerSignal.addEventListener("abort", onOuterAbort, { once: true });
+    try {
+      return await fn(pollAc.signal);
+    } finally {
+      pollAc.abort();
+      outerSignal.removeEventListener("abort", onOuterAbort);
+    }
+  }
+
+  async function waitRelayWinner(params: {
+    activeRelay: ReturnType<typeof openRelayPhase>;
+    term: PaseoTerminalHandle;
+    signal: AbortSignal;
+    fallbackReason: TransferFallbackReason | undefined;
+    extraRedact: readonly string[] | undefined;
+  }): Promise<{ ch: FrameChannel; key: Buffer; transportKind: TransferTransportKind }> {
+    return raceWithAbortSignal(params.signal, pollSignal => Promise.race([
+      params.activeRelay.waitWinner(),
+      waitForWorkerResult(params.term, pollSignal, pollIntervalMs, 180_000).then(res => {
+        if (!res) {
+          throw new TransferError("TRANSFER_TRANSPORT_FAILED", "Remote worker exited before establishing relay channel.", params.fallbackReason, params.extraRedact);
+        }
+        throw new TransferError(asTransferErrorCode(res.code), res.reason ?? "Remote worker failed.", res.fallbackReason ?? params.fallbackReason, params.extraRedact);
+      }),
+    ]));
+  }
+
+  async function waitTunnelWinner(params: {
+    activeTunnel: Awaited<ReturnType<typeof openTunnelPhase>>;
+    term: PaseoTerminalHandle;
+    signal: AbortSignal;
+    fallbackReason: TransferFallbackReason | undefined;
+    extraRedact: readonly string[] | undefined;
+  }): Promise<{ ch: FrameChannel; key: Buffer; transportKind: TransferTransportKind } | "fallback"> {
+    return raceWithAbortSignal(params.signal, async pollSignal => {
+      const res = await Promise.race([
+        params.activeTunnel.waitWinner().then(w => ({ kind: "winner" as const, winner: w })),
+        waitForWorkerFallbackOrResult(params.term, 2, pollSignal, pollIntervalMs, 180_000).then(ev => ({ kind: "worker" as const, ev })),
+      ]);
+      if (res.kind === "winner") return res.winner;
+      if (res.ev?.kind === "fallback") return "fallback";
+      if (res.ev?.kind === "result") {
+        throw new TransferError(
+          asTransferErrorCode(res.ev.result.code),
+          res.ev.result.reason ?? "Remote worker failed.",
+          res.ev.result.fallbackReason ?? params.fallbackReason,
+          params.extraRedact,
+        );
+      }
+      throw new TransferError("TRANSFER_TIMEOUT", "Timed out waiting for tunnel handshake.", params.fallbackReason, params.extraRedact);
+    });
+  }
+
+  async function waitDirectPhase1(params: {
+    activeTcp: Awaited<ReturnType<typeof openTcpPhase>>;
+    term: PaseoTerminalHandle;
+    initialCanFallback: boolean;
+    signal: AbortSignal;
+    fallbackReason: TransferFallbackReason | undefined;
+    extraRedact: readonly string[] | undefined;
+  }): Promise<{ kind: "winner"; winner: { ch: FrameChannel; key: Buffer; transportKind: TransferTransportKind } } | { kind: "fallback"; reason: TransferFallbackReason }> {
+    return raceWithAbortSignal(params.signal, async pollSignal => {
+      const phase1 = await Promise.race([
+        params.activeTcp.waitWinner().then(w => ({ kind: "winner" as const, winner: w })),
+        params.initialCanFallback
+          ? waitForWorkerFallbackOrResult(params.term, 1, pollSignal, pollIntervalMs, 180_000).then(ev => ({ kind: "worker" as const, ev }))
+          : waitForWorkerResult(params.term, pollSignal, pollIntervalMs, 180_000).then(r => ({ kind: "worker" as const, ev: r ? { kind: "result" as const, result: r } : undefined })),
+      ]);
+      if (phase1.kind === "winner") return { kind: "winner", winner: phase1.winner };
+      if (phase1.ev?.kind === "result") {
+        throw new TransferError(asTransferErrorCode(phase1.ev.result.code), phase1.ev.result.reason ?? "Remote worker failed.", phase1.ev.result.fallbackReason, params.extraRedact);
+      }
+      if (phase1.ev?.kind === "fallback") return { kind: "fallback", reason: phase1.ev.reason };
+      throw new TransferError("TRANSFER_TIMEOUT", "Timed out waiting for direct transfer connection.", params.fallbackReason, params.extraRedact);
+    });
+  }
+
+  async function switchToRelayFallback(params: {
+    state: PushPullPhasesState;
+    term: PaseoTerminalHandle;
+    stage: number;
+    sessionId: string;
+    connectionId: string;
+    secret: Buffer;
+    effectiveRelayUrl: string;
+    signal: AbortSignal;
+    extraRedact: readonly string[] | undefined;
+  }): Promise<{ ch: FrameChannel; key: Buffer; transportKind: TransferTransportKind }> {
+    params.state.activeTunnel?.close();
+    params.state.activeTunnel = undefined;
+    if (!params.state.negotiatedFallbackReason) params.state.negotiatedFallbackReason = "TUNNEL_UNAVAILABLE";
+    params.state.activeRelay = openRelayPhase({
+      sessionId: params.sessionId,
+      connectionId: params.connectionId,
+      secret: params.secret,
+      relayUrl: params.effectiveRelayUrl,
+      signal: params.signal,
+    });
+    sendChunkedFallbackConfig(params.term, params.stage, { url: params.state.activeRelay.wsUrl, kind: "relay", canFallback: false });
+    return waitRelayWinner({
+      activeRelay: params.state.activeRelay,
+      term: params.term,
+      signal: params.signal,
+      fallbackReason: params.state.negotiatedFallbackReason,
+      extraRedact: params.extraRedact,
+    });
+  }
+
+  async function negotiateAfterDirectFallback(params: {
+    state: PushPullPhasesState;
+    term: PaseoTerminalHandle;
+    sessionId: string;
+    connectionId: string;
+    secret: Buffer;
+    config: TransferConfigStore;
+    effectiveRelayUrl: string;
+    signal: AbortSignal;
+    extraRedact: readonly string[] | undefined;
+  }): Promise<{ ch: FrameChannel; key: Buffer; transportKind: TransferTransportKind }> {
+    if (params.config.tunnelEnabled) {
+      let tunnelOpened = false;
+      try {
+        params.state.activeTunnel = await openTunnelPhase({
+          sessionId: params.sessionId,
+          connectionId: params.connectionId,
+          secret: params.secret,
+          config: params.config,
+          signal: params.signal,
+        });
+        sendChunkedFallbackConfig(params.term, 1, { url: params.state.activeTunnel.wsUrl, kind: "tunnel", canFallback: true });
+        tunnelOpened = true;
+      } catch {
+        params.state.activeTunnel?.close();
+        params.state.activeTunnel = undefined;
+        if (!params.state.negotiatedFallbackReason) params.state.negotiatedFallbackReason = "TUNNEL_UNAVAILABLE";
+      }
+      if (tunnelOpened && params.state.activeTunnel) {
+        const tw = await waitTunnelWinner({
+          activeTunnel: params.state.activeTunnel,
+          term: params.term,
+          signal: params.signal,
+          fallbackReason: params.state.negotiatedFallbackReason,
+          extraRedact: params.extraRedact,
+        });
+        if (tw !== "fallback") return tw;
+        return switchToRelayFallback({ ...params, stage: 2 });
+      }
+    }
+    return switchToRelayFallback({ ...params, stage: 1 });
+  }
+
+  async function negotiatePushPullWinner(params: {
+    state: PushPullPhasesState;
+    term: PaseoTerminalHandle;
+    sessionId: string;
+    connectionId: string;
+    secret: Buffer;
+    config: TransferConfigStore;
+    effectiveRelayUrl: string;
+    signal: AbortSignal;
+    extraRedact: readonly string[] | undefined;
+  }): Promise<{ ch: FrameChannel; key: Buffer; transportKind: TransferTransportKind }> {
+    if (params.state.activeTcp) {
+      const p1 = await waitDirectPhase1({
+        activeTcp: params.state.activeTcp,
+        term: params.term,
+        initialCanFallback: params.state.initialCanFallback,
+        signal: params.signal,
+        fallbackReason: params.state.negotiatedFallbackReason,
+        extraRedact: params.extraRedact,
+      });
+      if (p1.kind === "winner") return p1.winner;
+      params.state.negotiatedFallbackReason = p1.reason;
+      params.state.activeTcp.close();
+      params.state.activeTcp = undefined;
+      return negotiateAfterDirectFallback(params);
+    }
+    if (params.state.activeTunnel) {
+      const tw = await waitTunnelWinner({
+        activeTunnel: params.state.activeTunnel,
+        term: params.term,
+        signal: params.signal,
+        fallbackReason: params.state.negotiatedFallbackReason,
+        extraRedact: params.extraRedact,
+      });
+      if (tw !== "fallback") return tw;
+      return switchToRelayFallback({ ...params, stage: 2 });
+    }
+    if (params.state.activeRelay) {
+      return waitRelayWinner({
+        activeRelay: params.state.activeRelay,
+        term: params.term,
+        signal: params.signal,
+        fallbackReason: params.state.negotiatedFallbackReason,
+        extraRedact: params.extraRedact,
+      });
+    }
+    throw new TransferError("TRANSFER_TRANSPORT_FAILED", "No transport channel established.", params.state.negotiatedFallbackReason, params.extraRedact);
+  }
+
+  function buildPushPullWorkerConfig(params: {
+    transferId: string;
+    sessionId: string;
+    connectionId: string;
+    transferSecretB64: string;
+    mode: "push" | "pull";
+    remoteEndpoint: TransferEndpoint;
+    remoteRoot: string | undefined;
+    overwrite: boolean;
+    config: TransferConfigStore;
+    state: PushPullPhasesState;
+  }): Record<string, unknown> {
+    const cfg: Record<string, unknown> = {
+      transferId: params.transferId,
+      sessionId: params.sessionId,
+      connectionId: params.connectionId,
+      transferSecretB64: params.transferSecretB64,
+      role: "client",
+      ioMode: params.mode === "push" ? "receive" : "send",
+      scope: params.remoteEndpoint.scope,
+      relativePath: params.remoteEndpoint.relativePath,
+      overwrite: params.overwrite,
+      maxFileBytes: params.config.maxFileBytes,
+      chunkSize: params.config.chunkSize,
+      directCandidates: params.state.initialDirectCandidates,
+      directTimeoutMs: params.config.directTimeoutMs,
+    };
+    if (params.remoteRoot) cfg.rootPath = params.remoteRoot;
+    if (params.state.initialWsCandidate) cfg.wsCandidate = params.state.initialWsCandidate;
+    if (params.state.initialCanFallback) {
+      cfg.canFallback = true;
+      cfg.fallbackWaitTimeoutMs = Math.max(45_000, params.config.tunnelStartupTimeoutMs + 15_000);
+    }
+    if (params.state.negotiatedFallbackReason) cfg.fallbackReason = params.state.negotiatedFallbackReason;
+    return cfg;
+  }
+
+  async function executePushPullTransfer(params: {
+    mode: "push" | "pull";
+    transferId: string;
+    sessionId: string;
+    connectionId: string;
+    secret: Buffer;
+    transferSecretB64: string;
+    workerSource: string;
+    source: TransferEndpoint;
+    destination: TransferEndpoint;
+    srcProjectRoot: string | undefined;
+    dstProjectRoot: string | undefined;
+    localFileInfo: { rootReal: string; targetPath: string; partPath?: string; size?: number; fileName: string };
+    remoteHandles: Map<string, PaseoApi>;
+    createdWorkspaces: PaseoWorkspaceHandle[];
+    createdTerminals: PaseoTerminalHandle[];
+    overwrite: boolean;
+    config: TransferConfigStore;
+    transportMode: TransferTransportMode;
+    effectiveRelayUrl: string;
+    initialFallbackReason: TransferFallbackReason | undefined;
+    extraRedact: readonly string[] | undefined;
+    signal: AbortSignal;
+    patchReceipt: (patch: Partial<TransferReceipt>, opts?: { forceNotify?: boolean }) => Promise<TransferReceipt>;
+    registerCleanup: (state: PushPullPhasesState) => void;
+  }): Promise<TransferReceipt> {
+    const remoteId = params.mode === "push" ? params.destination.serverId : params.source.serverId;
+    const remoteEndpoint = params.mode === "push" ? params.destination : params.source;
+    const remoteRoot = params.mode === "push" ? params.dstProjectRoot : params.srcProjectRoot;
+    const remoteHandle = params.remoteHandles.get(remoteId)!;
+
+    const state = await initPushPullPhases({
+      transportMode: params.transportMode,
+      initialFallbackReason: params.initialFallbackReason,
+      sessionId: params.sessionId,
+      connectionId: params.connectionId,
+      secret: params.secret,
+      config: params.config,
+      effectiveRelayUrl: params.effectiveRelayUrl,
+      extraRedact: params.extraRedact,
+      signal: params.signal,
+    });
+    params.registerCleanup(state);
+
+    const wsInfo = await resolveWorkspaceForWorker(remoteHandle, remoteEndpoint, remoteRoot);
+    if (wsInfo.createdWorkspace) params.createdWorkspaces.push(wsInfo.createdWorkspace);
+    const term = await remoteHandle.terminals.create({
+      workspaceId: wsInfo.workspaceId,
+      cwd: wsInfo.cwd,
+      name: "agentmesh-xfer",
+      command: workerNodeCommand,
+      args: ["-e", params.workerSource],
+    });
+    params.createdTerminals.push(term);
+
+    await waitForWorkerReady(term, params.signal, pollIntervalMs);
+    sendChunkedWorkerConfig(term, buildPushPullWorkerConfig({
+      transferId: params.transferId,
+      sessionId: params.sessionId,
+      connectionId: params.connectionId,
+      transferSecretB64: params.transferSecretB64,
+      mode: params.mode,
+      remoteEndpoint,
+      remoteRoot,
+      overwrite: params.overwrite,
+      config: params.config,
+      state,
+    }));
+
+    const winner = await negotiatePushPullWinner({
+      state,
+      term,
+      sessionId: params.sessionId,
+      connectionId: params.connectionId,
+      secret: params.secret,
+      config: params.config,
+      effectiveRelayUrl: params.effectiveRelayUrl,
+      signal: params.signal,
+      extraRedact: params.extraRedact,
+    });
+
+    const transferStartedAt = now();
+    await params.patchReceipt(
+      {
+        state: "transferring",
+        transportKind: winner.transportKind,
+        ...(state.negotiatedFallbackReason ? { fallbackReason: state.negotiatedFallbackReason } : {}),
+      },
+      { forceNotify: true },
+    );
+
+    const onProgress = (bytes: number, total: number) => {
+      const elapsed = Math.max(0.001, (now() - transferStartedAt) / 1000);
+      void params.patchReceipt({ totalBytes: total, bytesTransferred: bytes, bytesPerSec: Math.round(bytes / elapsed) });
+    };
+    const result = params.mode === "push"
+      ? await runLocalSender({
+          ch: winner.ch,
+          key: winner.key,
+          sessionId: params.sessionId,
+          fileInfo: { targetPath: params.localFileInfo.targetPath, size: params.localFileInfo.size!, fileName: params.localFileInfo.fileName },
+          chunkSize: params.config.chunkSize,
+          signal: params.signal,
+          onProgress,
+        })
+      : await runLocalReceiver({
+          ch: winner.ch,
+          key: winner.key,
+          sessionId: params.sessionId,
+          fileInfo: { targetPath: params.localFileInfo.targetPath, partPath: params.localFileInfo.partPath! },
+          overwrite: params.overwrite,
+          maxFileBytes: params.config.maxFileBytes,
+          signal: params.signal,
+          onProgress,
+          onVerifying: () => { void params.patchReceipt({ state: "verifying" }, { forceNotify: true }); },
+        });
+
+    const workerRes = await waitForWorkerResult(term, params.signal, pollIntervalMs, 5_000).catch(() => undefined);
+    winner.ch.close();
+    const finalTs = now();
+    const elapsed = Math.max(0.001, (finalTs - transferStartedAt) / 1000);
+    const finalFallback = workerRes?.fallbackReason ?? state.negotiatedFallbackReason;
+    return params.patchReceipt(
+      {
+        state: "completed",
+        transportKind: workerRes?.transportKind ?? winner.transportKind,
+        ...(finalFallback ? { fallbackReason: finalFallback } : {}),
+        totalBytes: result.bytesTransferred,
+        bytesTransferred: result.bytesTransferred,
+        bytesPerSec: Math.round(result.bytesTransferred / elapsed),
+        sha256: result.sha256,
+        completedAt: finalTs,
+      },
+      { forceNotify: true },
+    );
+  }
+
+  async function resolveP2pRoomUrls(params: {
+    transportMode: TransferTransportMode;
+    config: TransferConfigStore;
+    sessionId: string;
+    connectionId: string;
+    effectiveRelayUrl: string;
+    extraRedact: readonly string[] | undefined;
+    signal: AbortSignal;
+  }): Promise<{
+    p2pKind: "tunnel" | "relay";
+    p2pFallbackReason: TransferFallbackReason;
+    serverWsUrl: string;
+    clientWsUrl: string;
+    roomTunnel?: Awaited<ReturnType<typeof openTunnelSession>>;
+  }> {
+    const relayFallback: TransferFallbackReason = params.transportMode === "relay-only" ? "POLICY_RELAY_ONLY" : "PEER_TO_PEER_RELAY_ONLY";
+    const relayUrls = {
+      p2pKind: "relay" as const,
+      p2pFallbackReason: relayFallback,
+      serverWsUrl: buildRelayRoleUrl(params.effectiveRelayUrl, params.sessionId, "server", params.connectionId),
+      clientWsUrl: buildRelayRoleUrl(params.effectiveRelayUrl, params.sessionId, "client", params.connectionId),
+    };
+    const wantTunnel = params.transportMode === "tunnel-only" || (params.transportMode === "auto" && params.config.tunnelEnabled);
+    if (!wantTunnel) return relayUrls;
+    try {
+      const roomTunnel = await openTunnelSession({
+        mode: "room",
+        sessionId: params.sessionId,
+        connectionId: params.connectionId,
+        config: params.config,
+        signal: params.signal,
+      });
+      return {
+        p2pKind: "tunnel",
+        p2pFallbackReason: params.transportMode === "tunnel-only" ? "POLICY_TUNNEL_ONLY" : "PEER_TO_PEER_TUNNEL",
+        serverWsUrl: buildTunnelRoomWsUrl(roomTunnel.baseWsUrl, roomTunnel.pathToken, params.sessionId, "server", params.connectionId),
+        clientWsUrl: buildTunnelRoomWsUrl(roomTunnel.baseWsUrl, roomTunnel.pathToken, params.sessionId, "client", params.connectionId),
+        roomTunnel,
+      };
+    } catch (err) {
+      if (params.transportMode === "tunnel-only") {
+        throw new TransferError(
+          "TRANSFER_TRANSPORT_FAILED",
+          err instanceof Error ? err.message : "cloudflared tunnel unavailable.",
+          "TUNNEL_UNAVAILABLE",
+          params.extraRedact,
+        );
+      }
+      return relayUrls;
+    }
+  }
+
+  function assertP2pWorkerOk(
+    res: WorkerResult | undefined,
+    fallbackMsg: string,
+    extraRedact: readonly string[] | undefined,
+  ): WorkerResult {
+    if (!res) throw new TransferError("TRANSFER_TRANSPORT_FAILED", fallbackMsg, undefined, extraRedact);
+    if (!res.ok) throw new TransferError(asTransferErrorCode(res.code), res.reason ?? fallbackMsg, undefined, extraRedact);
+    return res;
+  }
+
+  function verifyPeerToPeerResults(
+    srcRes: WorkerResult | undefined,
+    dstRes: WorkerResult | undefined,
+    aborted: boolean,
+    extraRedact: readonly string[] | undefined,
+  ): { bytes: number; sha256: string } {
+    if (aborted) throw new TransferError("TRANSFER_CANCELLED", "Transfer cancelled.");
+    const src = assertP2pWorkerOk(srcRes, "Source remote worker failed.", extraRedact);
+    const dst = assertP2pWorkerOk(dstRes, "Destination remote worker failed.", extraRedact);
+    if (!src.sha256 || src.sha256 !== dst.sha256) {
+      throw new TransferError("TRANSFER_INTEGRITY_MISMATCH", "Peer-to-peer SHA-256 mismatch.");
+    }
+    return { bytes: dst.bytesTransferred ?? src.bytesTransferred ?? 0, sha256: dst.sha256 };
+  }
+
+  async function executePeerToPeerTransfer(params: {
+    transferId: string;
+    sessionId: string;
+    connectionId: string;
+    transferSecretB64: string;
+    workerSource: string;
+    source: TransferEndpoint;
+    destination: TransferEndpoint;
+    srcProjectRoot: string | undefined;
+    dstProjectRoot: string | undefined;
+    remoteHandles: Map<string, PaseoApi>;
+    createdWorkspaces: PaseoWorkspaceHandle[];
+    createdTerminals: PaseoTerminalHandle[];
+    overwrite: boolean;
+    config: TransferConfigStore;
+    transportMode: TransferTransportMode;
+    effectiveRelayUrl: string;
+    extraRedact: readonly string[] | undefined;
+    signal: AbortSignal;
+    patchReceipt: (patch: Partial<TransferReceipt>, opts?: { forceNotify?: boolean }) => Promise<TransferReceipt>;
+    setRoomTunnel: (room: Awaited<ReturnType<typeof openTunnelSession>> | undefined) => void;
+  }): Promise<TransferReceipt> {
+    const p2p = await resolveP2pRoomUrls({
+      transportMode: params.transportMode,
+      config: params.config,
+      sessionId: params.sessionId,
+      connectionId: params.connectionId,
+      effectiveRelayUrl: params.effectiveRelayUrl,
+      extraRedact: params.extraRedact,
+      signal: params.signal,
+    });
+    params.setRoomTunnel(p2p.roomTunnel);
+
+    const srcHandle = params.remoteHandles.get(params.source.serverId)!;
+    const dstHandle = params.remoteHandles.get(params.destination.serverId)!;
+    const [srcWs, dstWs] = await Promise.all([
+      resolveWorkspaceForWorker(srcHandle, params.source, params.srcProjectRoot),
+      resolveWorkspaceForWorker(dstHandle, params.destination, params.dstProjectRoot),
+    ]);
+    if (srcWs.createdWorkspace) params.createdWorkspaces.push(srcWs.createdWorkspace);
+    if (dstWs.createdWorkspace) params.createdWorkspaces.push(dstWs.createdWorkspace);
+
+    const [srcTerm, dstTerm] = await Promise.all([
+      srcHandle.terminals.create({ workspaceId: srcWs.workspaceId, cwd: srcWs.cwd, name: "agentmesh-xfer", command: workerNodeCommand, args: ["-e", params.workerSource] }),
+      dstHandle.terminals.create({ workspaceId: dstWs.workspaceId, cwd: dstWs.cwd, name: "agentmesh-xfer", command: workerNodeCommand, args: ["-e", params.workerSource] }),
+    ]);
+    params.createdTerminals.push(srcTerm, dstTerm);
+    await Promise.all([
+      waitForWorkerReady(srcTerm, params.signal, pollIntervalMs),
+      waitForWorkerReady(dstTerm, params.signal, pollIntervalMs),
+    ]);
+
+    const sharedCfg = {
+      transferId: params.transferId,
+      sessionId: params.sessionId,
+      connectionId: params.connectionId,
+      transferSecretB64: params.transferSecretB64,
+      maxFileBytes: params.config.maxFileBytes,
+      chunkSize: params.config.chunkSize,
+      directCandidates: [],
+      directTimeoutMs: params.config.directTimeoutMs,
+      fallbackReason: p2p.p2pFallbackReason,
+    };
+    const srcCfg: Record<string, unknown> = {
+      ...sharedCfg,
+      role: "server",
+      ioMode: "send",
+      scope: params.source.scope,
+      relativePath: params.source.relativePath,
+      overwrite: false,
+      wsCandidate: { url: p2p.serverWsUrl, kind: p2p.p2pKind, canFallback: false },
+    };
+    if (params.srcProjectRoot) srcCfg.rootPath = params.srcProjectRoot;
+    const dstCfg: Record<string, unknown> = {
+      ...sharedCfg,
+      role: "client",
+      ioMode: "receive",
+      scope: params.destination.scope,
+      relativePath: params.destination.relativePath,
+      overwrite: params.overwrite,
+      wsCandidate: { url: p2p.clientWsUrl, kind: p2p.p2pKind, canFallback: false },
+    };
+    if (params.dstProjectRoot) dstCfg.rootPath = params.dstProjectRoot;
+    sendChunkedWorkerConfig(srcTerm, srcCfg);
+    sendChunkedWorkerConfig(dstTerm, dstCfg);
+
+    const transferStartedAt = now();
+    await params.patchReceipt(
+      { state: "transferring", transportKind: p2p.p2pKind, fallbackReason: p2p.p2pFallbackReason },
+      { forceNotify: true },
+    );
+
+    const [srcRes, dstRes] = await Promise.all([
+      waitForWorkerResult(srcTerm, params.signal, pollIntervalMs, 180_000),
+      waitForWorkerResult(dstTerm, params.signal, pollIntervalMs, 180_000),
+    ]);
+    const { bytes, sha256 } = verifyPeerToPeerResults(srcRes, dstRes, params.signal.aborted, params.extraRedact);
+    const finalTs = now();
+    const elapsed = Math.max(0.001, (finalTs - transferStartedAt) / 1000);
+    return params.patchReceipt(
+      {
+        state: "completed",
+        transportKind: p2p.p2pKind,
+        fallbackReason: p2p.p2pFallbackReason,
+        totalBytes: bytes,
+        bytesTransferred: bytes,
+        bytesPerSec: Math.round(bytes / elapsed),
+        sha256,
+        completedAt: finalTs,
+      },
+      { forceNotify: true },
+    );
+  }
+
+  const start: TransferService["start"] = async (rawInput, paseo) => {
+    const endpoints = normalizeStartEndpoints(rawInput);
+    if (!endpoints.ok) return endpoints;
+    const { source, destination } = endpoints;
+
+    const cfgRes = await resolveStartConfigAndReceipt(rawInput, source, destination);
+    if (!cfgRes.ok) return cfgRes;
+    if (cfgRes.reused) return cfgRes.response;
+    const { config, transportMode, idempotencyKey, digest } = cfgRes;
+
+    const dirRes = await resolveDirectoryAndRoutes(paseo, source, destination, transportMode);
+    if (!dirRes.ok) return dirRes;
+    const { selfServerId, srcIsSelf, dstIsSelf, mode, remoteIds } = dirRes;
+
+    const transferId = `xfer-${randomUUID().slice(0, 12)}`;
+    const prep = await openHandlesAndPrepareRoots({
+      paseo,
+      selfServerId,
+      source,
+      destination,
+      srcIsSelf,
+      dstIsSelf,
+      remoteIds,
+      overwrite: rawInput.overwrite,
+      maxFileBytes: config.maxFileBytes,
+      transferId,
+    });
+    if (!prep.ok) return prep;
+
+    const effectiveRelayUrl = options?.relayUrlOverride ?? config.relayUrl;
+    const extraRedact = config.tunnelHostname ? [config.tunnelHostname] : undefined;
     const createdAt = now();
     const initialFallbackReason: TransferFallbackReason | undefined =
       transportMode === "tunnel-only"
         ? "POLICY_TUNNEL_ONLY"
-        : transportMode === "relay-only"
-          ? "POLICY_RELAY_ONLY"
-          : undefined;
+        : (transportMode === "relay-only" ? "POLICY_RELAY_ONLY" : undefined);
     let currentReceipt: TransferReceipt = await saveReceipt({
       transferId,
       idempotencyKey,
-      normalizedConfigDigest: resolution.digest,
+      normalizedConfigDigest: digest,
       mode,
       source,
       destination,
@@ -1457,30 +2432,22 @@ export function registerTransfer(
       state: "preparing",
       transportMode,
       ...(initialFallbackReason ? { fallbackReason: initialFallbackReason } : {}),
-      ...(localFileInfo?.size !== undefined ? { totalBytes: localFileInfo.size } : {}),
+      ...(prep.localFileInfo?.size !== undefined ? { totalBytes: prep.localFileInfo.size } : {}),
       bytesTransferred: 0,
       createdAt,
       updatedAt: createdAt,
     });
 
     const abortController = new AbortController();
+    const createdWorkspaces: PaseoWorkspaceHandle[] = [];
+    const createdTerminals: PaseoTerminalHandle[] = [];
     let lastProgressAt = 0;
-    let transferStartedAt = 0;
 
-    const patchReceipt = async (
-      patch: Partial<TransferReceipt>,
-      opts?: { forceNotify?: boolean },
-    ): Promise<TransferReceipt> => {
+    const patchReceipt = async (patch: Partial<TransferReceipt>, opts?: { forceNotify?: boolean }): Promise<TransferReceipt> => {
       const ts = now();
-      currentReceipt = {
-        ...currentReceipt,
-        ...patch,
-        updatedAt: ts,
-      };
+      currentReceipt = { ...currentReceipt, ...patch, updatedAt: ts };
       const isProgress = !opts?.forceNotify && currentReceipt.state === "transferring";
-      if (isProgress && ts - lastProgressAt < PROGRESS_EMIT_INTERVAL_MS) {
-        return currentReceipt;
-      }
+      if (isProgress && ts - lastProgressAt < PROGRESS_EMIT_INTERVAL_MS) return currentReceipt;
       lastProgressAt = ts;
       return saveReceipt(currentReceipt);
     };
@@ -1491,560 +2458,71 @@ export function registerTransfer(
       const secret = randomBytes(32);
       const transferSecretB64 = secret.toString("base64");
       const workerSource = buildRemoteWorkerSource();
-      let activeTcp: Awaited<ReturnType<typeof openTcpPhase>> | undefined;
-      let activeTunnel: Awaited<ReturnType<typeof openTunnelPhase>> | undefined;
-      let activeRelay: ReturnType<typeof openRelayPhase> | undefined;
+      let pushPullState: PushPullPhasesState | undefined;
       let activeRoomTunnel: Awaited<ReturnType<typeof openTunnelSession>> | undefined;
 
       try {
         await patchReceipt({ state: "connecting" }, { forceNotify: true });
-
         if (mode === "push" || mode === "pull") {
-          const remoteId = mode === "push" ? destination.serverId : source.serverId;
-          const remoteEndpoint = mode === "push" ? destination : source;
-          const remoteRoot = mode === "push" ? dstProjectRoot : srcProjectRoot;
-          const remoteHandle = remoteHandles.get(remoteId)!;
-
-          let negotiatedFallbackReason: TransferFallbackReason | undefined = initialFallbackReason;
-          let initialDirectCandidates: DirectCandidate[] = [];
-          let initialWsCandidate: { url: string; kind: "tunnel" | "relay"; canFallback: boolean } | undefined;
-          let initialCanFallback = false;
-
-          if (transportMode === "direct-only") {
-            activeTcp = await openTcpPhase({
-              sessionId,
-              secret,
-              directTimeoutMs: config.directTimeoutMs,
-              signal: abortController.signal,
-            });
-            initialDirectCandidates = activeTcp.candidates;
-          } else if (transportMode === "tunnel-only") {
-            try {
-              activeTunnel = await openTunnelPhase({
-                sessionId,
-                connectionId,
-                secret,
-                config,
-                signal: abortController.signal,
-              });
-            } catch (err) {
-              throw new TransferError(
-                "TRANSFER_TRANSPORT_FAILED",
-                err instanceof Error ? err.message : "cloudflared tunnel unavailable.",
-                "TUNNEL_UNAVAILABLE",
-                extraRedact,
-              );
-            }
-            initialWsCandidate = { url: activeTunnel.wsUrl, kind: "tunnel", canFallback: false };
-            negotiatedFallbackReason = "POLICY_TUNNEL_ONLY";
-          } else if (transportMode === "relay-only") {
-            activeRelay = openRelayPhase({
-              sessionId,
-              connectionId,
-              secret,
-              relayUrl: effectiveRelayUrl,
-              signal: abortController.signal,
-            });
-            initialWsCandidate = { url: activeRelay.wsUrl, kind: "relay", canFallback: false };
-            negotiatedFallbackReason = "POLICY_RELAY_ONLY";
-          } else {
-            // auto: Priority 1 Direct/Tailscale -> Priority 2 Tunnel (lazy) -> Priority 3 Relay (lazy)
-            activeTcp = await openTcpPhase({
-              sessionId,
-              secret,
-              directTimeoutMs: config.directTimeoutMs,
-              signal: abortController.signal,
-            });
-            if (activeTcp.candidates.length > 0) {
-              initialDirectCandidates = activeTcp.candidates;
-              initialCanFallback = true;
-            } else {
-              activeTcp.close();
-              activeTcp = undefined;
-              negotiatedFallbackReason = "DIRECT_UNREACHABLE";
-              if (config.tunnelEnabled) {
-                try {
-                  activeTunnel = await openTunnelPhase({
-                    sessionId,
-                    connectionId,
-                    secret,
-                    config,
-                    signal: abortController.signal,
-                  });
-                  initialWsCandidate = { url: activeTunnel.wsUrl, kind: "tunnel", canFallback: true };
-                } catch {
-                  negotiatedFallbackReason = "TUNNEL_UNAVAILABLE";
-                }
-              }
-              if (!initialWsCandidate) {
-                activeRelay = openRelayPhase({
-                  sessionId,
-                  connectionId,
-                  secret,
-                  relayUrl: effectiveRelayUrl,
-                  signal: abortController.signal,
-                });
-                initialWsCandidate = { url: activeRelay.wsUrl, kind: "relay", canFallback: false };
-                if (!negotiatedFallbackReason) negotiatedFallbackReason = "TUNNEL_UNAVAILABLE";
-              }
-            }
-          }
-
-          const wsInfo = await resolveWorkspaceForWorker(remoteHandle, remoteEndpoint, remoteRoot);
-          if (wsInfo.createdWorkspace) createdWorkspaces.push(wsInfo.createdWorkspace);
-
-          const term = await remoteHandle.terminals.create({
-            workspaceId: wsInfo.workspaceId,
-            cwd: wsInfo.cwd,
-            name: "agentmesh-xfer",
-            command: workerNodeCommand,
-            args: ["-e", workerSource],
-          });
-          createdTerminals.push(term);
-
-          await waitForWorkerReady(term, abortController.signal, pollIntervalMs);
-          sendChunkedWorkerConfig(term, {
+          return await executePushPullTransfer({
+            mode,
             transferId,
             sessionId,
             connectionId,
+            secret,
             transferSecretB64,
-            role: "client",
-            ioMode: mode === "push" ? "receive" : "send",
-            scope: remoteEndpoint.scope,
-            ...(remoteRoot ? { rootPath: remoteRoot } : {}),
-            relativePath: remoteEndpoint.relativePath,
+            workerSource,
+            source,
+            destination,
+            srcProjectRoot: prep.srcProjectRoot,
+            dstProjectRoot: prep.dstProjectRoot,
+            localFileInfo: prep.localFileInfo!,
+            remoteHandles: prep.remoteHandles,
+            createdWorkspaces,
+            createdTerminals,
             overwrite: rawInput.overwrite,
-            maxFileBytes: config.maxFileBytes,
-            chunkSize: config.chunkSize,
-            directCandidates: initialDirectCandidates,
-            directTimeoutMs: config.directTimeoutMs,
-            ...(initialWsCandidate ? { wsCandidate: initialWsCandidate } : {}),
-            ...(initialCanFallback ? { canFallback: true, fallbackWaitTimeoutMs: Math.max(45_000, config.tunnelStartupTimeoutMs + 15_000) } : {}),
-            ...(negotiatedFallbackReason ? { fallbackReason: negotiatedFallbackReason } : {}),
+            config,
+            transportMode,
+            effectiveRelayUrl,
+            initialFallbackReason,
+            extraRedact,
+            signal: abortController.signal,
+            patchReceipt,
+            registerCleanup: s => { pushPullState = s; },
           });
-
-          const waitRelayWinner = async (): Promise<{ ch: FrameChannel; key: Buffer; transportKind: TransferTransportKind }> => {
-            const pollAc = new AbortController();
-            const onOuterAbort = () => pollAc.abort();
-            abortController.signal.addEventListener("abort", onOuterAbort, { once: true });
-            try {
-              const relayWinnerPromise = activeRelay!.waitWinner();
-              const earlyExitPromise = waitForWorkerResult(term, pollAc.signal, pollIntervalMs, 180_000).then(res => {
-                if (!res) {
-                  throw new TransferError("TRANSFER_TRANSPORT_FAILED", "Remote worker exited before establishing relay channel.", negotiatedFallbackReason, extraRedact);
-                }
-                throw new TransferError(asTransferErrorCode(res.code), res.reason ?? "Remote worker failed.", res.fallbackReason ?? negotiatedFallbackReason, extraRedact);
-              });
-              return await Promise.race([relayWinnerPromise, earlyExitPromise]);
-            } finally {
-              pollAc.abort();
-              abortController.signal.removeEventListener("abort", onOuterAbort);
-            }
-          };
-
-          const waitTunnelWinner = async (): Promise<{ ch: FrameChannel; key: Buffer; transportKind: TransferTransportKind } | "fallback"> => {
-            const pollAc = new AbortController();
-            const onOuterAbort = () => pollAc.abort();
-            abortController.signal.addEventListener("abort", onOuterAbort, { once: true });
-            try {
-              const res = await Promise.race([
-                activeTunnel!.waitWinner().then(w => ({ kind: "winner" as const, winner: w })),
-                waitForWorkerFallbackOrResult(term, 2, pollAc.signal, pollIntervalMs, 180_000).then(ev => ({ kind: "worker" as const, ev })),
-              ]);
-              if (res.kind === "winner") return res.winner;
-              if (res.ev?.kind === "fallback") return "fallback";
-              if (res.ev?.kind === "result") {
-                throw new TransferError(
-                  asTransferErrorCode(res.ev.result.code),
-                  res.ev.result.reason ?? "Remote worker failed.",
-                  res.ev.result.fallbackReason ?? negotiatedFallbackReason,
-                  extraRedact,
-                );
-              }
-              throw new TransferError("TRANSFER_TIMEOUT", "Timed out waiting for tunnel handshake.", negotiatedFallbackReason, extraRedact);
-            } finally {
-              pollAc.abort();
-              abortController.signal.removeEventListener("abort", onOuterAbort);
-            }
-          };
-
-          let winner: { ch: FrameChannel; key: Buffer; transportKind: TransferTransportKind } | undefined;
-
-          if (activeTcp) {
-            const pollAc = new AbortController();
-            const onOuterAbort = () => pollAc.abort();
-            abortController.signal.addEventListener("abort", onOuterAbort, { once: true });
-            try {
-              const phase1 = await Promise.race([
-                activeTcp.waitWinner().then(w => ({ kind: "winner" as const, winner: w })),
-                initialCanFallback
-                  ? waitForWorkerFallbackOrResult(term, 1, pollAc.signal, pollIntervalMs, 180_000).then(ev => ({ kind: "worker" as const, ev }))
-                  : waitForWorkerResult(term, pollAc.signal, pollIntervalMs, 180_000).then(r => ({ kind: "worker" as const, ev: r ? { kind: "result" as const, result: r } : undefined })),
-              ]);
-              if (phase1.kind === "winner") {
-                winner = phase1.winner;
-              } else if (phase1.ev?.kind === "result") {
-                throw new TransferError(
-                  asTransferErrorCode(phase1.ev.result.code),
-                  phase1.ev.result.reason ?? "Remote worker failed.",
-                  phase1.ev.result.fallbackReason,
-                  extraRedact,
-                );
-              } else if (phase1.ev?.kind === "fallback") {
-                negotiatedFallbackReason = phase1.ev.reason;
-                activeTcp.close();
-                activeTcp = undefined;
-              } else {
-                throw new TransferError("TRANSFER_TIMEOUT", "Timed out waiting for direct transfer connection.", negotiatedFallbackReason, extraRedact);
-              }
-            } finally {
-              pollAc.abort();
-              abortController.signal.removeEventListener("abort", onOuterAbort);
-            }
-
-            if (!winner) {
-              // Phase 2: try ephemeral cloudflared Tunnel first if enabled
-              let tunnelSentStage1 = false;
-              if (config.tunnelEnabled) {
-                try {
-                  activeTunnel = await openTunnelPhase({
-                    sessionId,
-                    connectionId,
-                    secret,
-                    config,
-                    signal: abortController.signal,
-                  });
-                  sendChunkedFallbackConfig(term, 1, {
-                    url: activeTunnel.wsUrl,
-                    kind: "tunnel",
-                    canFallback: true,
-                  });
-                  tunnelSentStage1 = true;
-                } catch {
-                  activeTunnel?.close();
-                  activeTunnel = undefined;
-                  if (!negotiatedFallbackReason) negotiatedFallbackReason = "TUNNEL_UNAVAILABLE";
-                }
-              }
-
-              if (tunnelSentStage1 && activeTunnel) {
-                const tw = await waitTunnelWinner();
-                if (tw !== "fallback") {
-                  winner = tw;
-                } else {
-                  activeTunnel.close();
-                  activeTunnel = undefined;
-                  if (!negotiatedFallbackReason) negotiatedFallbackReason = "TUNNEL_UNAVAILABLE";
-                  activeRelay = openRelayPhase({
-                    sessionId,
-                    connectionId,
-                    secret,
-                    relayUrl: effectiveRelayUrl,
-                    signal: abortController.signal,
-                  });
-                  sendChunkedFallbackConfig(term, 2, {
-                    url: activeRelay.wsUrl,
-                    kind: "relay",
-                    canFallback: false,
-                  });
-                  winner = await waitRelayWinner();
-                }
-              } else {
-                activeRelay = openRelayPhase({
-                  sessionId,
-                  connectionId,
-                  secret,
-                  relayUrl: effectiveRelayUrl,
-                  signal: abortController.signal,
-                });
-                sendChunkedFallbackConfig(term, 1, {
-                  url: activeRelay.wsUrl,
-                  kind: "relay",
-                  canFallback: false,
-                });
-                winner = await waitRelayWinner();
-              }
-            }
-          } else if (activeTunnel) {
-            const tw = await waitTunnelWinner();
-            if (tw !== "fallback") {
-              winner = tw;
-            } else {
-              activeTunnel.close();
-              activeTunnel = undefined;
-              if (!negotiatedFallbackReason) negotiatedFallbackReason = "TUNNEL_UNAVAILABLE";
-              activeRelay = openRelayPhase({
-                sessionId,
-                connectionId,
-                secret,
-                relayUrl: effectiveRelayUrl,
-                signal: abortController.signal,
-              });
-              sendChunkedFallbackConfig(term, 2, {
-                url: activeRelay.wsUrl,
-                kind: "relay",
-                canFallback: false,
-              });
-              winner = await waitRelayWinner();
-            }
-          } else if (activeRelay) {
-            winner = await waitRelayWinner();
-          }
-
-          if (!winner) {
-            throw new TransferError("TRANSFER_TRANSPORT_FAILED", "No transport channel established.", negotiatedFallbackReason, extraRedact);
-          }
-
-          transferStartedAt = now();
-          await patchReceipt(
-            {
-              state: "transferring",
-              transportKind: winner.transportKind,
-              ...(negotiatedFallbackReason ? { fallbackReason: negotiatedFallbackReason } : {}),
-            },
-            { forceNotify: true },
-          );
-
-          const result = mode === "push"
-            ? await runLocalSender({
-                ch: winner.ch,
-                key: winner.key,
-                sessionId,
-                fileInfo: {
-                  targetPath: localFileInfo!.targetPath,
-                  size: localFileInfo!.size!,
-                  fileName: localFileInfo!.fileName,
-                },
-                chunkSize: config.chunkSize,
-                signal: abortController.signal,
-                onProgress: (bytes, total) => {
-                  const elapsed = Math.max(0.001, (now() - transferStartedAt) / 1000);
-                  void patchReceipt({
-                    totalBytes: total,
-                    bytesTransferred: bytes,
-                    bytesPerSec: Math.round(bytes / elapsed),
-                  });
-                },
-              })
-            : await runLocalReceiver({
-                ch: winner.ch,
-                key: winner.key,
-                sessionId,
-                fileInfo: {
-                  targetPath: localFileInfo!.targetPath,
-                  partPath: localFileInfo!.partPath!,
-                },
-                overwrite: rawInput.overwrite,
-                maxFileBytes: config.maxFileBytes,
-                signal: abortController.signal,
-                onProgress: (bytes, total) => {
-                  const elapsed = Math.max(0.001, (now() - transferStartedAt) / 1000);
-                  void patchReceipt({
-                    totalBytes: total,
-                    bytesTransferred: bytes,
-                    bytesPerSec: Math.round(bytes / elapsed),
-                  });
-                },
-                onVerifying: () => {
-                  void patchReceipt({ state: "verifying" }, { forceNotify: true });
-                },
-              });
-
-          const workerRes = await waitForWorkerResult(term, abortController.signal, pollIntervalMs, 5_000).catch(() => undefined);
-          winner.ch.close();
-          const finalTs = now();
-          const elapsed = Math.max(0.001, (finalTs - transferStartedAt) / 1000);
-          const finalFallback = workerRes?.fallbackReason ?? negotiatedFallbackReason;
-          return await patchReceipt(
-            {
-              state: "completed",
-              transportKind: workerRes?.transportKind ?? winner.transportKind,
-              ...(finalFallback ? { fallbackReason: finalFallback } : {}),
-              totalBytes: result.bytesTransferred,
-              bytesTransferred: result.bytesTransferred,
-              bytesPerSec: Math.round(result.bytesTransferred / elapsed),
-              sha256: result.sha256,
-              completedAt: finalTs,
-            },
-            { forceNotify: true },
-          );
         }
-
-        // Peer-to-peer (remoteA -> remoteB): prefer coordinator ephemeral Tunnel Room in auto/tunnel-only, else Relay.
-        let p2pKind: "tunnel" | "relay" = "relay";
-        let p2pFallbackReason: TransferFallbackReason = transportMode === "relay-only" ? "POLICY_RELAY_ONLY" : "PEER_TO_PEER_RELAY_ONLY";
-        let serverWsUrl: string;
-        let clientWsUrl: string;
-
-        if (transportMode === "tunnel-only" || (transportMode === "auto" && config.tunnelEnabled)) {
-          try {
-            activeRoomTunnel = await openTunnelSession({
-              mode: "room",
-              sessionId,
-              connectionId,
-              config,
-              signal: abortController.signal,
-            });
-            p2pKind = "tunnel";
-            p2pFallbackReason = transportMode === "tunnel-only" ? "POLICY_TUNNEL_ONLY" : "PEER_TO_PEER_TUNNEL";
-            serverWsUrl = buildTunnelRoomWsUrl(activeRoomTunnel.baseWsUrl, activeRoomTunnel.pathToken, sessionId, "server", connectionId);
-            clientWsUrl = buildTunnelRoomWsUrl(activeRoomTunnel.baseWsUrl, activeRoomTunnel.pathToken, sessionId, "client", connectionId);
-          } catch (err) {
-            if (transportMode === "tunnel-only") {
-              throw new TransferError(
-                "TRANSFER_TRANSPORT_FAILED",
-                err instanceof Error ? err.message : "cloudflared tunnel unavailable.",
-                "TUNNEL_UNAVAILABLE",
-                extraRedact,
-              );
-            }
-            serverWsUrl = buildRelayRoleUrl(effectiveRelayUrl, sessionId, "server", connectionId);
-            clientWsUrl = buildRelayRoleUrl(effectiveRelayUrl, sessionId, "client", connectionId);
-          }
-        } else {
-          serverWsUrl = buildRelayRoleUrl(effectiveRelayUrl, sessionId, "server", connectionId);
-          clientWsUrl = buildRelayRoleUrl(effectiveRelayUrl, sessionId, "client", connectionId);
-        }
-
-        const srcHandle = remoteHandles.get(source.serverId)!;
-        const dstHandle = remoteHandles.get(destination.serverId)!;
-        const [srcWs, dstWs] = await Promise.all([
-          resolveWorkspaceForWorker(srcHandle, source, srcProjectRoot),
-          resolveWorkspaceForWorker(dstHandle, destination, dstProjectRoot),
-        ]);
-        if (srcWs.createdWorkspace) createdWorkspaces.push(srcWs.createdWorkspace);
-        if (dstWs.createdWorkspace) createdWorkspaces.push(dstWs.createdWorkspace);
-
-        const [srcTerm, dstTerm] = await Promise.all([
-          srcHandle.terminals.create({
-            workspaceId: srcWs.workspaceId,
-            cwd: srcWs.cwd,
-            name: "agentmesh-xfer",
-            command: workerNodeCommand,
-            args: ["-e", workerSource],
-          }),
-          dstHandle.terminals.create({
-            workspaceId: dstWs.workspaceId,
-            cwd: dstWs.cwd,
-            name: "agentmesh-xfer",
-            command: workerNodeCommand,
-            args: ["-e", workerSource],
-          }),
-        ]);
-        createdTerminals.push(srcTerm, dstTerm);
-
-        await Promise.all([
-          waitForWorkerReady(srcTerm, abortController.signal, pollIntervalMs),
-          waitForWorkerReady(dstTerm, abortController.signal, pollIntervalMs),
-        ]);
-
-        sendChunkedWorkerConfig(srcTerm, {
+        return await executePeerToPeerTransfer({
           transferId,
           sessionId,
           connectionId,
           transferSecretB64,
-          role: "server",
-          ioMode: "send",
-          scope: source.scope,
-          ...(srcProjectRoot ? { rootPath: srcProjectRoot } : {}),
-          relativePath: source.relativePath,
-          overwrite: false,
-          maxFileBytes: config.maxFileBytes,
-          chunkSize: config.chunkSize,
-          directCandidates: [],
-          directTimeoutMs: config.directTimeoutMs,
-          wsCandidate: { url: serverWsUrl, kind: p2pKind, canFallback: false },
-          fallbackReason: p2pFallbackReason,
-        });
-        sendChunkedWorkerConfig(dstTerm, {
-          transferId,
-          sessionId,
-          connectionId,
-          transferSecretB64,
-          role: "client",
-          ioMode: "receive",
-          scope: destination.scope,
-          ...(dstProjectRoot ? { rootPath: dstProjectRoot } : {}),
-          relativePath: destination.relativePath,
+          workerSource,
+          source,
+          destination,
+          srcProjectRoot: prep.srcProjectRoot,
+          dstProjectRoot: prep.dstProjectRoot,
+          remoteHandles: prep.remoteHandles,
+          createdWorkspaces,
+          createdTerminals,
           overwrite: rawInput.overwrite,
-          maxFileBytes: config.maxFileBytes,
-          chunkSize: config.chunkSize,
-          directCandidates: [],
-          directTimeoutMs: config.directTimeoutMs,
-          wsCandidate: { url: clientWsUrl, kind: p2pKind, canFallback: false },
-          fallbackReason: p2pFallbackReason,
+          config,
+          transportMode,
+          effectiveRelayUrl,
+          extraRedact,
+          signal: abortController.signal,
+          patchReceipt,
+          setRoomTunnel: r => { activeRoomTunnel = r; },
         });
-
-        transferStartedAt = now();
-        await patchReceipt(
-          { state: "transferring", transportKind: p2pKind, fallbackReason: p2pFallbackReason },
-          { forceNotify: true },
-        );
-
-        const [srcRes, dstRes] = await Promise.all([
-          waitForWorkerResult(srcTerm, abortController.signal, pollIntervalMs, 180_000),
-          waitForWorkerResult(dstTerm, abortController.signal, pollIntervalMs, 180_000),
-        ]);
-        if (abortController.signal.aborted) {
-          throw new TransferError("TRANSFER_CANCELLED", "Transfer cancelled.");
-        }
-        if (!srcRes || !srcRes.ok) {
-          throw new TransferError(asTransferErrorCode(srcRes?.code), srcRes?.reason ?? "Source remote worker failed.", undefined, extraRedact);
-        }
-        if (!dstRes || !dstRes.ok) {
-          throw new TransferError(asTransferErrorCode(dstRes?.code), dstRes?.reason ?? "Destination remote worker failed.", undefined, extraRedact);
-        }
-        if (!srcRes.sha256 || srcRes.sha256 !== dstRes.sha256) {
-          throw new TransferError("TRANSFER_INTEGRITY_MISMATCH", "Peer-to-peer SHA-256 mismatch.");
-        }
-        const finalTs = now();
-        const bytes = dstRes.bytesTransferred ?? srcRes.bytesTransferred ?? 0;
-        const elapsed = Math.max(0.001, (finalTs - transferStartedAt) / 1000);
-        return await patchReceipt(
-          {
-            state: "completed",
-            transportKind: p2pKind,
-            fallbackReason: p2pFallbackReason,
-            totalBytes: bytes,
-            bytesTransferred: bytes,
-            bytesPerSec: Math.round(bytes / elapsed),
-            sha256: dstRes.sha256,
-            completedAt: finalTs,
-          },
-          { forceNotify: true },
-        );
       } catch (err) {
-        const isCancel = abortController.signal.aborted || (err instanceof TransferError && err.errorCode === "TRANSFER_CANCELLED");
-        const state: TransferState = isCancel ? "cancelled" : "failed";
-        const errorCode: TransferErrorCode = isCancel
-          ? "TRANSFER_CANCELLED"
-          : err instanceof TransferError
-            ? err.errorCode
-            : "TRANSFER_TRANSPORT_FAILED";
-        const fallbackReason = err instanceof TransferError ? err.fallbackReason : undefined;
-        return await patchReceipt(
-          {
-            state,
-            errorCode,
-            errorSummary: sanitizeTransferErrorText(err, extraRedact),
-            ...(fallbackReason ? { fallbackReason } : {}),
-          },
-          { forceNotify: true },
-        );
+        return await patchReceipt(buildTransferFailurePatch(err, abortController.signal.aborted, extraRedact), { forceNotify: true });
       } finally {
-        activeTcp?.close();
-        activeTunnel?.close();
-        activeRelay?.close();
+        pushPullState?.activeTcp?.close();
+        pushPullState?.activeTunnel?.close();
+        pushPullState?.activeRelay?.close();
         activeRoomTunnel?.close();
-        for (const term of createdTerminals) {
-          await Promise.resolve(term.kill()).catch(() => {});
-        }
-        for (const ws of createdWorkspaces) {
-          await Promise.resolve(ws.archive()).catch(() => {});
-        }
-        for (const handle of remoteHandles.values()) {
-          await disposeRemote(handle);
-        }
+        for (const term of createdTerminals) await Promise.resolve(term.kill()).catch(() => {});
+        for (const ws of createdWorkspaces) await Promise.resolve(ws.archive()).catch(() => {});
+        for (const handle of prep.remoteHandles.values()) await disposeRemote(handle);
         active.delete(transferId);
       }
     })();
@@ -2059,52 +2537,7 @@ export function registerTransfer(
       },
     };
     active.set(transferId, handle);
-
-    if (!rawInput.waitForCompletion) {
-      return {
-        ok: true as const,
-        reused: false,
-        completed: false,
-        trustBoundary: "host-level-guardrail" as const,
-        receipt: toReceiptView(currentReceipt),
-      };
-    }
-
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const waited = await Promise.race([
-      run.then(receipt => ({ settled: true as const, receipt })),
-      new Promise<{ settled: false }>(resolve => {
-        timer = setTimeout(() => resolve({ settled: false }), rawInput.waitTimeoutMs);
-        timer.unref?.();
-      }),
-    ]);
-    if (timer) clearTimeout(timer);
-
-    if (waited.settled) {
-      if (waited.receipt.state === "completed") {
-        return {
-          ok: true as const,
-          reused: false,
-          completed: true,
-          trustBoundary: "host-level-guardrail" as const,
-          receipt: toReceiptView(waited.receipt),
-        };
-      }
-      return {
-        ok: false as const,
-        errorCode: waited.receipt.errorCode ?? "TRANSFER_TRANSPORT_FAILED",
-        reason: waited.receipt.errorSummary ?? "Transfer did not complete.",
-        receipt: toReceiptView(waited.receipt),
-      };
-    }
-
-    return {
-      ok: true as const,
-      reused: false,
-      completed: false,
-      trustBoundary: "host-level-guardrail" as const,
-      receipt: toReceiptView(currentReceipt),
-    };
+    return awaitTransferSettlement(run, () => currentReceipt, rawInput.waitForCompletion, rawInput.waitTimeoutMs);
   };
 
   const status: TransferService["status"] = async input => {
@@ -2158,71 +2591,11 @@ export function registerTransfer(
       if (input.action === "get") {
         return { ok: true as const, config: toConfigView(await loadConfig()) };
       }
-      const current = await loadConfig();
-      const nextRelay = input.patch.relayUrl !== undefined ? validateRelayUrl(input.patch.relayUrl) : undefined;
-      if (nextRelay && !nextRelay.ok) {
-        return { ok: false as const, errorCode: "TRANSFER_CONFIG_INVALID" as const, reason: nextRelay.reason };
+      const patched = applyTransferConfigPatch(await loadConfig(), input.patch);
+      if (!patched.ok) {
+        return { ok: false as const, errorCode: "TRANSFER_CONFIG_INVALID" as const, reason: patched.reason };
       }
-
-      let nextTunnelName = current.tunnelName;
-      if (input.patch.tunnelName !== undefined) {
-        if (input.patch.tunnelName === null || input.patch.tunnelName.trim() === "") {
-          nextTunnelName = undefined;
-        } else {
-          const check = validateTunnelName(input.patch.tunnelName);
-          if (!check.ok) {
-            return { ok: false as const, errorCode: "TRANSFER_CONFIG_INVALID" as const, reason: check.reason };
-          }
-          nextTunnelName = check.name;
-        }
-      }
-
-      let nextTunnelHostname = current.tunnelHostname;
-      if (input.patch.tunnelHostname !== undefined) {
-        if (input.patch.tunnelHostname === null || input.patch.tunnelHostname.trim() === "") {
-          nextTunnelHostname = undefined;
-        } else {
-          const check = validateTunnelHostname(input.patch.tunnelHostname);
-          if (!check.ok) {
-            return { ok: false as const, errorCode: "TRANSFER_CONFIG_INVALID" as const, reason: check.reason };
-          }
-          nextTunnelHostname = check.hostname;
-        }
-      }
-
-      if ((nextTunnelName !== undefined) !== (nextTunnelHostname !== undefined)) {
-        return {
-          ok: false as const,
-          errorCode: "TRANSFER_CONFIG_INVALID" as const,
-          reason: "Named tunnel configuration requires both tunnelName and tunnelHostname.",
-        };
-      }
-
-      const nameChanged = nextTunnelName !== current.tunnelName;
-      const hostChanged = nextTunnelHostname !== current.tunnelHostname;
-      const keepManaged =
-        current.tunnelManaged &&
-        Boolean(current.tunnelId) &&
-        !nameChanged &&
-        !hostChanged &&
-        nextTunnelName !== undefined &&
-        nextTunnelHostname !== undefined;
-
-      const next = await saveConfig({
-        version: TRANSFER_CONFIG_VERSION,
-        transportMode: input.patch.transportMode ?? current.transportMode,
-        relayUrl: nextRelay?.ok ? nextRelay.url : current.relayUrl,
-        directTimeoutMs: input.patch.directTimeoutMs ?? current.directTimeoutMs,
-        maxFileBytes: input.patch.maxFileBytes ?? current.maxFileBytes,
-        chunkSize: current.chunkSize,
-        tunnelEnabled: input.patch.tunnelEnabled ?? current.tunnelEnabled,
-        tunnelProtocol: input.patch.tunnelProtocol ?? current.tunnelProtocol,
-        tunnelStartupTimeoutMs: input.patch.tunnelStartupTimeoutMs ?? current.tunnelStartupTimeoutMs,
-        tunnelManaged: keepManaged,
-        ...(keepManaged && current.tunnelId ? { tunnelId: current.tunnelId } : {}),
-        ...(nextTunnelName !== undefined ? { tunnelName: nextTunnelName } : {}),
-        ...(nextTunnelHostname !== undefined ? { tunnelHostname: nextTunnelHostname } : {}),
-      });
+      const next = await saveConfig(patched.next);
       return { ok: true as const, config: toConfigView(next) };
     } catch {
       return { ok: false as const, errorCode: "TRANSFER_CONFIG_INVALID" as const, reason: "Transfer configuration is invalid or unreadable." };
@@ -2252,108 +2625,98 @@ export function registerTransfer(
     };
   }
 
+  async function handleStartAuthSetup(current: TransferConfigStore) {
+    const auth = await setup.startAuth();
+    const setupStatus = await buildSetupStatus(current);
+    if (auth.status === "failed") {
+      return {
+        ok: false as const,
+        errorCode: "TRANSFER_TRANSPORT_FAILED" as const,
+        reason: auth.authError ?? "Cloudflare authorization failed to start.",
+        status: setupStatus,
+      };
+    }
+    return {
+      ok: true as const,
+      status: setupStatus,
+      message: auth.status === "authorized"
+        ? "Cloudflare authorization already active."
+        : "Open the authorization link in your browser to authorize a zone.",
+    };
+  }
+
+  async function handleProvisionTunnelSetup(
+    input: Extract<z.output<typeof transferTunnelSetupRpc.input>, { action: "provision" }>,
+    current: TransferConfigStore,
+  ) {
+    const hostCheck = validateTunnelHostname(input.tunnelHostname);
+    if (!hostCheck.ok) {
+      return { ok: false as const, errorCode: "TRANSFER_CONFIG_INVALID" as const, reason: hostCheck.reason, status: await buildSetupStatus(current) };
+    }
+    const nameCheck = validateTunnelName(input.tunnelName);
+    if (!nameCheck.ok) {
+      return { ok: false as const, errorCode: "TRANSFER_CONFIG_INVALID" as const, reason: nameCheck.reason, status: await buildSetupStatus(current) };
+    }
+    const created = await setup.provisionManagedTunnel({
+      tunnelHostname: hostCheck.hostname,
+      tunnelName: nameCheck.name,
+      overwriteDns: input.overwriteDns,
+    });
+    const next = await saveConfig({
+      ...current,
+      version: TRANSFER_CONFIG_VERSION,
+      tunnelEnabled: true,
+      tunnelManaged: true,
+      tunnelId: created.tunnelId,
+      tunnelName: created.tunnelName,
+      tunnelHostname: created.tunnelHostname,
+    });
+    return { ok: true as const, status: await buildSetupStatus(next), message: "Managed named tunnel created and bound." };
+  }
+
+  async function handleDisconnectTunnelSetup(current: TransferConfigStore) {
+    await setup.disconnectManagedAuth();
+    const wasManaged = current.tunnelManaged;
+    const next = await saveConfig({
+      version: TRANSFER_CONFIG_VERSION,
+      transportMode: current.transportMode,
+      relayUrl: current.relayUrl,
+      directTimeoutMs: current.directTimeoutMs,
+      maxFileBytes: current.maxFileBytes,
+      chunkSize: current.chunkSize,
+      tunnelEnabled: current.tunnelEnabled,
+      tunnelProtocol: current.tunnelProtocol,
+      tunnelStartupTimeoutMs: current.tunnelStartupTimeoutMs,
+      tunnelManaged: false,
+      ...(!wasManaged && current.tunnelName ? { tunnelName: current.tunnelName } : {}),
+      ...(!wasManaged && current.tunnelHostname ? { tunnelHostname: current.tunnelHostname } : {}),
+    });
+    return { ok: true as const, status: await buildSetupStatus(next), message: "Removed isolated Cloudflare credentials." };
+  }
+
   server.handle(transferTunnelSetupRpc, async input => {
     try {
       const current = await loadConfig();
-      if (input.action === "status") {
-        return { ok: true as const, status: await buildSetupStatus(current) };
-      }
+      if (input.action === "status") return { ok: true as const, status: await buildSetupStatus(current) };
       if (input.action === "install-binary") {
         const installed = await setup.installBinary();
         return {
           ok: true as const,
           status: await buildSetupStatus(current),
-          message: installed.version
-            ? `Installed plugin-managed cloudflared ${installed.version}.`
-            : "Installed plugin-managed cloudflared.",
+          message: installed.version ? `Installed plugin-managed cloudflared ${installed.version}.` : "Installed plugin-managed cloudflared.",
         };
       }
       if (input.action === "remove-binary") {
         await setup.removeBinary();
-        return {
-          ok: true as const,
-          status: await buildSetupStatus(current),
-          message: "Removed plugin-managed cloudflared binary.",
-        };
+        return { ok: true as const, status: await buildSetupStatus(current), message: "Removed plugin-managed cloudflared binary." };
       }
-      if (input.action === "start-auth") {
-        const auth = await setup.startAuth();
-        const status = await buildSetupStatus(current);
-        if (auth.status === "failed") {
-          return {
-            ok: false as const,
-            errorCode: "TRANSFER_TRANSPORT_FAILED" as const,
-            reason: auth.authError ?? "Cloudflare authorization failed to start.",
-            status,
-          };
-        }
-        return {
-          ok: true as const,
-          status,
-          message: auth.status === "authorized"
-            ? "Cloudflare authorization already active."
-            : "Open the authorization link in your browser to authorize a zone.",
-        };
-      }
+      if (input.action === "start-auth") return handleStartAuthSetup(current);
       if (input.action === "cancel-auth") {
         setup.cancelAuth();
-        return {
-          ok: true as const,
-          status: await buildSetupStatus(current),
-          message: "Authorization cancelled.",
-        };
+        return { ok: true as const, status: await buildSetupStatus(current), message: "Authorization cancelled." };
       }
-      if (input.action === "provision") {
-        const hostCheck = validateTunnelHostname(input.tunnelHostname);
-        if (!hostCheck.ok) {
-          return { ok: false as const, errorCode: "TRANSFER_CONFIG_INVALID" as const, reason: hostCheck.reason, status: await buildSetupStatus(current) };
-        }
-        const nameCheck = validateTunnelName(input.tunnelName);
-        if (!nameCheck.ok) {
-          return { ok: false as const, errorCode: "TRANSFER_CONFIG_INVALID" as const, reason: nameCheck.reason, status: await buildSetupStatus(current) };
-        }
-        const created = await setup.provisionManagedTunnel({
-          tunnelHostname: hostCheck.hostname,
-          tunnelName: nameCheck.name,
-          overwriteDns: input.overwriteDns,
-        });
-        const next = await saveConfig({
-          ...current,
-          version: TRANSFER_CONFIG_VERSION,
-          tunnelEnabled: true,
-          tunnelManaged: true,
-          tunnelId: created.tunnelId,
-          tunnelName: created.tunnelName,
-          tunnelHostname: created.tunnelHostname,
-        });
-        return {
-          ok: true as const,
-          status: await buildSetupStatus(next),
-          message: "Managed named tunnel created and bound.",
-        };
-      }
-      // disconnect
-      await setup.disconnectManagedAuth();
-      const wasManaged = current.tunnelManaged;
-      const next = await saveConfig({
-        version: TRANSFER_CONFIG_VERSION,
-        transportMode: current.transportMode,
-        relayUrl: current.relayUrl,
-        directTimeoutMs: current.directTimeoutMs,
-        maxFileBytes: current.maxFileBytes,
-        chunkSize: current.chunkSize,
-        tunnelEnabled: current.tunnelEnabled,
-        tunnelProtocol: current.tunnelProtocol,
-        tunnelStartupTimeoutMs: current.tunnelStartupTimeoutMs,
-        tunnelManaged: false,
-        ...(!wasManaged && current.tunnelName ? { tunnelName: current.tunnelName } : {}),
-        ...(!wasManaged && current.tunnelHostname ? { tunnelHostname: current.tunnelHostname } : {}),
-      });
-      return {
-        ok: true as const,
-        status: await buildSetupStatus(next),
-        message: "Removed isolated Cloudflare credentials.",
-      };
+      if (input.action === "provision") return handleProvisionTunnelSetup(input, current);
+      return handleDisconnectTunnelSetup(current);
     } catch (err) {
       const safeStatus = await buildSetupStatus().catch(() => undefined);
       return {
