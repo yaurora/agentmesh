@@ -54,6 +54,7 @@ export const failoverAttemptViewSchema = z.strictObject({
   fencedReason: z.string().min(1).max(64).optional(),
   staleDetected: z.boolean().optional(),
   cleanupStatus: z.enum(["pending", "archived", "not_running", "cleanup_failed", "skipped"]).optional(),
+  cleanupAttempts: z.number().int().nonnegative().max(32).optional(),
   errorSummary: z.string().max(240).optional(),
 });
 
@@ -68,6 +69,7 @@ export const failoverTaskViewSchema = z.strictObject({
   graceStartedAt: z.number().int().nonnegative().optional(),
   waitingSince: z.number().int().nonnegative().optional(),
   excludedServerIds: z.array(serverIdSchema).max(32),
+  failedServerIds: z.array(serverIdSchema).max(32).optional(),
   currentAttempt: failoverAttemptViewSchema.optional(),
   fencedAttempts: z.array(failoverAttemptViewSchema).max(32),
   lastReasonCode: z.string().min(1).max(64).optional(),

@@ -82,6 +82,7 @@ export const dispatchRoutingConstraintsSchema = z.strictObject({
 
 export const dispatchRouteSummarySchema = z.strictObject({
   selectionMode: z.literal("auto"),
+  selectedServerId: serverIdSchema.optional(),
   matchedRules: z.array(z.string().min(1).max(160)).max(16).optional(),
   reasonCode: z.string().min(1).max(64).optional(),
   candidatesCount: z.number().int().nonnegative(),
@@ -148,6 +149,7 @@ export const dispatchReceiptsRpc = defineRpc({
   input: z.strictObject({}),
   output: z.strictObject({
     receipts: z.array(dispatchReceiptViewSchema).max(200),
+    storeError: z.string().max(240).optional(),
   }),
 });
 
@@ -195,7 +197,7 @@ export const taskStatusRpc = defineRpc({
     }),
     z.strictObject({
       ok: z.literal(false),
-      errorCode: z.literal("RECEIPT_NOT_FOUND"),
+      errorCode: z.enum(["RECEIPT_NOT_FOUND", "DISPATCH_CONFIG_INVALID"]),
       reason: z.string().max(240),
     }),
   ]),
