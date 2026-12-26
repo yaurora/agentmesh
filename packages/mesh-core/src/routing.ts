@@ -144,6 +144,46 @@ export const hostLoadObservationSchema = z.strictObject({
 });
 export type HostLoadObservation = z.infer<typeof hostLoadObservationSchema>;
 
+export function unavailableHostLoad(serverId: string): HostLoadObservation {
+  return {
+    serverId,
+    activeCount: 0,
+    runningCount: 0,
+    waitingPermissionCount: 0,
+    hasMore: false,
+    unavailable: true,
+  };
+}
+
+/** Summarize active agent load from a Paseo agents.list() payload, counting running/initializing and permission waits. */
+export function summarizeHostLoadEntries(
+  serverId: string,
+  entries: readonly unknown[],
+  hasMore: boolean,
+): HostLoadObservation {
+  let activeCount = 0;
+  let runningCount = 0;
+  let waitingPermissionCount = 0;
+  for (const raw of entries) {
+    const agent = (raw as { agent?: Record<string, unknown> } | undefined)?.agent;
+    if (!agent || typeof agent.id !== "string" || !agent.id || agent.archivedAt != null) continue;
+    const isRunning = agent.status === "running" || agent.status === "initializing";
+    const isWaitingPermission = agent.attentionReason === "permission" ||
+      (Array.isArray(agent.pendingPermissions) && agent.pendingPermissions.length > 0);
+    if (isRunning) runningCount++;
+    if (isWaitingPermission) waitingPermissionCount++;
+    if (isRunning || isWaitingPermission) activeCount++;
+  }
+  return {
+    serverId,
+    activeCount,
+    runningCount,
+    waitingPermissionCount,
+    hasMore,
+    unavailable: false,
+  };
+}
+
 export const routeDisqualificationCodeSchema = z.enum([
   "EXPLICIT_TARGET_MISMATCH",
   "NODE_OFFLINE",
@@ -643,7 +683,7 @@ export function planRoute(input: PlanRouteInput): RoutePlanResult {
     });
   }
 
-  if (req.executionHint === "local" && selfCannotSatisfyConstraints() === null) {
+  if (req.executionHint === "local" && !req.targetServerId && selfCannotSatisfyConstraints() === null) {
     const candidates = evaluateCandidates(normalizedInput, req).map(c => c.eval);
     return routePlanResultSchema.parse({
       action: "stay_in_session",

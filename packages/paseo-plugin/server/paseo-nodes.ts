@@ -5,6 +5,9 @@ import {
   classifyRouteKind,
   mergePaseoNodes,
   sanitizePaseoHostName,
+  summarizeHostLoadEntries,
+  unavailableHostLoad,
+  type HostLoadObservation,
   type PaseoDirectoryLink,
   type PaseoDirectoryObservation,
   type PaseoHostErrorCode,
@@ -199,13 +202,43 @@ export async function readCapabilities(api: PaseoApi, isSelf: boolean, isCancell
   }
 }
 
+async function readLoadFromHandle(
+  target: PaseoApi,
+  serverId: string,
+  isCancelled: () => boolean,
+): Promise<HostLoadObservation> {
+  if (typeof target.agents?.list !== "function") return unavailableHostLoad(serverId);
+  try {
+    const listed = await target.agents.list({});
+    if (isCancelled()) return unavailableHostLoad(serverId);
+    if (!listed || typeof listed !== "object" || !Array.isArray(listed.entries)) {
+      return unavailableHostLoad(serverId);
+    }
+    return summarizeHostLoadEntries(serverId, listed.entries, listed.pageInfo?.hasMore === true);
+  } catch {
+    return unavailableHostLoad(serverId);
+  }
+}
+
+interface PeerInspectionResult {
+  observation?: PaseoDirectoryObservation;
+  capabilities?: PaseoNodeCapabilities;
+  issues?: PaseoHostIssue[];
+  load?: HostLoadObservation;
+  identityMismatch?: boolean;
+}
+
 async function inspectPeer(
   paseo: PaseoApi,
   serverId: string,
   includeCapabilities: boolean,
-): Promise<{ observation?: PaseoDirectoryObservation; capabilities?: PaseoNodeCapabilities; issues?: PaseoHostIssue[] }> {
+  includeLoad = false,
+): Promise<PeerInspectionResult> {
   if (typeof paseo.hosts.client !== "function") {
-    return includeCapabilities ? { capabilities: unavailableCapabilities(false) } : {};
+    return {
+      ...(includeCapabilities ? { capabilities: unavailableCapabilities(false) } : {}),
+      ...(includeLoad ? { load: unavailableHostLoad(serverId) } : {}),
+    };
   }
 
   let cancelled = false;
@@ -223,21 +256,27 @@ async function inspectPeer(
     }
   };
 
-  const work = (async (): Promise<{ observation?: PaseoDirectoryObservation; capabilities?: PaseoNodeCapabilities; issues?: PaseoHostIssue[] }> => {
+  const failPeer = (identityMismatch = false): PeerInspectionResult => ({
+    ...(includeCapabilities ? { capabilities: unavailableCapabilities(false) } : {}),
+    ...(includeLoad ? { load: unavailableHostLoad(serverId) } : {}),
+    ...(identityMismatch ? { identityMismatch: true } : {}),
+  });
+
+  const work = (async (): Promise<PeerInspectionResult> => {
     const target = await paseo.hosts.client(serverId);
     remote = target;
-    if (cancelled) return includeCapabilities ? { capabilities: unavailableCapabilities(false) } : {};
+    if (cancelled) return failPeer();
 
     let observation: PaseoDirectoryObservation | undefined;
     const peerIssues: PaseoHostIssue[] = [];
     if (typeof target.hosts?.list === "function") {
       try {
         const remoteDir = await target.hosts.list();
-        if (cancelled) return includeCapabilities ? { capabilities: unavailableCapabilities(false) } : {};
+        if (cancelled) return failPeer();
         const verifiedId = normalizeServerId(remoteDir?.self?.serverId);
         if (verifiedId !== serverId || !Array.isArray(remoteDir?.hosts)) {
           // Identity mismatch or malformed directory fails closed: do not inspect capabilities or record links.
-          return includeCapabilities ? { capabilities: unavailableCapabilities(false) } : {};
+          return failPeer(verifiedId !== serverId);
         }
         observation = {
           sourceServerId: serverId,
@@ -245,28 +284,32 @@ async function inspectPeer(
           links: parseDirectoryLinks(remoteDir.hosts, serverId, peerIssues),
         };
       } catch {
-        // Directory unreadable (for example missing daemon.read); leave outgoing edges unknown.
-        observation = undefined;
+        // Directory unreadable or unverified: fail closed without inspecting capabilities.
+        return failPeer();
       }
+    } else if (includeLoad) {
+      return failPeer();
     }
 
-    const capabilities = includeCapabilities
-      ? await readCapabilities(target, false, () => cancelled)
-      : undefined;
+    const [capabilities, load] = await Promise.all([
+      includeCapabilities ? readCapabilities(target, false, () => cancelled) : Promise.resolve(undefined),
+      includeLoad ? readLoadFromHandle(target, serverId, () => cancelled) : Promise.resolve(undefined),
+    ]);
     return {
       ...(observation ? { observation } : {}),
       ...(capabilities ? { capabilities } : {}),
+      ...(load ? { load } : {}),
       ...(peerIssues.length > 0 ? { issues: peerIssues } : {}),
     };
   })()
-    .catch(() => (includeCapabilities ? { capabilities: unavailableCapabilities(false) } : {}))
+    .catch(() => failPeer())
     .finally(() => disposeRemote(remote));
 
-  const timeout = new Promise<{ observation?: PaseoDirectoryObservation; capabilities?: PaseoNodeCapabilities }>(resolve => {
+  const timeout = new Promise<PeerInspectionResult>(resolve => {
     timer = setTimeout(() => {
       cancelled = true;
       disposeRemote(remote);
-      resolve(includeCapabilities ? { capabilities: unavailableCapabilities(false) } : {});
+      resolve(failPeer());
     }, CAPABILITY_TIMEOUT_MS);
     timer.unref?.();
   });
@@ -538,18 +581,19 @@ export function registerPaseoNodes(server: PluginServerContext, getTags?: () => 
   server.handle(inspectHostRpc, async ({ serverId }, { paseo }) => inspectHost(paseo, serverId));
 }
 
-export async function readPaseoNodes(
-  paseo: PaseoApi,
-  includeCapabilities: boolean,
-  tagsByServerId?: ReadonlyMap<string, readonly string[]>,
-) {
+/** Read only the coordinator's local host directory without fanning out to unrelated peers. */
+export async function readLocalPaseoDirectory(paseo: PaseoApi): Promise<{
+  self: PaseoNodeEntry;
+  nodes: PaseoNodeEntry[];
+  rawHosts: readonly unknown[];
+  total: number;
+}> {
   let directory;
   try {
     directory = await paseo.hosts.list();
   } catch {
     throw new Error("Paseo host directory unavailable.");
   }
-
   if (!Array.isArray(directory?.hosts)) throw new Error("Paseo host directory unavailable.");
   const selfServerId = normalizeServerId(directory.self?.serverId);
   const selfName = sanitizePaseoHostName(
@@ -589,8 +633,45 @@ export async function readPaseoNodes(
     };
   });
 
+  return {
+    self: baseSelf,
+    nodes: mergePaseoNodes({ self: baseSelf, daemonHosts: baseDaemonHosts }),
+    rawHosts,
+    total: allHosts.length,
+  };
+}
+
+async function readSelfLoadBounded(paseo: PaseoApi, serverId: string): Promise<HostLoadObservation> {
+  let cancelled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<HostLoadObservation>(resolve => {
+    timer = setTimeout(() => {
+      cancelled = true;
+      resolve(unavailableHostLoad(serverId));
+    }, CAPABILITY_TIMEOUT_MS);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([readLoadFromHandle(paseo, serverId, () => cancelled), timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function scanPaseoNodes(
+  paseo: PaseoApi,
+  includeCapabilities: boolean,
+  includeLoad: boolean,
+  tagsByServerId?: ReadonlyMap<string, readonly string[]>,
+) {
+  const { self: baseSelf, nodes: selectedDaemon, rawHosts, total } = await readLocalPaseoDirectory(paseo);
+  const selfServerId = baseSelf.serverId;
+
   const issues: PaseoHostIssue[] = [];
   const observations: PaseoDirectoryObservation[] = [];
+  const loadByServerId = new Map<string, HostLoadObservation>();
+  const identityMismatchedServerIds = new Set<string>();
+
   if (selfServerId !== null) {
     observations.push({
       sourceServerId: selfServerId,
@@ -599,24 +680,29 @@ export async function readPaseoNodes(
     });
   }
 
-  const selectedDaemon = mergePaseoNodes({ self: baseSelf, daemonHosts: baseDaemonHosts });
   const inspectedNodes = await Promise.all(selectedDaemon.map(async (node): Promise<PaseoNodeEntry> => {
     if (node.linkKind === "self") {
-      if (!includeCapabilities) return node;
-      return { ...node, capabilities: await readCapabilities(paseo, true, () => false) };
+      const [capabilities, selfLoad] = await Promise.all([
+        includeCapabilities ? readCapabilities(paseo, true, () => false) : Promise.resolve(undefined),
+        includeLoad && node.serverId !== null ? readSelfLoadBounded(paseo, node.serverId) : Promise.resolve(undefined),
+      ]);
+      if (selfLoad && node.serverId !== null) loadByServerId.set(node.serverId, selfLoad);
+      return capabilities ? { ...node, capabilities } : node;
     }
     const { serverId } = node;
     if (node.linkKind !== "daemon-linked" || !node.enabled || node.status !== "online" ||
         serverId === null || serverId === selfServerId) {
       return node;
     }
-    const peer = await inspectPeer(paseo, serverId, includeCapabilities);
+    const peer = await inspectPeer(paseo, serverId, includeCapabilities, includeLoad);
     if (peer.observation) observations.push(peer.observation);
     if (peer.issues) {
       for (const issue of peer.issues) {
         if (issues.length < 128) issues.push(issue);
       }
     }
+    if (peer.load) loadByServerId.set(serverId, peer.load);
+    if (peer.identityMismatch) identityMismatchedServerIds.add(serverId);
     return peer.capabilities ? { ...node, capabilities: peer.capabilities } : node;
   }));
 
@@ -658,9 +744,9 @@ export async function readPaseoNodes(
     knownNodes,
   });
 
-  return paseoNodesRpc.output.parse({
+  const directory = paseoNodesRpc.output.parse({
     observedAt: Date.now(),
-    total: allHosts.length,
+    total,
     self: nodes[0] ?? baseSelf,
     nodes,
     observations,
@@ -668,6 +754,23 @@ export async function readPaseoNodes(
     topology,
     ...(issues.length > 0 ? { issues } : {}),
   });
+  return { directory, loadByServerId, identityMismatchedServerIds };
+}
+
+export async function readPaseoNodes(
+  paseo: PaseoApi,
+  includeCapabilities: boolean,
+  tagsByServerId?: ReadonlyMap<string, readonly string[]>,
+) {
+  return (await scanPaseoNodes(paseo, includeCapabilities, false, tagsByServerId)).directory;
+}
+
+/** Collect fleet directory, capabilities, and active load using a single verified client handle per peer. */
+export async function readPaseoNodesForRouting(
+  paseo: PaseoApi,
+  tagsByServerId?: ReadonlyMap<string, readonly string[]>,
+) {
+  return scanPaseoNodes(paseo, true, true, tagsByServerId);
 }
 
 export async function nativeDiscovery(

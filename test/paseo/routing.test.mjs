@@ -644,3 +644,340 @@ test("0.5.1 automatic dispatch: serialized fan-out, live load TOCTOU re-check, f
   assert.equal(corruptRes.ok, false);
   assert.equal(corruptRes.errorCode, "DISPATCH_CONFIG_INVALID");
 });
+
+test("Ticket 04: routing load counts idle agents with non-empty pendingPermissions toward AT_CAPACITY", async t => {
+  const home = await mkdtemp(join(tmpdir(), "agentmesh-t04-route-"));
+  const prevHome = process.env.PASEO_HOME;
+  process.env.PASEO_HOME = home;
+  t.after(async () => {
+    if (prevHome === undefined) delete process.env.PASEO_HOME;
+    else process.env.PASEO_HOME = prevHome;
+    await rm(home, { recursive: true, force: true });
+  });
+
+  const srv = makeServerHarness();
+  t.after(() => srv.cleanup?.());
+
+  const paseo = {
+    hosts: {
+      list: async () => ({
+        self: { serverId: "srv_mbp", label: "MBP" },
+        hosts: [{ serverId: "srv_maca", label: "mac-a", status: "online", enabled: true }],
+      }),
+      client: async () => ({
+        hosts: { list: async () => ({ self: { serverId: "srv_maca", label: "mac-a" }, hosts: [] }) },
+        providers: { snapshot: async () => ({ entries: [{ provider: "codex", enabled: true, status: "ready", models: [{ id: "gpt-5", isDefault: true }], modes: [] }] }) },
+        projects: { list: async () => ({ projects: [{ projectId: "prj_am", projectDisplayName: "agentmesh", projectRootPath: "/repo/am", projectKind: "git" }] }) },
+        agents: {
+          list: async () => ({
+            entries: [{ agent: { id: "ag_perm", status: "idle", pendingPermissions: [{ id: "p1" }] } }],
+            pageInfo: { hasMore: false },
+          }),
+        },
+        dispose: async () => {},
+      }),
+    },
+    providers: { snapshot: async () => ({ entries: [] }) },
+    projects: { list: async () => ({ projects: [] }) },
+    agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }) },
+  };
+
+  await srv.call("mesh.routing-policy", { action: "setHost", serverId: "srv_maca", patch: { role: "worker", maxConcurrent: 1 } }, paseo);
+  const plan = await srv.call("mesh.plan-route", { project: "agentmesh" }, paseo);
+  const maca = plan.candidates.find(c => c.serverId === "srv_maca");
+  assert.ok(maca?.disqualifications.includes("AT_CAPACITY"));
+  assert.equal(maca?.activeCount, 1);
+});
+
+test("Ticket 06: auto-dispatch returns NODE_OFFLINE on host directory failure and malformed agents.list fails closed with LOAD_UNAVAILABLE", async t => {
+  const home = await mkdtemp(join(tmpdir(), "agentmesh-t06-route-"));
+  const prevHome = process.env.PASEO_HOME;
+  process.env.PASEO_HOME = home;
+  t.after(async () => {
+    if (prevHome === undefined) delete process.env.PASEO_HOME;
+    else process.env.PASEO_HOME = prevHome;
+    await rm(home, { recursive: true, force: true });
+  });
+
+  const srv = makeServerHarness();
+  t.after(() => srv.cleanup?.());
+
+  let dirThrows = false;
+  const paseo = {
+    hosts: {
+      list: async () => {
+        if (dirThrows) throw new Error("local daemon directory offline");
+        return {
+          self: { serverId: "srv_mbp", label: "MBP" },
+          hosts: [{ serverId: "srv_maca", label: "mac-a", status: "online", enabled: true }],
+        };
+      },
+      client: async () => ({
+        hosts: { list: async () => ({ self: { serverId: "srv_maca", label: "mac-a" }, hosts: [] }) },
+        providers: { snapshot: async () => ({ entries: [{ provider: "codex", enabled: true, status: "ready", models: [{ id: "gpt-5", isDefault: true }], modes: [] }] }) },
+        projects: { list: async () => ({ projects: [{ projectId: "prj_am", projectDisplayName: "agentmesh", projectRootPath: "/repo/am", projectKind: "git" }] }) },
+        agents: {
+          list: async () => ({ entries: null, pageInfo: { hasMore: false } }),
+        },
+        dispose: async () => {},
+      }),
+    },
+    providers: { snapshot: async () => ({ entries: [] }) },
+    projects: { list: async () => ({ projects: [] }) },
+    agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }) },
+  };
+
+  // Malformed agents.list() entries: null must yield LOAD_UNAVAILABLE (never activeCount: 0).
+  const plan = await srv.call("mesh.plan-route", { project: "agentmesh" }, paseo);
+  const maca = plan.candidates.find(c => c.serverId === "srv_maca");
+  assert.ok(maca?.disqualifications.includes("LOAD_UNAVAILABLE"));
+
+  // Local directory failure during auto-dispatch returns NODE_OFFLINE (not ROUTE_BLOCKED).
+  dirThrows = true;
+  const autoFail = await srv.call("mesh.dispatch", { targetServerId: "auto", project: "agentmesh", prompt: "Test" }, paseo);
+  assert.equal(autoFail.ok, false);
+  assert.equal(autoFail.errorCode, "NODE_OFFLINE");
+});
+
+test("Ticket 09: planning opens at most one verified client handle per peer and auto-dispatch opens two on winner, one on non-winner", async t => {
+  const home = await mkdtemp(join(tmpdir(), "agentmesh-t09-route-"));
+  const prevHome = process.env.PASEO_HOME;
+  process.env.PASEO_HOME = home;
+  t.after(async () => {
+    if (prevHome === undefined) delete process.env.PASEO_HOME;
+    else process.env.PASEO_HOME = prevHome;
+    await rm(home, { recursive: true, force: true });
+  });
+
+  const srv = makeServerHarness();
+  t.after(() => srv.cleanup?.());
+
+  const opened = { srv_maca: 0, srv_win: 0 };
+  const disposed = { srv_maca: 0, srv_win: 0 };
+
+  const paseo = {
+    hosts: {
+      list: async () => ({
+        self: { serverId: "srv_mbp", label: "MBP" },
+        hosts: [
+          { serverId: "srv_maca", label: "mac-a", status: "online", enabled: true },
+          { serverId: "srv_win", label: "win", status: "online", enabled: true },
+        ],
+      }),
+      client: async id => {
+        opened[id]++;
+        return {
+          hosts: { list: async () => ({ self: { serverId: id, label: id }, hosts: [] }) },
+          providers: { snapshot: async () => ({ entries: [{ provider: "codex", enabled: true, status: "ready", models: [{ id: "gpt-5", isDefault: true }], modes: [] }] }) },
+          projects: { list: async () => ({ projects: [{ projectId: `prj_${id}`, projectDisplayName: "agentmesh", projectRootPath: `/repo/${id}`, projectKind: "git" }] }) },
+          agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }) },
+          workspaces: { create: async () => ({ id: `ws_${id}`, directory: `/wt/${id}`, agents: { create: async () => ({ id: `ag_${id}` }) } }) },
+          dispose: async () => { disposed[id]++; },
+        };
+      },
+    },
+    providers: { snapshot: async () => ({ entries: [] }) },
+    projects: { list: async () => ({ projects: [] }) },
+    agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }) },
+  };
+
+  const plan = await srv.call("mesh.plan-route", { project: "agentmesh" }, paseo);
+  assert.equal(plan.action, "dispatch");
+  assert.equal(plan.selectedServerId, "srv_maca");
+  assert.equal(opened.srv_maca, 1);
+  assert.equal(opened.srv_win, 1);
+  assert.equal(disposed.srv_maca, 1);
+  assert.equal(disposed.srv_win, 1);
+
+  opened.srv_maca = 0;
+  opened.srv_win = 0;
+  disposed.srv_maca = 0;
+  disposed.srv_win = 0;
+  const auto = await srv.call("mesh.dispatch", { targetServerId: "auto", project: "agentmesh", prompt: "Single handle check" }, paseo);
+  assert.equal(auto.ok, true);
+  assert.equal(auto.receipt.targetServerId, "srv_maca");
+  assert.equal(opened.srv_maca, 2); // 1 during planning + 1 serialized pre-write re-check & create
+  assert.equal(opened.srv_win, 1);  // 1 during planning only
+  assert.equal(disposed.srv_maca, 2);
+  assert.equal(disposed.srv_win, 1);
+});
+
+test("Ticket 10: QuickDispatchModal disables blocked submits, reuses stable idempotencyKey across retries, disambiguates same-name projects, and expands past 12", async t => {
+  const dispatchCalls = [];
+  const planCalls = [];
+  let planMode = "blocked";
+  let throwNextDispatch = true;
+
+  const projects = [
+    { serverId: "srv_maca", hostName: "mac-a", projectId: "prj_notes_a", name: "notes", rootPath: "/Users/dev/a/notes", kind: "non_git", blocked: false },
+    { serverId: "srv_maca", hostName: "mac-a", projectId: "prj_notes_b", name: "notes", rootPath: "/Users/dev/b/notes", kind: "non_git", blocked: false },
+    ...Array.from({ length: 13 }, (_, idx) => ({
+      serverId: "srv_maca",
+      hostName: "mac-a",
+      projectId: `prj_extra_${idx + 3}`,
+      name: `proj-${String(idx + 3).padStart(2, "0")}`,
+      rootPath: `/Users/dev/repos/proj-${idx + 3}`,
+      kind: "git",
+      blocked: false,
+    })),
+  ];
+
+  const host = clientHost(t, async (name, input) => {
+    if (name === "mesh.paseo-nodes") {
+      return {
+        observedAt: Date.now(),
+        total: 1,
+        self: {
+          serverId: "srv_mbp",
+          name: "MBP",
+          status: "online",
+          enabled: true,
+          linkKind: "self",
+          capabilities: { os: "darwin", arch: "arm64", providers: [{ id: "codex", ready: true, models: ["gpt-5"], modes: [] }], projectCount: 0, projects: [], observedAt: Date.now() },
+        },
+        nodes: [
+          {
+            serverId: "srv_mbp",
+            name: "MBP",
+            status: "online",
+            enabled: true,
+            linkKind: "self",
+            capabilities: { os: "darwin", arch: "arm64", providers: [{ id: "codex", ready: true, models: ["gpt-5"], modes: [] }], projectCount: 0, projects: [], observedAt: Date.now() },
+          },
+          {
+            serverId: "srv_maca",
+            name: "mac-a",
+            status: "online",
+            enabled: true,
+            linkKind: "daemon-linked",
+            routeKind: "tailscale",
+            capabilities: { providers: [{ id: "codex", ready: true, models: ["gpt-5"], modes: [] }], projectCount: projects.length, projects: projects.map(p => ({ projectId: p.projectId, name: p.name, rootPath: p.rootPath, kind: p.kind })), observedAt: Date.now() },
+          },
+        ],
+        observations: [],
+        edges: [],
+        topology: {
+          verdict: "two-node-link",
+          vertices: ["srv_mbp", "srv_maca"],
+          fullMesh: true,
+          survivesAnySingleLoss: true,
+          singlePointsOfFailure: [],
+          missingLinks: [],
+          asymmetricLinks: [],
+          inactiveLinks: [],
+          unverifiedSources: [],
+          appOnlyNodes: [],
+          relayEdgeCount: 0,
+        },
+      };
+    }
+    if (name === "mesh.routing-policy") {
+      return {
+        trustBoundary: "coordinator-local-policy",
+        policy: { version: 2, defaults: { coordinatorMaxConcurrent: 2, workerMaxConcurrent: 3, preferOffload: true }, hostsByServerId: {}, projectAffinity: {} },
+      };
+    }
+    if (name === "mesh.repos") {
+      return { trustBoundary: "host-level-guardrail", mode: "default-allow-denylist", projects, blocked: [] };
+    }
+    if (name === "mesh.plan-route") {
+      planCalls.push(input);
+      if (planMode === "blocked") {
+        return {
+          action: "blocked",
+          reasonCode: "EXPLICIT_TARGET_UNAVAILABLE",
+          reason: "Target host is draining.",
+          trustBoundary: "coordinator-local-policy",
+          candidates: [],
+        };
+      }
+      return {
+        action: "dispatch",
+        selectedServerId: "srv_maca",
+        selectedHostName: "mac-a",
+        isSelf: false,
+        resolvedProject: { projectId: "prj_notes_b", name: "notes", rootPath: "/Users/dev/b/notes", kind: "non_git" },
+        matchedRules: ["Explicit target pin", "Load 0/3"],
+        trustBoundary: "coordinator-local-policy",
+        candidates: [],
+      };
+    }
+    if (name === "mesh.dispatch") {
+      dispatchCalls.push(input);
+      if (throwNextDispatch) {
+        throwNextDispatch = false;
+        throw new Error("timeout");
+      }
+      return {
+        ok: true,
+        reused: false,
+        trustBoundary: "host-level-guardrail",
+        receipt: {
+          targetServerId: "srv_maca",
+          project: input.project,
+          taskId: input.idempotencyKey ?? "t1",
+          attemptId: "a1",
+          idempotencyKey: input.idempotencyKey ?? "disp-1",
+          normalizedConfigDigest: "a".repeat(64),
+          status: "confirmed",
+          workspaceId: "ws1",
+          agentId: "ag1",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+      };
+    }
+    if (name === "mesh.inspect-host") {
+      return { ok: true, serverId: input.serverId, observedAt: Date.now(), agents: [], agentsTotal: 0, agentsHasMore: false, workspaces: [], workspacesTotal: 0, workspacesHasMore: false };
+    }
+    if (name === "mesh.dispatch-receipts") return { receipts: [] };
+    throw new Error(`unexpected rpc ${name}`);
+  });
+
+  const view = await host.render(host.screens.get("mesh").Component, props(false));
+  await act(async () => { await flush(); await flush(); await flush(); });
+
+  await press(view, "Quick Dispatch");
+  await act(async () => { await flush(); await flush(); });
+  await press(view, "Dispatch host mac-a");
+  await act(async () => { await flush(); await flush(); });
+
+  // Duplicate names are disambiguated with parent folder and Show all (15) expands past 12 projects.
+  const modalText = visible(view);
+  assert.match(modalText, /notes \(a\)/);
+  assert.match(modalText, /notes \(b\)/);
+  assert.match(modalText, /Show all \(15\)/);
+
+  // When plan returns blocked, Send dispatch is disabled and does not call mesh.dispatch.
+  const promptInput = view.root.find(node => node.props?.accessibilityLabel === "Task prompt");
+  await act(async () => { promptInput.props.onChangeText("Try blocked"); });
+  const sendBtnBlocked = view.root.findAllByType("Pressable").find(node => node.props.accessibilityLabel === "Send dispatch");
+  assert.equal(sendBtnBlocked?.props.disabled, true);
+  await act(async () => { sendBtnBlocked?.props.onPress?.(); await flush(); });
+  assert.equal(dispatchCalls.length, 0);
+
+  // Expand past 12, pick proj-15, then pick notes (b), switch plan to dispatch -> retry reuses exact idempotencyKey.
+  planMode = "dispatch";
+  await press(view, "Show all projects");
+  await act(async () => { await flush(); });
+  assert.match(visible(view), /proj-15/);
+  await press(view, "Dispatch project notes (b)");
+  await act(async () => { await flush(); await flush(); });
+
+  assert.equal(planCalls.at(-1)?.project, "prj_notes_b");
+  await press(view, "Send dispatch");
+  await act(async () => { await flush(); });
+  await press(view, "Send dispatch");
+  await act(async () => { await flush(); });
+  assert.equal(dispatchCalls.length, 2);
+  assert.equal(dispatchCalls[0].project, "prj_notes_b");
+  assert.ok(dispatchCalls[0].idempotencyKey);
+  assert.equal(dispatchCalls[0].idempotencyKey, dispatchCalls[1].idempotencyKey, "retry must reuse same idempotencyKey");
+
+  // Editing prompt starts a fresh submission with a new idempotencyKey.
+  await act(async () => { promptInput.props.onChangeText("New task after success"); await flush(); });
+  await press(view, "Send dispatch");
+  await act(async () => { await flush(); });
+  assert.equal(dispatchCalls.length, 3);
+  assert.notEqual(dispatchCalls[2].idempotencyKey, dispatchCalls[0].idempotencyKey);
+});

@@ -26,7 +26,7 @@ In `0.5.0`, routing is strictly read-only (`mesh_plan_task` / `mesh.plan-route`)
 | Serialized live `agents.list()` + policy/blocklist re-check on winner handle | **In scope (`0.5.1`)** | Closes TOCTOU gap accurately without introducing drift-prone local reservation ledgers. |
 | Backward-compatible receipt schema (`dispatch-receipts-v3.json`) | **In scope (`0.5.1`)** | Adds optional `selectionMode` and `matchedRules` to receipts; existing `0.3.x–0.5.0` receipts remain valid without migration. |
 | `QuickDispatchModal` sending `targetServerId: "auto"` in `✦ Recommend` mode | **In scope (`0.5.1`)** | Keeps the lean `✦ Recommend` + 1-line preview + collapsible `Why?` UI while making the final click atomic. |
-| Explicit `targetServerId: "<serverId>"` manual dispatch | **Preserved unchanged** | Explicit host pins remain intentional user overrides (still enforcing `blocks.json`, identity verification, live project resolution, and ready provider checks). |
+| Explicit `targetServerId: "<serverId>"` manual dispatch | **Preserved (policy-aligned)** | Explicit host pins remain intentional user overrides while enforcing `blocks.json`, coordinator-local `drain` and `reserved` (`maxConcurrent === 0`) policy (aligned with `deterministic-task-routing.md` Stage 1.4), identity verification, live project resolution, and ready provider checks. |
 | Separate TTL capacity-reservation ledger | **Non-goal** | Drifts against out-of-band Paseo sessions; serialized live re-check is the source of truth. |
 | Automatic failover / re-dispatch on `failed` tasks | **Disabled (unchanged)** | Failed remote runs may have partial side effects; requires explicit confirmation and a new `attemptId` + `idempotencyKey`. |
 | Multi-task parallel DAGs / dependency graphs | **Non-goal (ADR-0018)** | Coordinator LLM / Paseo / Verikeel owns task decomposition and dependencies. |
@@ -154,6 +154,7 @@ All steps execute sequentially inside `dispatch.ts`'s `serialized()` queue:
 | Winner hits `activeCount >= maxConcurrent` or `drain: true` on re-check | Return `ok: false`, `ROUTE_CAPACITY_CHANGED` | Proceeding over capacity or silently hopping hosts without re-validating |
 | Winner `hosts.list()` reports wrong `serverId` | Return `ok: false`, `NODE_IDENTITY_MISMATCH` | Proceeding with unverified handle |
 | `workspaces.create()` or `agents.create()` fails or drops reply | Persist `unknown` receipt bound to concrete `winner`, return `DISPATCH_OUTCOME_UNKNOWN` | Retrying automatically on another host |
+| Explicit `targetServerId` points to a host with `drain: true` or `role: "reserved"` / `maxConcurrent: 0` | Return `ok: false`, `ROUTE_BLOCKED` | Bypassing host drain/reserve guardrails without updating coordinator-local policy |
 | Duplicate retry of `"auto"` `idempotencyKey` while `pending`/`unknown` | Return `DISPATCH_OUTCOME_UNKNOWN` hold | Re-running `planRoute()` and launching a second agent |
 
 ---

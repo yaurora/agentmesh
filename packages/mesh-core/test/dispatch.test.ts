@@ -4,8 +4,10 @@ import {
   checkTargetRoute,
   computeDispatchDigest,
   mapPaseoAgentCreateOptions,
+  matchProjectsByCwd,
   resolveDispatchReceipt,
   resolveTargetProject,
+  sanitizeDispatchErrorText,
   validateDispatchIntentConstraints,
   type DispatchIntent,
   type PaseoProjectSummary,
@@ -176,4 +178,86 @@ test("checkTargetRoute and mapPaseoAgentCreateOptions auto-select ready provider
   });
   assert.equal(none.ok, false);
   if (!none.ok) assert.equal(none.errorCode, "CAPABILITY_UNAVAILABLE");
+});
+
+test("Ticket 03: matchProjectsByCwd matches exact roots, subdirectories, Windows paths, avoids sibling prefix, and orders deepest first", () => {
+  const projects: PaseoProjectSummary[] = [
+    { projectId: "prj_outer", name: "repos", rootPath: "/Users/dev/repos", kind: "directory" },
+    { projectId: "prj_app", name: "agentmesh", rootPath: "/Users/dev/repos/agentmesh/", kind: "git" },
+    { projectId: "prj_win", name: "winapp", rootPath: "C:\\Work\\WinApp", kind: "git" },
+  ];
+  assert.deepEqual(
+    matchProjectsByCwd("/Users/dev/repos/agentmesh", projects).map(p => p.projectId),
+    ["prj_app", "prj_outer"],
+  );
+  assert.deepEqual(
+    matchProjectsByCwd("/Users/dev/repos/agentmesh/packages/mesh-core", projects).map(p => p.projectId),
+    ["prj_app", "prj_outer"],
+  );
+  assert.deepEqual(
+    matchProjectsByCwd("/Users/dev/repos/agentmesh-2", projects).map(p => p.projectId),
+    ["prj_outer"],
+  );
+  assert.deepEqual(
+    matchProjectsByCwd("c:/work/winapp/src", projects).map(p => p.projectId),
+    ["prj_win"],
+  );
+  assert.deepEqual(matchProjectsByCwd("/unrelated/dir", projects), []);
+});
+
+test("Ticket 04: sanitizeDispatchErrorText redacts URLs, IPs, tokens, and control characters", () => {
+  const fakeKey = ["sk", "canary0123456789"].join("-");
+  const raw = `POST https://user:pass@secret.example/v1?token=CANARY1 failed from 10.0.0.5:8080\nAuth: Bearer abc.def.ghi api_key=MYSECRET ${fakeKey}\x07`;
+  const cleaned = sanitizeDispatchErrorText(raw, 240);
+  assert.ok(cleaned);
+  for (const canary of ["secret.example", "CANARY1", "10.0.0.5", "abc.def.ghi", "MYSECRET", fakeKey, "\x07", "\n"]) {
+    assert.equal(cleaned.includes(canary), false, `expected ${canary} to be redacted in: ${cleaned}`);
+  }
+  assert.match(cleaned, /\[url\]/);
+  assert.match(cleaned, /\[ip\]/);
+  assert.match(cleaned, /\[redacted\]/);
+  assert.equal(sanitizeDispatchErrorText("   "), undefined);
+  assert.equal(sanitizeDispatchErrorText(undefined), undefined);
+});
+
+test("Ticket 05: mapPaseoAgentCreateOptions stamps agentmesh.idempotencyKey label", () => {
+  const mapped = mapPaseoAgentCreateOptions({
+    cwd: "/work/repo",
+    intent: baseIntent,
+    agentLabel: "worker#AB12",
+    capabilities: {
+      providers: [{ id: "codex", ready: true, models: ["gpt-5"], defaultModel: "gpt-5", modes: [] }],
+      projectCount: 1,
+      observedAt: 1,
+    },
+  });
+  assert.equal(mapped.ok, true);
+  if (mapped.ok) {
+    assert.deepEqual(mapped.options.labels, {
+      "agentmesh.task": "t1",
+      "agentmesh.attempt": "a1",
+      "agentmesh.idempotencyKey": "k1",
+    });
+  }
+});
+
+test("Ticket 06: mapPaseoAgentCreateOptions picks the first ready provider supporting requested model/mode when provider is omitted", () => {
+  const mapped = mapPaseoAgentCreateOptions({
+    cwd: "/work/repo",
+    intent: { ...baseIntent, model: "claude-opus-4", modeId: "plan" },
+    agentLabel: "worker#AB12",
+    capabilities: {
+      providers: [
+        { id: "codex", ready: true, models: ["gpt-5"], defaultModel: "gpt-5", modes: ["edit"] },
+        { id: "claude", ready: true, models: ["claude-opus-4"], defaultModel: "claude-opus-4", modes: ["plan", "edit"] },
+      ],
+      projectCount: 1,
+      observedAt: 1,
+    },
+  });
+  assert.equal(mapped.ok, true);
+  if (mapped.ok) {
+    assert.equal(mapped.options.config.provider, "claude/claude-opus-4");
+    assert.equal(mapped.options.config.modeId, "plan");
+  }
 });

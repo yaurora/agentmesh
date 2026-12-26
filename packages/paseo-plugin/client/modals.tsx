@@ -32,6 +32,15 @@ function joinExample(parent: string, name: string): string {
   return `${parent.replace(/[\\/]+$/, "")}${sep}${cleanName}`;
 }
 
+function parentFolderName(rootPath: string): string {
+  const segs = parentDirFromExample(rootPath).split(/[\\/]+/).filter(Boolean);
+  return segs[segs.length - 1] ?? "";
+}
+
+function makeUiIdempotencyKey(): string {
+  return "ui-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+}
+
 export function PairHostPopover({
   theme,
   topology,
@@ -218,24 +227,46 @@ export function QuickDispatchModal({
       ).sort((a, b) => a.name.localeCompare(b.name))
     : projects.filter(p => p.serverId === explicitHostId && !p.blocked);
   const [selectedProject, setSelectedProject] = useState(initialProject ?? "");
-  const project = availableProjects.some(p => p.name === selectedProject)
-    ? selectedProject
-    : (initialProject && availableProjects.some(p => p.name === initialProject) ? initialProject : (availableProjects[0]?.name ?? ""));
+  const [showAllProjects, setShowAllProjects] = useState(false);
+  const nameCounts = new Map<string, number>();
+  for (const p of availableProjects) {
+    const key = p.name.toLowerCase();
+    nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+  }
+  const projectLabel = (p: DiscoveredHostProject) => {
+    if (!isRecommend && (nameCounts.get(p.name.toLowerCase()) ?? 0) > 1) {
+      const parent = parentFolderName(p.rootPath);
+      if (parent) return `${p.name} (${parent})`;
+    }
+    return p.name;
+  };
+  const selectedProjectItem = isRecommend
+    ? availableProjects.find(p => p.name === selectedProject)
+      ?? (initialProject ? availableProjects.find(p => p.name === initialProject) : undefined)
+      ?? availableProjects[0]
+    : availableProjects.find(p => p.projectId === selectedProject || p.name === selectedProject)
+      ?? (initialProject ? availableProjects.find(p => p.projectId === initialProject || p.name === initialProject) : undefined)
+      ?? availableProjects[0];
+  const projectRef = selectedProjectItem
+    ? (isRecommend ? selectedProjectItem.name : selectedProjectItem.projectId)
+    : "";
+  const visibleProjects = showAllProjects ? availableProjects : availableProjects.slice(0, 12);
   const [prompt, setPrompt] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [pendingAttempt, setPendingAttempt] = useState<{ signature: string; idempotencyKey: string } | null>(null);
   const [resultMsg, setResultMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [planState, setPlanState] = useState<{ loading: boolean; result?: RoutePlanOutput; error?: string }>({ loading: false });
   const [showWhy, setShowWhy] = useState(false);
 
   useEffect(() => {
-    if (!open || !project) {
+    if (!open || !projectRef) {
       setPlanState({ loading: false });
       return;
     }
     let cancelled = false;
     setPlanState(cur => ({ ...cur, loading: true, error: undefined }));
     void planRouteCall({
-      project,
+      project: projectRef,
       ...(!isRecommend && explicitHostId ? { targetServerId: explicitHostId } : {}),
     })
       .then(result => {
@@ -245,29 +276,39 @@ export function QuickDispatchModal({
         if (!cancelled) setPlanState({ loading: false, error: "Route preview unavailable." });
       });
     return () => { cancelled = true; };
-  }, [open, project, isRecommend, explicitHostId]);
+  }, [open, projectRef, isRecommend, explicitHostId]);
 
   const effectiveHostId = isRecommend
     ? (planState.result?.action === "dispatch" ? planState.result.selectedServerId : "")
     : explicitHostId;
+  const planBlocked = planState.loading || Boolean(planState.error) || planState.result?.action !== "dispatch";
+  const submitDisabled = submitting || !effectiveHostId || !projectRef || !prompt.trim() || planBlocked;
 
   const { colors, fontSize } = theme;
   const sm = fontSize?.sm ?? 12;
   const xs = Math.max(10, sm - 1);
 
   async function submit() {
-    if (!effectiveHostId || !project || !prompt.trim()) return;
+    if (submitDisabled) return;
     setSubmitting(true);
     setResultMsg(null);
+    const trimmedPrompt = prompt.trim();
+    const targetServerId = isRecommend ? "auto" : effectiveHostId;
+    const signature = JSON.stringify([targetServerId, projectRef, trimmedPrompt]);
+    const idempotencyKey = pendingAttempt?.signature === signature
+      ? pendingAttempt.idempotencyKey
+      : makeUiIdempotencyKey();
+    setPendingAttempt({ signature, idempotencyKey });
     try {
-      const targetServerId = isRecommend ? "auto" : effectiveHostId;
-      const res = await dispatch({ targetServerId, project, prompt: prompt.trim() });
+      const res = await dispatch({ targetServerId, project: projectRef, prompt: trimmedPrompt, idempotencyKey });
       if (res.ok) {
         const hostLabel = nameFor(res.receipt.targetServerId);
         setResultMsg({ ok: true, text: `Dispatched to ${hostLabel} (${res.receipt.idempotencyKey}) · ${res.receipt.status}` });
         setPrompt("");
+        setPendingAttempt(null);
         onDispatched(res.receipt.targetServerId);
       } else {
+        if (res.errorCode === "DISPATCH_CONFLICT") setPendingAttempt(null);
         setResultMsg({ ok: false, text: `${res.errorCode}: ${res.reason}` });
       }
     } catch {
@@ -362,30 +403,55 @@ export function QuickDispatchModal({
                 <Text style={{ color: colors.foregroundMuted, fontSize: sm }}>
                   {isRecommend ? "No unblocked projects across ready hosts." : "No unblocked projects on this host."}
                 </Text>
-              ) : availableProjects.slice(0, 12).map(p => {
-                const active = p.name === project;
-                return (
-                  <Pressable
-                    key={`${p.serverId}\0${p.projectId}`}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Dispatch project ${p.name}`}
-                    accessibilityState={{ selected: active }}
-                    onPress={() => setSelectedProject(p.name)}
-                    style={{
-                      paddingHorizontal: 10,
-                      paddingVertical: 6,
-                      borderRadius: 999,
-                      borderWidth: 1,
-                      borderColor: active ? colors.accent : colors.border,
-                      backgroundColor: active ? colors.surface2 : colors.surface0,
-                    }}
-                  >
-                    <Text style={{ fontSize: xs, fontWeight: "600", color: active ? colors.accent : colors.foregroundMuted }}>
-                      {p.name}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+              ) : (
+                <>
+                  {visibleProjects.map(p => {
+                    const keyValue = isRecommend ? p.name : p.projectId;
+                    const active = selectedProjectItem ? (isRecommend ? selectedProjectItem.name === p.name : selectedProjectItem.projectId === p.projectId) : false;
+                    const label = projectLabel(p);
+                    return (
+                      <Pressable
+                        key={`${p.serverId}\0${p.projectId}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Dispatch project ${label}`}
+                        accessibilityState={{ selected: active }}
+                        onPress={() => setSelectedProject(keyValue)}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 6,
+                          borderRadius: 999,
+                          borderWidth: 1,
+                          borderColor: active ? colors.accent : colors.border,
+                          backgroundColor: active ? colors.surface2 : colors.surface0,
+                        }}
+                      >
+                        <Text style={{ fontSize: xs, fontWeight: "600", color: active ? colors.accent : colors.foregroundMuted }}>
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                  {availableProjects.length > 12 && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={showAllProjects ? "Show fewer projects" : "Show all projects"}
+                      onPress={() => setShowAllProjects(!showAllProjects)}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: 999,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        backgroundColor: colors.surface1,
+                      }}
+                    >
+                      <Text style={{ fontSize: xs, fontWeight: "600", color: colors.accent }}>
+                        {showAllProjects ? "Show less" : `Show all (${availableProjects.length})`}
+                      </Text>
+                    </Pressable>
+                  )}
+                </>
+              )}
             </View>
           </View>
 
@@ -479,7 +545,7 @@ export function QuickDispatchModal({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Send dispatch"
-              disabled={submitting || !effectiveHostId || !project || !prompt.trim()}
+              disabled={submitDisabled}
               onPress={() => void submit()}
               style={{
                 minHeight: 40,
@@ -487,7 +553,7 @@ export function QuickDispatchModal({
                 borderRadius: 9,
                 justifyContent: "center",
                 backgroundColor: colors.accent,
-                opacity: submitting || !effectiveHostId || !project || !prompt.trim() ? 0.45 : 1,
+                opacity: submitDisabled ? 0.45 : 1,
               }}
             >
               <Text style={{ color: colors.accentForeground ?? colors.surface0, fontSize: sm, fontWeight: "700" }}>

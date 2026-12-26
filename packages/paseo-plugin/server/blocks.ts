@@ -10,7 +10,8 @@ import {
   type BlockedProjectRule,
 } from "../shared/repos";
 
-const MAX_STORE_BYTES = 1_048_576;
+export const MAX_STORE_BYTES = 1_048_576;
+export const STORE_PRUNE_TARGET_BYTES = 800_000;
 
 const blockStoreSchema = z.strictObject({
   version: z.literal(1),
@@ -35,12 +36,22 @@ export async function readJsonStore<T>(filePath: string, schema: z.ZodType<T>): 
   return schema.parse(JSON.parse(raw));
 }
 
-export async function writeJsonStore(filePath: string, data: unknown): Promise<void> {
+export async function writeJsonStore(
+  filePath: string,
+  data: unknown,
+  options?: { compact?: boolean },
+): Promise<void> {
+  const payload = options?.compact
+    ? JSON.stringify(data) + "\n"
+    : JSON.stringify(data, null, 2) + "\n";
+  if (Buffer.byteLength(payload, "utf8") > MAX_STORE_BYTES) {
+    throw new Error("State file exceeds maximum size.");
+  }
   const dir = join(filePath, "..");
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const tmp = join(dir, `.tmp-${randomUUID()}`);
   try {
-    await writeFile(tmp, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
+    await writeFile(tmp, payload, { mode: 0o600 });
     await rename(tmp, filePath);
   } catch (err) {
     await unlink(tmp).catch(() => {});

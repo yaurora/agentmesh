@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   dispatchRoutingConstraintsSchema,
@@ -93,6 +94,7 @@ export const failoverAttemptSchema = z.strictObject({
   fencedReason: z.string().min(1).max(64).optional(),
   staleDetected: z.boolean().optional(),
   cleanupStatus: failoverCleanupStatusSchema.optional(),
+  cleanupAttempts: z.number().int().nonnegative().max(32).optional(),
   errorSummary: z.string().max(240).optional(),
 });
 export type FailoverAttempt = z.infer<typeof failoverAttemptSchema>;
@@ -121,6 +123,7 @@ export const failoverTaskSchema = z.strictObject({
   graceStartedAt: z.number().int().nonnegative().optional(),
   waitingSince: z.number().int().nonnegative().optional(),
   excludedServerIds: z.array(concreteServerIdSchema).max(32),
+  failedServerIds: z.array(concreteServerIdSchema).max(32).optional(),
   currentAttempt: failoverAttemptSchema.optional(),
   fencedAttempts: z.array(failoverAttemptSchema).max(32),
   lastReasonCode: z.string().min(1).max(64).optional(),
@@ -157,10 +160,40 @@ export function buildAttemptIds(taskId: string, epoch: number): {
   const safeTask = idSchema.parse(taskId);
   const safeEpoch = z.number().int().positive().parse(epoch);
   const suffix = `-e${safeEpoch}`;
-  const trimmedTask = safeTask.length > 110 ? safeTask.slice(0, 110) : safeTask;
-  const attemptId = `${trimmedTask}${suffix}`;
-  const idempotencyKey = `fo-${attemptId}`.slice(0, 128);
+  const attemptId = safeTask.length <= 110
+    ? `${safeTask}${suffix}`
+    : `${safeTask.slice(0, 96)}-${createHash("sha256").update(safeTask, "utf8").digest("hex").slice(0, 12)}${suffix}`;
+  const idempotencyKey = `fo-${attemptId}`;
   return { attemptId, idempotencyKey };
+}
+
+function stripUndefined(value: unknown): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(stripUndefined);
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (v !== undefined) out[k] = stripUndefined(v);
+  }
+  return out;
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return "[" + value.map(canonicalJson).join(",") + "]";
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).sort();
+  return "{" + keys.map(key => JSON.stringify(key) + ":" + canonicalJson(record[key])).join(",") + "}";
+}
+
+/** Compare failover submission spec + normalized policy canonically, ignoring object key order and undefined fields. */
+export function areFailoverSubmitInputsEqual(
+  existing: Pick<FailoverTask, "spec" | "policy">,
+  next: { spec: FailoverTaskSpec; policy?: Partial<FailoverPolicy> },
+): boolean {
+  const normPolicy = failoverPolicySchema.parse({ ...DEFAULT_FAILOVER_POLICY, ...(next.policy ?? {}) });
+  const left = canonicalJson(stripUndefined({ spec: existing.spec, policy: existing.policy }));
+  const right = canonicalJson(stripUndefined({ spec: next.spec, policy: normPolicy }));
+  return left === right;
 }
 
 export function isTerminalFailoverState(state: FailoverTaskState): boolean {
@@ -205,6 +238,8 @@ export function createFailoverTask(
 export interface FailoverProbeObservation {
   epoch: number;
   state: FailoverProbeState;
+  workspaceId?: string;
+  agentId?: string;
   outcomeExcerpt?: string;
   errorSummary?: string;
 }
@@ -230,11 +265,22 @@ function fenceAttempt(
     status: "fenced",
     fencedAt: now,
     fencedReason: reason,
-    cleanupStatus: task.currentAttempt.agentId ? "pending" : "not_running",
+    cleanupStatus: reason === "CONFIRMED_NOT_STARTED" ? "not_running" : "pending",
     updatedAt: now,
   };
   const nextFenced = [...task.fencedAttempts, fenced].slice(-32);
   return { fencedAttempts: nextFenced, fenced };
+}
+
+function mergeAttemptIds(
+  attempt: FailoverAttempt,
+  probe: Pick<FailoverProbeObservation, "workspaceId" | "agentId">,
+): FailoverAttempt {
+  return {
+    ...attempt,
+    ...(probe.workspaceId && !attempt.workspaceId ? { workspaceId: probe.workspaceId } : {}),
+    ...(probe.agentId && !attempt.agentId ? { agentId: probe.agentId } : {}),
+  };
 }
 
 function addExclusion(existing: readonly string[], serverId: string | undefined): string[] {
@@ -278,16 +324,23 @@ export function evaluateLeaseTick(
     return { action: "noop" };
   }
 
+  const currentWithIds = mergeAttemptIds(task.currentAttempt, probe);
+  const taskWithIds: FailoverTask =
+    currentWithIds.workspaceId !== task.currentAttempt.workspaceId ||
+    currentWithIds.agentId !== task.currentAttempt.agentId
+      ? { ...task, currentAttempt: currentWithIds }
+      : task;
+
   if (probe.state === "completed") {
     return {
       action: "complete",
       nextTask: {
-        ...task,
+        ...taskWithIds,
         state: "completed",
         graceStartedAt: undefined,
         leaseExpiresAt: undefined,
         currentAttempt: {
-          ...task.currentAttempt,
+          ...currentWithIds,
           status: "completed",
           updatedAt: now,
         },
@@ -303,11 +356,11 @@ export function evaluateLeaseTick(
     return {
       action: "renew",
       nextTask: {
-        ...task,
-        leaseExpiresAt: now + task.policy.leaseTtlMs,
+        ...taskWithIds,
+        leaseExpiresAt: now + taskWithIds.policy.leaseTtlMs,
         graceStartedAt: undefined,
         currentAttempt: {
-          ...task.currentAttempt,
+          ...currentWithIds,
           status: "active",
           updatedAt: now,
         },
@@ -321,15 +374,15 @@ export function evaluateLeaseTick(
   }
 
   if (probe.state === "unreachable") {
-    const leaseDeadline = (task.leaseExpiresAt ?? task.currentAttempt.startedAt + task.policy.leaseTtlMs) + task.policy.gracePeriodMs;
+    const leaseDeadline = (taskWithIds.leaseExpiresAt ?? currentWithIds.startedAt + taskWithIds.policy.leaseTtlMs) + taskWithIds.policy.gracePeriodMs;
     if (now < leaseDeadline) {
       return {
         action: "wait_grace",
         nextTask: {
-          ...task,
-          graceStartedAt: task.graceStartedAt ?? now,
+          ...taskWithIds,
+          graceStartedAt: taskWithIds.graceStartedAt ?? now,
           currentAttempt: {
-            ...task.currentAttempt,
+            ...currentWithIds,
             status: "unreachable",
             updatedAt: now,
           },
@@ -339,7 +392,7 @@ export function evaluateLeaseTick(
         },
       };
     }
-    return decideReplacement(task, "LEASE_EXPIRED_UNREACHABLE", "Assigned host stayed unreachable past lease + grace deadline.", probe.errorSummary, now);
+    return decideReplacement(taskWithIds, "LEASE_EXPIRED_UNREACHABLE", "Assigned host stayed unreachable past lease + grace deadline.", probe.errorSummary, now);
   }
 
   // probe.state === "not_started" | "failed"
@@ -347,7 +400,7 @@ export function evaluateLeaseTick(
   const reasonText = probe.state === "not_started"
     ? "Target confirmed no agent started for this attempt."
     : "Assigned attempt failed on target host.";
-  return decideReplacement(task, reasonCode, reasonText, probe.errorSummary, now);
+  return decideReplacement(taskWithIds, reasonCode, reasonText, probe.errorSummary, now);
 }
 
 function decideReplacement(
@@ -407,6 +460,9 @@ function decideReplacement(
 
   const { fencedAttempts } = fenceAttempt(task, fencedReason, now);
   const nextEpoch = task.epoch + 1;
+  const failedServerIds = fencedReason === "ATTEMPT_FAILED"
+    ? addExclusion(task.failedServerIds ?? [], serverId)
+    : task.failedServerIds;
   return {
     action: "failover",
     fencedReason,
@@ -421,6 +477,7 @@ function decideReplacement(
       currentAttempt: undefined,
       fencedAttempts,
       excludedServerIds: addExclusion(task.excludedServerIds, serverId),
+      ...(failedServerIds && failedServerIds.length > 0 ? { failedServerIds } : {}),
       lastReasonCode: fencedReason,
       lastReason: `${baseReason} Fencing epoch ${task.epoch} and re-dispatching epoch ${nextEpoch}.`,
       updatedAt: now,
@@ -554,7 +611,14 @@ export function cancelFailoverTask(task: FailoverTask, now: number): FailoverTas
 export function updateFencedAttemptCleanup(
   task: FailoverTask,
   attemptId: string,
-  outcome: { staleDetected: boolean; cleanupStatus: FailoverCleanupStatus; errorSummary?: string },
+  outcome: {
+    staleDetected: boolean;
+    cleanupStatus: FailoverCleanupStatus;
+    cleanupAttempts?: number;
+    workspaceId?: string;
+    agentId?: string;
+    errorSummary?: string;
+  },
   now: number,
 ): FailoverTask {
   let changed = false;
@@ -563,8 +627,11 @@ export function updateFencedAttemptCleanup(
     changed = true;
     return {
       ...att,
+      ...(outcome.workspaceId && !att.workspaceId ? { workspaceId: outcome.workspaceId } : {}),
+      ...(outcome.agentId && !att.agentId ? { agentId: outcome.agentId } : {}),
       staleDetected: att.staleDetected || outcome.staleDetected,
       cleanupStatus: outcome.cleanupStatus,
+      ...(outcome.cleanupAttempts !== undefined ? { cleanupAttempts: outcome.cleanupAttempts } : {}),
       ...(outcome.errorSummary ? { errorSummary: outcome.errorSummary.slice(0, 240) } : {}),
       updatedAt: now,
     };
@@ -577,19 +644,54 @@ export function updateFencedAttemptCleanup(
   });
 }
 
-/** Allow waiting_for_host tasks to retry previously unreachable hosts after cooldown. */
+/** Record an in-flight dispatch that resolved after the task was cancelled or advanced past its epoch. */
+export function recordLateFencedAttempt(
+  task: FailoverTask,
+  attempt: { epoch: number; serverId: string; workspaceId?: string; agentId?: string; reason?: string },
+  now: number,
+): FailoverTask {
+  const { attemptId, idempotencyKey } = buildAttemptIds(task.taskId, attempt.epoch);
+  if (task.fencedAttempts.some(a => a.attemptId === attemptId)) {
+    return task;
+  }
+  const late: FailoverAttempt = {
+    epoch: attempt.epoch,
+    attemptId,
+    idempotencyKey,
+    serverId: attempt.serverId,
+    ...(attempt.workspaceId ? { workspaceId: attempt.workspaceId } : {}),
+    ...(attempt.agentId ? { agentId: attempt.agentId } : {}),
+    status: "fenced",
+    startedAt: now,
+    updatedAt: now,
+    fencedAt: now,
+    fencedReason: attempt.reason ?? "USER_CANCELLED_IN_FLIGHT",
+    staleDetected: true,
+    cleanupStatus: "pending",
+  };
+  return failoverTaskSchema.parse({
+    ...task,
+    fencedAttempts: [...task.fencedAttempts, late].slice(-32),
+    updatedAt: now,
+  });
+}
+
+/** Allow waiting_for_host tasks to retry transiently unreachable hosts after cooldown while preserving failed-host exclusions. */
 export function resolveWaitingExclusions(
   task: FailoverTask,
   baseExcluded: readonly string[],
   now: number,
   cooldownMs: number,
 ): string[] {
-  if (
-    task.waitingSince !== undefined &&
-    task.excludedServerIds.length > baseExcluded.length &&
-    now - task.waitingSince >= cooldownMs
-  ) {
-    return [...new Set(baseExcluded)];
+  const dedupBase = [...new Set(baseExcluded)];
+  const sticky = [...new Set([...dedupBase, ...(task.failedServerIds ?? [])])];
+  if (task.waitingSince !== undefined && now - task.waitingSince >= cooldownMs) {
+    if (task.excludedServerIds.some(id => !sticky.includes(id))) {
+      return sticky;
+    }
+    if (sticky.length > dedupBase.length && now - task.waitingSince >= cooldownMs * 2) {
+      return dedupBase;
+    }
   }
   return [...task.excludedServerIds];
 }

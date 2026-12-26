@@ -154,8 +154,8 @@ export default function contribute(server: PluginServerContext) {
     name: "mesh_failover_status",
     description: "Inspect a failover task's current epoch, state, attemptsUsed, active attempt, and fencedAttempts (including staleDetected and cleanupStatus).",
     input: failoverStatusRpc.input,
-    async execute(input) {
-      const result = await failover.status(input);
+    async execute(input, { paseo }) {
+      const result = await failover.status(input, paseo);
       return {
         isError: !result.ok,
         text: result.ok ? JSON.stringify(result) : `${result.errorCode}: ${result.reason}`,
@@ -168,8 +168,8 @@ export default function contribute(server: PluginServerContext) {
     name: "mesh_failover_cancel",
     description: "Cancel a failover task, fencing its active attempt and stopping all future automatic re-dispatches.",
     input: failoverCancelRpc.input,
-    async execute(input) {
-      const result = await failover.cancel(input);
+    async execute(input, { paseo }) {
+      const result = await failover.cancel(input, paseo);
       return {
         isError: !result.ok,
         text: result.ok ? JSON.stringify(result) : `${result.errorCode}: ${result.reason}`,

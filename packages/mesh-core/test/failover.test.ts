@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   applyFailoverDispatch,
+  areFailoverSubmitInputsEqual,
   buildAttemptIds,
   cancelFailoverTask,
   createFailoverTask,
@@ -9,6 +10,7 @@ import {
   evaluateLeaseTick,
   isStaleEpoch,
   planRoute,
+  recordLateFencedAttempt,
   resolveWaitingExclusions,
   updateFencedAttemptCleanup,
   type HostLoadObservation,
@@ -244,4 +246,129 @@ test("exhausted maxAttempts and cancel stop future failover", () => {
   assert.equal(cancelled.state, "cancelled");
   assert.equal(cancelled.fencedAttempts[0]?.fencedReason, "USER_CANCELLED");
   assert.equal(evaluateLeaseTick(cancelled, { epoch: 1, state: "unreachable" }, t0 + 99_000).action, "noop");
+});
+
+test("Ticket 07: unknown-outcome attempts stay pending on fence, persist reconciled IDs on renew, and record late in-flight attempts", () => {
+  const t0 = 1_000_000;
+  const created = createFailoverTask(
+    {
+      taskId: "t-unk-1",
+      spec: { project: "agentmesh", prompt: "Work" },
+      policy: { effectClass: "class_a", leaseTtlMs: 5_000, gracePeriodMs: 1_000, maxAttempts: 3 },
+    },
+    t0,
+  );
+  const unkLeased = applyFailoverDispatch(
+    { ...created, epoch: 1 },
+    1,
+    { ok: false, retryable: true, reasonCode: "DISPATCH_OUTCOME_UNKNOWN", reason: "dropped reply", serverId: "srv_a" },
+    t0,
+  );
+  assert.equal(unkLeased.currentAttempt?.agentId, undefined);
+
+  // Reconciled agentId/workspaceId persist onto currentAttempt during renew.
+  const renewed = evaluateLeaseTick(unkLeased, { epoch: 1, state: "running", workspaceId: "ws_rec", agentId: "ag_rec" }, t0 + 1_000);
+  assert.equal(renewed.action, "renew");
+  if (renewed.action === "renew") {
+    assert.equal(renewed.nextTask.currentAttempt?.workspaceId, "ws_rec");
+    assert.equal(renewed.nextTask.currentAttempt?.agentId, "ag_rec");
+  }
+
+  // Fencing unknown-agentId attempt on expiry or cancel MUST keep cleanupStatus: "pending".
+  const expired = evaluateLeaseTick(unkLeased, { epoch: 1, state: "unreachable" }, t0 + 10_000);
+  assert.equal(expired.action, "failover");
+  if (expired.action === "failover") {
+    assert.equal(expired.nextTask.fencedAttempts[0]?.cleanupStatus, "pending");
+  }
+  const cancelled = cancelFailoverTask(unkLeased, t0 + 2_000);
+  assert.equal(cancelled.fencedAttempts[0]?.cleanupStatus, "pending");
+
+  // Confirmed not_started may skip cleanup as not_running.
+  const notStarted = evaluateLeaseTick(unkLeased, { epoch: 1, state: "not_started" }, t0 + 2_000);
+  assert.equal(notStarted.action, "failover");
+  if (notStarted.action === "failover") {
+    assert.equal(notStarted.nextTask.fencedAttempts[0]?.cleanupStatus, "not_running");
+  }
+
+  // Late in-flight attempt after cancel is recorded in fencedAttempts as pending and deduped.
+  const withLate = recordLateFencedAttempt(cancelled, { epoch: 2, serverId: "srv_b", workspaceId: "ws_late", agentId: "ag_late" }, t0 + 3_000);
+  assert.equal(withLate.fencedAttempts.length, 2);
+  assert.equal(withLate.fencedAttempts[1]?.agentId, "ag_late");
+  assert.equal(withLate.fencedAttempts[1]?.cleanupStatus, "pending");
+  const deduped = recordLateFencedAttempt(withLate, { epoch: 2, serverId: "srv_b", workspaceId: "ws_late", agentId: "ag_late" }, t0 + 4_000);
+  assert.equal(deduped.fencedAttempts.length, 2);
+});
+
+test("Ticket 08: long taskIds stay collision-free, canonical spec+policy comparison works, and cooldown restores only unreachable hosts", () => {
+  // Long taskIds (>110 chars) sharing 115-char prefix produce distinct attemptId/idempotencyKey within 128 chars.
+  const prefix = "a".repeat(115);
+  const idA = buildAttemptIds(`${prefix}-one`, 1);
+  const idB = buildAttemptIds(`${prefix}-two`, 1);
+  assert.notEqual(idA.attemptId, idB.attemptId);
+  assert.notEqual(idA.idempotencyKey, idB.idempotencyKey);
+  assert.ok(idA.attemptId.length <= 128);
+  assert.ok(idA.idempotencyKey.length <= 128);
+
+  // Canonical spec + policy equality: reordered routing keys match, changed policy differs.
+  const existing = createFailoverTask(
+    {
+      taskId: "t-eq",
+      spec: { project: "agentmesh", prompt: "Do X", routing: { requiredOs: "darwin", requiredArch: "arm64" } },
+      policy: { effectClass: "class_a", maxAttempts: 3, leaseTtlMs: 60_000, gracePeriodMs: 30_000 },
+    },
+    1000,
+  );
+  assert.equal(
+    areFailoverSubmitInputsEqual(existing, {
+      spec: { project: "agentmesh", prompt: "Do X", routing: { requiredArch: "arm64", requiredOs: "darwin" } },
+      policy: { effectClass: "class_a", maxAttempts: 3 },
+    }),
+    true,
+  );
+  assert.equal(
+    areFailoverSubmitInputsEqual(existing, {
+      spec: { project: "agentmesh", prompt: "Do X", routing: { requiredOs: "darwin", requiredArch: "arm64" } },
+      policy: { effectClass: "class_b" },
+    }),
+    false,
+  );
+  assert.equal(
+    areFailoverSubmitInputsEqual(existing, {
+      spec: { project: "agentmesh", prompt: "Do X", routing: { requiredOs: "darwin", requiredArch: "arm64" } },
+      policy: { maxAttempts: 5 },
+    }),
+    false,
+  );
+
+  // Cooldown restores unreachable hosts while keeping ATTEMPT_FAILED hosts excluded (and deduplicates baseExcluded).
+  const t0 = 1_000_000;
+  const leased = applyFailoverDispatch(
+    {
+      ...createFailoverTask({ taskId: "t-cool", spec: { project: "agentmesh", prompt: "P", routing: { excludeServerIds: ["srv_user", "srv_user"] } } }, t0),
+      epoch: 1,
+    },
+    1,
+    { ok: true, serverId: "srv_failed", workspaceId: "ws1", agentId: "ag1" },
+    t0,
+  );
+  const failed = evaluateLeaseTick(leased, { epoch: 1, state: "failed" }, t0 + 1_000);
+  assert.equal(failed.action, "failover");
+  if (failed.action !== "failover") return;
+  assert.deepEqual(failed.nextTask.failedServerIds, ["srv_failed"]);
+
+  const withUnreachable = {
+    ...failed.nextTask,
+    excludedServerIds: ["srv_user", "srv_failed", "srv_unreach"],
+    waitingSince: t0 + 2_000,
+  };
+  assert.deepEqual(
+    resolveWaitingExclusions(withUnreachable, ["srv_user", "srv_user"], t0 + 32_000, 30_000),
+    ["srv_user", "srv_failed"],
+  );
+  // Only after 2x cooldown does fallback drop failed host when nothing else remains.
+  const onlySticky = { ...withUnreachable, excludedServerIds: ["srv_user", "srv_failed"] };
+  assert.deepEqual(
+    resolveWaitingExclusions(onlySticky, ["srv_user", "srv_user"], t0 + 62_000, 30_000),
+    ["srv_user"],
+  );
 });

@@ -6,8 +6,10 @@ import {
   dispatchReceiptSchema,
   formatAgentLabel,
   mapPaseoAgentCreateOptions,
+  matchProjectsByCwd,
   resolveDispatchReceipt,
   resolveTargetProject,
+  sanitizeDispatchErrorText,
   validateDispatchIntentConstraints,
   type DispatchErrorCode,
   type DispatchIntent,
@@ -17,15 +19,91 @@ import {
 import type { PaseoApi, PaseoWorkspaceAgentCreateOptions, PaseoWorkspaceHandle } from "@getpaseo/client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
+import { CAPABILITY_TIMEOUT_MS } from "../shared/paseo-capabilities";
 import {
   dispatchReceiptsRpc,
   dispatchRpc,
   taskStatusRpc,
   type DispatchRouteSummary,
 } from "../shared/repos";
-import { agentMeshV2Dir, readJsonStore, writeJsonStore, type BlockStore } from "./blocks";
-import { readCapabilities, readPaseoNodes } from "./paseo-nodes";
-import { getEffectiveHostCapacity, readHostLoadFromHandle, type RoutingStore } from "./routing";
+import { STORE_PRUNE_TARGET_BYTES, agentMeshV2Dir, readJsonStore, writeJsonStore, type BlockStore } from "./blocks";
+import { readCapabilities, readLocalPaseoDirectory } from "./paseo-nodes";
+import { HostDirectoryUnavailableError, getEffectiveHostCapacity, readHostLoadFromHandle, type RoutingStore } from "./routing";
+
+const DEFAULT_CREATE_TIMEOUT_MS = 30_000;
+const MAX_STORED_RECEIPTS = 1_000;
+
+function pruneReceipts(
+  receipts: Record<string, DispatchReceipt>,
+  preserveKey: string,
+): Record<string, DispatchReceipt> {
+  const out: Record<string, DispatchReceipt> = { ...receipts };
+  const keys = Object.keys(out);
+  const fits = () =>
+    Object.keys(out).length <= MAX_STORED_RECEIPTS &&
+    Buffer.byteLength(JSON.stringify({ version: 1, receipts: out }) + "\n", "utf8") <= STORE_PRUNE_TARGET_BYTES;
+  if (fits()) return out;
+
+  const evictable = keys
+    .filter(k => k !== preserveKey && (out[k]!.status === "confirmed" || out[k]!.status === "failed"))
+    .sort((a, b) => out[a]!.updatedAt - out[b]!.updatedAt || (a < b ? -1 : a > b ? 1 : 0));
+  for (const key of evictable) {
+    delete out[key];
+    if (fits()) break;
+  }
+  return out;
+}
+
+function disposeRemoteSafe(target: PaseoApi | undefined) {
+  if (!target || typeof target.dispose !== "function") return;
+  try {
+    void Promise.resolve(target.dispose()).catch(() => {});
+  } catch {
+    // Ignore disposal errors.
+  }
+}
+
+async function withRemoteTimeout<T>(
+  work: (isCancelled: () => boolean) => Promise<T>,
+  timeoutMs: number,
+): Promise<T> {
+  let cancelled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      cancelled = true;
+      reject(new Error("Remote operation timed out."));
+    }, timeoutMs);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([work(() => cancelled), timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function openRemoteClient(paseo: PaseoApi, serverId: string, timeoutMs: number): Promise<PaseoApi> {
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const clientPromise = Promise.resolve().then(() => paseo.hosts.client(serverId));
+  void clientPromise.then(handle => {
+    if (timedOut) disposeRemoteSafe(handle);
+    return undefined;
+  }, () => undefined);
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      reject(new Error("Remote client open timed out."));
+    }, timeoutMs);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([clientPromise, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 const receiptStoreSchema = z.strictObject({
   version: z.literal(1),
@@ -111,31 +189,46 @@ export function registerDispatch(
   options?: {
     storePath?: string;
     now?: () => number;
+    remoteTimeoutMs?: number;
+    createTimeoutMs?: number;
   },
 ): Dispatcher {
   // Separate filename from 0.2.x repoId-keyed receipts so upgrades never fail schema validation.
   const storePath = options?.storePath ?? join(agentMeshV2Dir(), "dispatch-receipts-v3.json");
   const now = options?.now ?? Date.now;
-  let queue: Promise<unknown> = Promise.resolve();
+  const remoteTimeoutMs = options?.remoteTimeoutMs ?? CAPABILITY_TIMEOUT_MS;
+  const createTimeoutMs = options?.createTimeoutMs ?? DEFAULT_CREATE_TIMEOUT_MS;
+  let dispatchQueue: Promise<unknown> = Promise.resolve();
+  let storeQueue: Promise<unknown> = Promise.resolve();
 
-  function serialized<T>(fn: () => Promise<T>): Promise<T> {
-    const next = queue.then(fn, fn);
-    queue = next.catch(() => {});
+  function serializeDispatch<T>(fn: () => Promise<T>): Promise<T> {
+    const next = dispatchQueue.then(fn, fn);
+    dispatchQueue = next.catch(() => {});
     return next;
   }
 
-  async function load(): Promise<z.output<typeof receiptStoreSchema>> {
-    return (await readJsonStore(storePath, receiptStoreSchema)) ?? { version: 1, receipts: {} };
+  function serializeStore<T>(fn: () => Promise<T>): Promise<T> {
+    const next = storeQueue.then(fn, fn);
+    storeQueue = next.catch(() => {});
+    return next;
   }
 
-  async function saveReceipt(receipt: DispatchReceipt): Promise<DispatchReceipt> {
-    const store = await load();
-    store.receipts[receipt.idempotencyKey] = receipt;
-    await writeJsonStore(storePath, store);
-    return receipt;
+  function load(): Promise<z.output<typeof receiptStoreSchema>> {
+    return serializeStore(async () =>
+      (await readJsonStore(storePath, receiptStoreSchema)) ?? { version: 1, receipts: {} });
   }
 
-  const dispatch: Dispatcher["dispatch"] = (rawInput, paseo) => serialized(async () => {
+  function saveReceipt(receipt: DispatchReceipt): Promise<DispatchReceipt> {
+    return serializeStore(async () => {
+      const store = (await readJsonStore(storePath, receiptStoreSchema)) ?? { version: 1, receipts: {} };
+      store.receipts[receipt.idempotencyKey] = receipt;
+      store.receipts = pruneReceipts(store.receipts, receipt.idempotencyKey);
+      await writeJsonStore(storePath, store, { compact: true });
+      return receipt;
+    });
+  }
+
+  const dispatch: Dispatcher["dispatch"] = (rawInput, paseo) => serializeDispatch(async () => {
     const idempotencyKey = rawInput.idempotencyKey ?? `disp-${randomUUID().slice(0, 12)}`;
     const taskId = rawInput.taskId ?? idempotencyKey;
     const attemptId = rawInput.attemptId ?? "a1";
@@ -213,8 +306,11 @@ export function registerDispatch(
           ...(intent.provider ? { provider: intent.provider } : {}),
           ...(intent.model ? { model: intent.model } : {}),
           ...(intent.modeId ? { modeId: intent.modeId } : {}),
-        }, paseo);
-      } catch {
+        }, paseo, { throwOnDirectoryError: true });
+      } catch (err) {
+        if (err instanceof HostDirectoryUnavailableError) {
+          return fail("NODE_OFFLINE", "Paseo host directory unavailable.");
+        }
         return fail("DISPATCH_CONFIG_INVALID", "Automatic routing failed due to invalid local routing configuration.");
       }
 
@@ -222,7 +318,9 @@ export function registerDispatch(
         selectionMode: "auto",
         candidatesCount: plan.candidates.length,
         eligibleCount: plan.candidates.filter(c => c.eligible).length,
-        ...(plan.action === "dispatch" ? { matchedRules: plan.matchedRules } : { reasonCode: plan.reasonCode }),
+        ...(plan.action === "dispatch"
+          ? { selectedServerId: plan.selectedServerId, matchedRules: plan.matchedRules }
+          : { reasonCode: plan.reasonCode }),
       };
 
       if (plan.action === "stay_in_session") {
@@ -247,7 +345,7 @@ export function registerDispatch(
 
       let directory;
       try {
-        directory = await readPaseoNodes(paseo, false);
+        directory = await withRemoteTimeout(() => readLocalPaseoDirectory(paseo), remoteTimeoutMs);
       } catch {
         return fail("NODE_OFFLINE", "Paseo host directory unavailable.");
       }
@@ -260,16 +358,52 @@ export function registerDispatch(
       if (!route.ok) return fail(route.errorCode, route.reason);
       resolvedTargetServerId = intent.targetServerId;
       isSelf = route.isSelf;
+
+      if (routing) {
+        let explicitPolicy;
+        try {
+          explicitPolicy = await routing.getPolicy();
+        } catch {
+          return fail("DISPATCH_CONFIG_INVALID", "Local routing configuration is invalid or unreadable.");
+        }
+        const { effectiveRole, maxConcurrent, drain } = getEffectiveHostCapacity(explicitPolicy, resolvedTargetServerId, isSelf);
+        if (drain) {
+          return fail("ROUTE_BLOCKED", "Target host is draining; un-drain host policy before dispatching.");
+        }
+        if (effectiveRole === "reserved" || maxConcurrent === 0) {
+          return fail("ROUTE_BLOCKED", "Target host is reserved (maxConcurrent = 0); update host policy before dispatching.");
+        }
+      }
+    }
+
+    // Reject duplicate (targetServerId, taskId, attemptId) with a different idempotencyKey before remote side effects.
+    const latestStore = await load().catch(() => undefined);
+    if (!latestStore) {
+      return fail("DISPATCH_CONFIG_INVALID", "Local dispatch receipt store is invalid or unreadable.", undefined, routeSummary);
+    }
+    const collided = Object.values(latestStore.receipts).some(r =>
+      r.idempotencyKey !== intent.idempotencyKey &&
+      r.targetServerId === resolvedTargetServerId &&
+      r.taskId === intent.taskId &&
+      r.attemptId === intent.attemptId);
+    if (collided) {
+      return fail(
+        "DISPATCH_CONFLICT",
+        "Another dispatch receipt already uses this (targetServerId, taskId, attemptId) with a different idempotencyKey.",
+        undefined,
+        routeSummary,
+      );
     }
 
     let remote: PaseoApi | undefined;
+    let pendingSaved = false;
     const createdAt = now();
     const agentLabel = formatAgentLabel(intent.role);
 
     try {
-      const target = isSelf ? paseo : (remote = await paseo.hosts.client(resolvedTargetServerId));
+      const target = isSelf ? paseo : (remote = await openRemoteClient(paseo, resolvedTargetServerId, remoteTimeoutMs));
       if (!isSelf) {
-        const remoteDir = await target.hosts.list();
+        const remoteDir = await withRemoteTimeout(() => target.hosts.list(), remoteTimeoutMs);
         const verifiedId = typeof remoteDir?.self?.serverId === "string" && SERVER_ID_RE.test(remoteDir.self.serverId)
           ? remoteDir.self.serverId
           : null;
@@ -305,7 +439,7 @@ export function registerDispatch(
           );
         }
 
-        const liveLoad = await readHostLoadFromHandle(target, resolvedTargetServerId);
+        const liveLoad = await readHostLoadFromHandle(target, resolvedTargetServerId, remoteTimeoutMs);
         if (liveLoad.unavailable || liveLoad.hasMore) {
           return fail(
             "ROUTE_LOAD_UNAVAILABLE",
@@ -324,7 +458,10 @@ export function registerDispatch(
         }
       }
 
-      const capabilities = await readCapabilities(target, isSelf, () => false);
+      const capabilities = await withRemoteTimeout(
+        isCancelled => readCapabilities(target, isSelf, isCancelled),
+        remoteTimeoutMs,
+      );
 
       // Resolve project path directly from target's live Paseo projects unless cwd was explicitly supplied.
       let targetCwd = intent.cwd;
@@ -346,31 +483,65 @@ export function registerDispatch(
         }
         targetCwd = resolved.project.rootPath;
         workspaceKind = resolved.project.kind === "git" ? "worktree" : "directory";
+      } else {
+        const liveProjects = capabilities.projects ?? [];
+        const matchedByCwd = matchProjectsByCwd(targetCwd, liveProjects);
+        const resolvedByRef = resolveTargetProject(intent.project, liveProjects);
+        const allMatched = resolvedByRef.ok ? [...matchedByCwd, resolvedByRef.project] : matchedByCwd;
+        const blockRefs = [
+          intent.project,
+          targetCwd,
+          ...allMatched.flatMap(p => [p.projectId, p.name, p.rootPath]),
+        ];
+        try {
+          if (await blocks.isBlocked(resolvedTargetServerId, blockRefs)) {
+            return fail(
+              "PROJECT_BLOCKED",
+              "This project is blocked for plugin-initiated dispatch on the target host (host-level-guardrail).",
+              undefined,
+              routeSummary,
+            );
+          }
+        } catch {
+          return fail("DISPATCH_CONFIG_INVALID", "Local blocklist configuration is invalid or unreadable.", undefined, routeSummary);
+        }
+        if (matchedByCwd.length > 0) {
+          workspaceKind = matchedByCwd[0]!.kind === "git" ? "worktree" : "directory";
+        }
       }
 
       const mapped = mapPaseoAgentCreateOptions({ cwd: targetCwd, intent, capabilities, agentLabel });
       if (!mapped.ok) return fail(mapped.errorCode, mapped.reason, undefined, routeSummary);
 
       // Persist pending BEFORE creating remote side effects so crashes fail closed as unknown.
-      let pending = await saveReceipt(makeReceipt(
-        intent,
-        resolvedTargetServerId,
-        selectionMode,
-        resolution.digest,
-        "pending",
-        createdAt,
-        now(),
-        { agentLabel },
-      ));
+      let pending: DispatchReceipt;
+      try {
+        pending = await saveReceipt(makeReceipt(
+          intent,
+          resolvedTargetServerId,
+          selectionMode,
+          resolution.digest,
+          "pending",
+          createdAt,
+          now(),
+          { agentLabel },
+        ));
+        pendingSaved = true;
+      } catch {
+        return fail("DISPATCH_CONFIG_INVALID", "Local dispatch receipt store could not be updated.", undefined, routeSummary);
+      }
 
       let workspace: PaseoWorkspaceHandle;
       try {
-        workspace = await target.workspaces.create({
-          source: workspaceKind === "worktree"
-            ? { kind: "worktree", cwd: targetCwd }
-            : { kind: "directory", path: targetCwd },
-          idempotencyKey: intent.idempotencyKey,
-        });
+        workspace = await withRemoteTimeout(
+          () => target.workspaces.create({
+            source: workspaceKind === "worktree"
+              ? { kind: "worktree", cwd: targetCwd }
+              : { kind: "directory", path: targetCwd },
+            idempotencyKey: intent.idempotencyKey,
+          }),
+          createTimeoutMs,
+        );
       } catch {
         const unknown = await saveReceipt(makeReceipt(
           intent,
@@ -413,11 +584,15 @@ export function registerDispatch(
       let agentId: string | undefined;
       try {
         const { cwd: _, ...workspaceAgentOptions } = mapped.options;
-        const agent = typeof workspace.agents?.create === "function"
-          ? await workspace.agents.create(workspaceAgentOptions as PaseoWorkspaceAgentCreateOptions)
-          : workspace.directory
-            ? await target.agents.create({ ...mapped.options, cwd: workspace.directory })
-            : undefined;
+        const agent = await withRemoteTimeout(async () => {
+          if (typeof workspace.agents?.create === "function") {
+            return workspace.agents.create(workspaceAgentOptions as PaseoWorkspaceAgentCreateOptions);
+          }
+          if (workspace.directory) {
+            return target.agents.create({ ...mapped.options, cwd: workspace.directory });
+          }
+          return undefined;
+        }, createTimeoutMs);
         agentId = validId(agent?.id) ? agent.id : undefined;
       } catch {
         const unknown = await saveReceipt(makeReceipt(
@@ -464,19 +639,27 @@ export function registerDispatch(
         receipt: confirmed,
         ...(routeSummary ? { routeSummary } : {}),
       };
-    } finally {
-      if (remote && typeof remote.dispose === "function") {
-        try {
-          void Promise.resolve(remote.dispose()).catch(() => {});
-        } catch {
-          // Ignore disposal errors.
-        }
+    } catch {
+      if (pendingSaved) {
+        return fail("DISPATCH_OUTCOME_UNKNOWN", "Dispatch outcome could not be persisted after remote start.", undefined, routeSummary);
       }
+      return fail("NODE_OFFLINE", "Target host became unreachable before workspace creation.", undefined, routeSummary);
+    } finally {
+      disposeRemoteSafe(remote);
     }
   });
 
-  const status: Dispatcher["status"] = ({ idempotencyKey }, paseo) => serialized(async () => {
-    const store = await load();
+  const status: Dispatcher["status"] = async ({ idempotencyKey }, paseo) => {
+    let store: z.output<typeof receiptStoreSchema>;
+    try {
+      store = await load();
+    } catch {
+      return {
+        ok: false as const,
+        errorCode: "DISPATCH_CONFIG_INVALID" as const,
+        reason: "Local dispatch receipt store is invalid or unreadable.",
+      };
+    }
     const initial = Object.hasOwn(store.receipts, idempotencyKey) ? store.receipts[idempotencyKey] : undefined;
     if (!initial) {
       return { ok: false as const, errorCode: "RECEIPT_NOT_FOUND" as const, reason: "No dispatch receipt matches this idempotencyKey." };
@@ -499,7 +682,7 @@ export function registerDispatch(
 
     let directory;
     try {
-      directory = await readPaseoNodes(paseo, false);
+      directory = await withRemoteTimeout(() => readLocalPaseoDirectory(paseo), remoteTimeoutMs);
     } catch {
       return {
         ...base(),
@@ -530,9 +713,9 @@ export function registerDispatch(
 
     let remote: PaseoApi | undefined;
     try {
-      const target = route.isSelf ? paseo : (remote = await paseo.hosts.client(receipt.targetServerId));
+      const target = route.isSelf ? paseo : (remote = await openRemoteClient(paseo, receipt.targetServerId, remoteTimeoutMs));
       if (!route.isSelf) {
-        const remoteDir = await target.hosts.list();
+        const remoteDir = await withRemoteTimeout(() => target.hosts.list(), remoteTimeoutMs);
         const verifiedId = typeof remoteDir?.self?.serverId === "string" && SERVER_ID_RE.test(remoteDir.self.serverId)
           ? remoteDir.self.serverId
           : null;
@@ -560,8 +743,24 @@ export function registerDispatch(
             recommendedAction: "Hold — target cannot list agents to reconcile DISPATCH_OUTCOME_UNKNOWN.",
           };
         }
-        const listed = await target.agents.list({});
-        const match = listed.entries.find(entry =>
+        const listed = await withRemoteTimeout(
+          () => target.agents.list({ includeBackground: true, filter: { includeArchived: true } }),
+          remoteTimeoutMs,
+        );
+        if (!listed || typeof listed !== "object" || !Array.isArray(listed.entries)) {
+          return {
+            ...base(),
+            state: "unreachable" as const,
+            pendingPermissionCount: 0,
+            hasError: false,
+            safeToRedistribute: false,
+            recommendedAction: "Hold — target returned malformed agent listing; cannot prove absence safely.",
+          };
+        }
+        const exactMatch = listed.entries.find(entry =>
+          entry.agent?.labels?.["agentmesh.idempotencyKey"] === receipt.idempotencyKey);
+        const match = exactMatch ?? listed.entries.find(entry =>
+          entry.agent?.labels?.["agentmesh.idempotencyKey"] === undefined &&
           entry.agent?.labels?.["agentmesh.task"] === receipt.taskId &&
           entry.agent?.labels?.["agentmesh.attempt"] === receipt.attemptId);
         if (!match) {
@@ -610,7 +809,7 @@ export function registerDispatch(
       }
 
       const handle = target.agents.ref(receipt.agentId);
-      const refreshed = await handle.refresh();
+      const refreshed = await withRemoteTimeout(() => handle.refresh(), remoteTimeoutMs);
       const snap = refreshed?.agent ?? handle.current();
       if (!snap) {
         return {
@@ -624,14 +823,18 @@ export function registerDispatch(
       }
 
       const pendingPermissionCount = Array.isArray(snap.pendingPermissions) ? snap.pendingPermissions.length : 0;
-      const errorSummary = excerptText(snap.lastError, 240);
+      const isWaitingPermission = pendingPermissionCount > 0 || snap.attentionReason === "permission";
+      const errorSummary = sanitizeDispatchErrorText(snap.lastError, 240);
       const hasError = snap.status === "error" || Boolean(snap.lastError) || snap.attentionReason === "error";
       const usage = sanitizeUsage(snap.lastUsage);
 
       let outcomeExcerpt: string | undefined;
       if (typeof handle.timeline?.refetch === "function") {
         try {
-          const timeline = await handle.timeline.refetch({ direction: "tail", limit: 12 });
+          const timeline = await withRemoteTimeout(
+            () => handle.timeline.refetch({ direction: "tail", limit: 12 }),
+            remoteTimeoutMs,
+          );
           const lastAssistant = [...(timeline.entries ?? [])]
             .reverse()
             .find(entry => entry.item?.type === "assistant_message" && typeof entry.item.text === "string");
@@ -652,12 +855,24 @@ export function registerDispatch(
         ...(usage ? { usage } : {}),
       };
 
-      if (pendingPermissionCount > 0) {
+      if (isWaitingPermission) {
         return {
           ...common,
           state: "waiting_permission" as const,
           safeToRedistribute: false,
           recommendedAction: "Agent is alive and waiting for permission approval — do not kill or re-distribute.",
+        };
+      }
+      if (
+        snap.status === "running" ||
+        snap.status === "initializing" ||
+        (snap.activeTurn != null && snap.status !== "error" && snap.status !== "closed")
+      ) {
+        return {
+          ...common,
+          state: "running" as const,
+          safeToRedistribute: false,
+          recommendedAction: "Task is still running on target host. Wait and re-check status rather than duplicating work.",
         };
       }
       if (hasError) {
@@ -668,14 +883,6 @@ export function registerDispatch(
           recommendedAction: "Inspect partial edits/side effects, then re-distribute with a new attemptId and idempotencyKey.",
         };
       }
-      if (snap.status === "running" || snap.status === "initializing" || snap.activeTurn != null) {
-        return {
-          ...common,
-          state: "running" as const,
-          safeToRedistribute: false,
-          recommendedAction: "Task is still running on target host. Wait and re-check status rather than duplicating work.",
-        };
-      }
       if (snap.status === "closed" || (snap.archivedAt != null && snap.status !== "idle")) {
         return {
           ...common,
@@ -684,11 +891,19 @@ export function registerDispatch(
           recommendedAction: "Session closed before clean idle completion. Check target worktree before re-distributing.",
         };
       }
+      if (snap.status === "idle") {
+        return {
+          ...common,
+          state: "completed" as const,
+          safeToRedistribute: false,
+          recommendedAction: "Review outcomeExcerpt and verify diffs/checks on the target worktree.",
+        };
+      }
       return {
         ...common,
-        state: "completed" as const,
+        state: "unreachable" as const,
         safeToRedistribute: false,
-        recommendedAction: "Review outcomeExcerpt and verify diffs/checks on the target worktree.",
+        recommendedAction: "Hold — agent reported an unrecognized lifecycle state; inspect target host manually.",
       };
     } catch {
       return {
@@ -700,24 +915,25 @@ export function registerDispatch(
         recommendedAction: "Hold — failed to query target host. Never auto-redistribute while remote state is unknown.",
       };
     } finally {
-      if (remote && typeof remote.dispose === "function") {
-        try {
-          void Promise.resolve(remote.dispose()).catch(() => {});
-        } catch {
-          // Ignore disposal errors.
-        }
-      }
+      disposeRemoteSafe(remote);
     }
-  });
+  };
 
   server.handle(dispatchRpc, (input, { paseo }) => dispatch(input, paseo));
   server.handle(taskStatusRpc, (input, { paseo }) => status(input, paseo));
   server.handle(dispatchReceiptsRpc, async () => {
-    const store = await load();
-    const receipts = Object.values(store.receipts)
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, 200);
-    return { receipts };
+    try {
+      const store = await load();
+      const receipts = Object.values(store.receipts)
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(0, 200);
+      return { receipts };
+    } catch {
+      return {
+        receipts: [],
+        storeError: "Local dispatch receipt store is invalid or unreadable.",
+      };
+    }
   });
 
   return { dispatch, status };

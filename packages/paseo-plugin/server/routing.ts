@@ -1,14 +1,14 @@
 import { join } from "node:path";
 import {
   DEFAULT_ROUTING_POLICY_DEFAULTS,
-  SERVER_ID_RE,
   normalizeRoutingPolicyStore,
   planRoute,
   routingPolicyStoreAnySchema,
+  summarizeHostLoadEntries,
+  unavailableHostLoad,
   type HostLoadObservation,
   type HostRole,
   type HostRoutingPolicy,
-  type PaseoNodeEntry,
   type RoutingPolicyStoreV2,
 } from "@agentmesh/core";
 import type { PaseoApi } from "@getpaseo/client";
@@ -24,7 +24,7 @@ import {
   type RoutePlanOutput,
 } from "../shared/routing";
 import { agentMeshV2Dir, readJsonStore, writeJsonStore, type BlockStore } from "./blocks";
-import { readPaseoNodes } from "./paseo-nodes";
+import { readPaseoNodesForRouting } from "./paseo-nodes";
 
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 function isSafeKey(value: string): boolean {
@@ -70,44 +70,6 @@ function applyHostPatch(existing: HostRoutingPolicy | undefined, patch: HostRout
   return next;
 }
 
-function summarizeLoadFromEntries(
-  serverId: string,
-  entries: readonly unknown[],
-  hasMore: boolean,
-): HostLoadObservation {
-  let activeCount = 0;
-  let runningCount = 0;
-  let waitingPermissionCount = 0;
-  for (const raw of entries) {
-    const agent = (raw as { agent?: Record<string, unknown> } | undefined)?.agent;
-    if (!agent || typeof agent.id !== "string" || !agent.id || agent.archivedAt != null) continue;
-    const isRunning = agent.status === "running" || agent.status === "initializing";
-    const isWaitingPermission = agent.attentionReason === "permission";
-    if (isRunning) runningCount++;
-    if (isWaitingPermission) waitingPermissionCount++;
-    if (isRunning || isWaitingPermission) activeCount++;
-  }
-  return {
-    serverId,
-    activeCount,
-    runningCount,
-    waitingPermissionCount,
-    hasMore,
-    unavailable: false,
-  };
-}
-
-function unavailableLoad(serverId: string): HostLoadObservation {
-  return {
-    serverId,
-    activeCount: 0,
-    runningCount: 0,
-    waitingPermissionCount: 0,
-    hasMore: false,
-    unavailable: true,
-  };
-}
-
 export function getEffectiveHostCapacity(
   policy: RoutingPolicyStoreV2,
   serverId: string,
@@ -134,24 +96,24 @@ export async function readHostLoadFromHandle(
   serverId: string,
   timeoutMs = CAPABILITY_TIMEOUT_MS,
 ): Promise<HostLoadObservation> {
-  if (typeof target.agents?.list !== "function") return unavailableLoad(serverId);
+  if (typeof target.agents?.list !== "function") return unavailableHostLoad(serverId);
   let cancelled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const work = (async (): Promise<HostLoadObservation> => {
     const listed = await target.agents.list({});
-    if (cancelled) return unavailableLoad(serverId);
+    if (cancelled) return unavailableHostLoad(serverId);
     if (!listed || typeof listed !== "object" || !Array.isArray(listed.entries)) {
-      return unavailableLoad(serverId);
+      return unavailableHostLoad(serverId);
     }
     const hasMore = listed.pageInfo?.hasMore === true;
-    return summarizeLoadFromEntries(serverId, listed.entries, hasMore);
-  })().catch(() => unavailableLoad(serverId));
+    return summarizeHostLoadEntries(serverId, listed.entries, hasMore);
+  })().catch(() => unavailableHostLoad(serverId));
 
   const timeout = new Promise<HostLoadObservation>(resolve => {
     timer = setTimeout(() => {
       cancelled = true;
-      resolve(unavailableLoad(serverId));
+      resolve(unavailableHostLoad(serverId));
     }, timeoutMs);
     timer.unref?.();
   });
@@ -163,116 +125,17 @@ export async function readHostLoadFromHandle(
   }
 }
 
-function disposeSafe(target: PaseoApi | undefined) {
-  if (!target || typeof target.dispose !== "function") return;
-  try {
-    void Promise.resolve(target.dispose()).catch(() => {});
-  } catch {
-    // Ignore disposal errors.
+export class HostDirectoryUnavailableError extends Error {
+  constructor() {
+    super("Paseo host directory unavailable.");
+    this.name = "HostDirectoryUnavailableError";
   }
-}
-
-async function observeHostLoad(
-  paseo: PaseoApi,
-  serverId: string,
-  isSelf: boolean,
-): Promise<{ load: HostLoadObservation; identityMismatch: boolean }> {
-  if (!isSelf && typeof paseo.hosts?.client !== "function") {
-    return { load: unavailableLoad(serverId), identityMismatch: false };
-  }
-
-  let cancelled = false;
-  let disposed = false;
-  let remote: PaseoApi | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-
-  const disposeRemote = (target: PaseoApi | undefined) => {
-    if (disposed) return;
-    disposed = true;
-    disposeSafe(target);
-  };
-
-  const work = (async (): Promise<{ load: HostLoadObservation; identityMismatch: boolean }> => {
-    const target = isSelf ? paseo : (remote = await paseo.hosts.client(serverId));
-    if (cancelled) return { load: unavailableLoad(serverId), identityMismatch: false };
-
-    if (!isSelf) {
-      const remoteDir = await target.hosts.list();
-      if (cancelled) return { load: unavailableLoad(serverId), identityMismatch: false };
-      const verifiedId = typeof remoteDir?.self?.serverId === "string" && SERVER_ID_RE.test(remoteDir.self.serverId)
-        ? remoteDir.self.serverId
-        : null;
-      if (verifiedId !== serverId) {
-        return { load: unavailableLoad(serverId), identityMismatch: true };
-      }
-    }
-
-    if (typeof target.agents?.list !== "function") {
-      return { load: unavailableLoad(serverId), identityMismatch: false };
-    }
-
-    const listed = await target.agents.list({});
-    if (cancelled) return { load: unavailableLoad(serverId), identityMismatch: false };
-    const entries = Array.isArray(listed?.entries) ? listed.entries : [];
-    const hasMore = listed?.pageInfo?.hasMore === true;
-    return {
-      load: summarizeLoadFromEntries(serverId, entries, hasMore),
-      identityMismatch: false,
-    };
-  })()
-    .catch(() => ({ load: unavailableLoad(serverId), identityMismatch: false }))
-    .finally(() => disposeRemote(remote));
-
-  const timeout = new Promise<{ load: HostLoadObservation; identityMismatch: boolean }>(resolve => {
-    timer = setTimeout(() => {
-      cancelled = true;
-      disposeRemote(remote);
-      resolve({ load: unavailableLoad(serverId), identityMismatch: false });
-    }, CAPABILITY_TIMEOUT_MS);
-    timer.unref?.();
-  });
-
-  try {
-    return await Promise.race([work, timeout]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-async function observeFleetLoad(
-  paseo: PaseoApi,
-  nodes: readonly PaseoNodeEntry[],
-  selfServerId: string | null,
-): Promise<{
-  loadByServerId: Map<string, HostLoadObservation>;
-  identityMismatchedServerIds: Set<string>;
-}> {
-  const targets = nodes.filter(node =>
-    node.serverId !== null && (
-      node.linkKind === "self" ||
-      (node.linkKind === "daemon-linked" && node.enabled === true && node.status === "online")
-    ));
-
-  const results = await Promise.all(targets.map(async node => {
-    const serverId = node.serverId!;
-    const isSelf = node.linkKind === "self" || (selfServerId !== null && serverId === selfServerId);
-    const res = await observeHostLoad(paseo, serverId, isSelf);
-    return { serverId, ...res };
-  }));
-
-  const loadByServerId = new Map<string, HostLoadObservation>();
-  const identityMismatchedServerIds = new Set<string>();
-  for (const res of results) {
-    loadByServerId.set(res.serverId, res.load);
-    if (res.identityMismatch) identityMismatchedServerIds.add(res.serverId);
-  }
-  return { loadByServerId, identityMismatchedServerIds };
 }
 
 export interface RoutingStore {
   getAllTags(): Promise<Map<string, string[]>>;
   getPolicy(): Promise<RoutingPolicyStoreV2>;
-  plan(input: RoutePlanInput, paseo: PaseoApi): Promise<RoutePlanOutput>;
+  plan(input: RoutePlanInput, paseo: PaseoApi, options?: { throwOnDirectoryError?: boolean }): Promise<RoutePlanOutput>;
 }
 
 export function registerRouting(
@@ -361,7 +224,7 @@ export function registerRouting(
     return { trustBoundary: "coordinator-local-policy" as const, policy: store };
   }));
 
-  const plan: RoutingStore["plan"] = async (rawInput, paseo) => {
+  const plan: RoutingStore["plan"] = async (rawInput, paseo, planOptions) => {
     const input = planRouteRpc.input.parse(rawInput);
     const [policy, blocked] = await Promise.all([
       load(),
@@ -372,10 +235,11 @@ export function registerRouting(
       if (cfg.tags && cfg.tags.length > 0) tagsByServerId.set(serverId, [...cfg.tags]);
     }
 
-    let directory;
+    let scan;
     try {
-      directory = await readPaseoNodes(paseo, true, tagsByServerId);
+      scan = await readPaseoNodesForRouting(paseo, tagsByServerId);
     } catch {
+      if (planOptions?.throwOnDirectoryError) throw new HostDirectoryUnavailableError();
       return planRouteRpc.output.parse({
         action: "blocked",
         reasonCode: input.targetServerId ? "EXPLICIT_TARGET_UNAVAILABLE" : "NO_ELIGIBLE_HOST",
@@ -385,11 +249,7 @@ export function registerRouting(
       });
     }
 
-    const { loadByServerId, identityMismatchedServerIds } = await observeFleetLoad(
-      paseo,
-      directory.nodes,
-      directory.self.serverId,
-    );
+    const { directory, loadByServerId, identityMismatchedServerIds } = scan;
 
     const result = planRoute({
       request: input,

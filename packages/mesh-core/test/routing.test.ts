@@ -377,3 +377,31 @@ test("AC-4.1: normalizeRoutingPolicyStore upgrades v1 tagsByServerId to v2 lossl
   assert.deepEqual(lifted.hostsByServerId.srv_win?.tags, ["windows"]);
   assert.deepEqual(lifted.projectAffinity, {});
 });
+
+test("Ticket 06: executionHint local with explicit targetServerId evaluates Stage 1 eligibility instead of stay_in_session", () => {
+  const { nodes, policy, load } = baseFleet();
+  const pinnedSelf = planRoute({
+    request: { project: "agentmesh", executionHint: "local", targetServerId: "srv_mbp" },
+    selfServerId: "srv_mbp",
+    nodes,
+    policy,
+    loadByServerId: load,
+  });
+  assert.equal(pinnedSelf.action, "dispatch");
+  if (pinnedSelf.action === "dispatch") {
+    assert.equal(pinnedSelf.selectedServerId, "srv_mbp");
+  }
+
+  policy.hostsByServerId.srv_mbp = { ...policy.hostsByServerId.srv_mbp, drain: true };
+  const pinnedSelfDrain = planRoute({
+    request: { project: "agentmesh", executionHint: "local", targetServerId: "srv_mbp" },
+    selfServerId: "srv_mbp",
+    nodes,
+    policy,
+    loadByServerId: load,
+  });
+  assert.equal(pinnedSelfDrain.action, "blocked");
+  if (pinnedSelfDrain.action === "blocked") {
+    assert.equal(pinnedSelfDrain.reasonCode, "EXPLICIT_TARGET_UNAVAILABLE");
+  }
+});

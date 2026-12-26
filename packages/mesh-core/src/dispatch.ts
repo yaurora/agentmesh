@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { posix } from "node:path";
 import { z } from "zod";
 import {
   sanitizePaseoHostName,
@@ -139,6 +140,24 @@ export function formatAgentLabel(role: string | undefined, hex4 = randomBytes(2)
   return sanitizePaseoHostName(role, "worker") + "#" + suffix.toUpperCase();
 }
 
+/** Redact URLs, IPs, credentials, tokens, and control characters from remote error text. */
+export function sanitizeDispatchErrorText(raw: unknown, max = 240): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = raw
+    .replace(/(?:wss?|https?|relay|ftp|ssh):\/\/\S+/gi, "[url]")
+    .replace(/\b[a-z0-9-]+\.trycloudflare\.com\b/gi, "[tunnel]")
+    .replace(/\[[0-9a-fA-F:]+\](?::\d{1,5})?/g, "[ip]")
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g, "[ip]")
+    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(/\b(?:token|secret|password|passwd|api[_-]?key|auth(?:orization)?|key)\s*[:=]\s*[^\s&"',;]+/gi, "[redacted]")
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|glpat-[A-Za-z0-9_-]{8,}|xox[baprs]-[A-Za-z0-9-]{8,})\b/g, "[redacted]")
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return undefined;
+  return cleaned.length <= max ? cleaned : cleaned.slice(0, max - 1) + "…";
+}
+
 export const dispatchReceiptStatusSchema = z.enum(["pending", "confirmed", "unknown", "failed"]);
 const storedReceiptSchema = z.strictObject({
   ...receiptIdentityShape,
@@ -210,6 +229,36 @@ export function checkTargetRoute(input: {
   return { ok: true, isSelf: false } as const;
 }
 
+function normalizeMatchPath(raw: string): { path: string; isWindows: boolean } {
+  const slashed = raw.trim().replace(/\\/g, "/");
+  const isWindows = /^[a-zA-Z]:\//.test(slashed) || /^[a-zA-Z]:$/.test(slashed) || raw.includes("\\");
+  let normalized = posix.normalize(slashed);
+  if (/^[a-zA-Z]:$/.test(normalized)) normalized += "/";
+  if (normalized.length > 1 && !/^[a-zA-Z]:\/$/.test(normalized)) {
+    normalized = normalized.replace(/\/+$/, "");
+  }
+  return { path: isWindows ? normalized.toLowerCase() : normalized, isWindows };
+}
+
+/** Match an explicit cwd against registered Paseo projects (exact root or subdirectory), deepest root first. */
+export function matchProjectsByCwd(
+  cwd: string,
+  projects: readonly PaseoProjectSummary[],
+): PaseoProjectSummary[] {
+  const normCwd = normalizeMatchPath(cwd);
+  if (!normCwd.path) return [];
+  const matches: Array<{ project: PaseoProjectSummary; rootLen: number }> = [];
+  for (const project of projects) {
+    const normRoot = normalizeMatchPath(project.rootPath);
+    if (!normRoot.path || normRoot.isWindows !== normCwd.isWindows) continue;
+    const prefix = normRoot.path.endsWith("/") ? normRoot.path : normRoot.path + "/";
+    if (normCwd.path === normRoot.path || normCwd.path.startsWith(prefix)) {
+      matches.push({ project, rootLen: normRoot.path.length });
+    }
+  }
+  return matches.sort((a, b) => b.rootLen - a.rootLen).map(entry => entry.project);
+}
+
 /** Resolve a project reference strictly against live projects reported by the target host. */
 export function resolveTargetProject(
   projectRef: string,
@@ -264,7 +313,10 @@ export function mapPaseoAgentCreateOptions(input: {
   const { provider: requestedProvider, model: requestedModel, modeId, effort, idempotencyKey, prompt, title } = parsed.data;
   const selected = requestedProvider
     ? capabilities.providers.find(candidate => candidate.id === requestedProvider)
-    : capabilities.providers.find(candidate => candidate.ready === true);
+    : capabilities.providers.find(candidate =>
+        candidate.ready === true &&
+        (!requestedModel || candidate.models.includes(requestedModel)) &&
+        (!modeId || candidate.modes.includes(modeId)));
   if (
     !selected ||
     selected.ready !== true ||
@@ -274,7 +326,7 @@ export function mapPaseoAgentCreateOptions(input: {
     return {
       ok: false,
       errorCode: "CAPABILITY_UNAVAILABLE" as const,
-      reason: requestedProvider
+      reason: (requestedProvider || requestedModel || modeId)
         ? "The requested provider, model, or mode is unavailable on the target host."
         : "No ready agent provider is available on the target host.",
     } as const;
@@ -296,6 +348,7 @@ export function mapPaseoAgentCreateOptions(input: {
       labels: {
         "agentmesh.task": parsed.data.taskId,
         "agentmesh.attempt": parsed.data.attemptId,
+        "agentmesh.idempotencyKey": idempotencyKey,
       },
     },
   } as const;

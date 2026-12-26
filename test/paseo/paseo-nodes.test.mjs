@@ -590,3 +590,36 @@ test("mesh.fleet-live and mesh.agent-stream push sanitized live summaries and cl
   assert.equal(timelineUnsubbed, true);
   srv.cleanup();
 });
+
+test("Ticket 06: inspectPeer fails closed and skips reading capabilities when remote hosts.list throws", async () => {
+  const srv = serverHarness();
+  let providerReadCalls = 0;
+  const paseo = {
+    hosts: {
+      list: async () => ({
+        self: { serverId: "mbp", label: "My MacBook Pro" },
+        hosts: [hostRow("mac-a", "mac-a", "online", "relay://relay.paseo.sh:443/x")],
+      }),
+      client: async () => ({
+        hosts: { list: async () => { throw new Error("directory read denied"); } },
+        providers: {
+          snapshot: async () => {
+            providerReadCalls++;
+            return { entries: [{ provider: "codex", enabled: true, status: "ready", models: [], modes: [] }] };
+          },
+        },
+        projects: { list: async () => ({ projects: [] }) },
+        dispose: async () => {},
+      }),
+    },
+    providers: { snapshot: async () => ({ entries: [] }) },
+    projects: { list: async () => ({ projects: [] }) },
+  };
+
+  const rpc = srv.rpcs.get("mesh.paseo-nodes");
+  const result = rpc.contract.output.parse(await rpc.fn({ includeCapabilities: true }, { paseo }));
+  assert.equal(providerReadCalls, 0);
+  const maca = result.nodes.find(n => n.serverId === "mac-a");
+  assert.ok(maca?.capabilities?.error);
+  srv.cleanup();
+});
