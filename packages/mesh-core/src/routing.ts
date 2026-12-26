@@ -386,169 +386,238 @@ interface InternalCandidate {
   activeCount: number;
 }
 
-function evaluateCandidates(input: PlanRouteInput, req: RoutePlanRequest): InternalCandidate[] {
-  const { selfServerId, policy, loadByServerId, blockedProjects, identityMismatchedServerIds } = input;
-  const defaults = { ...DEFAULT_ROUTING_POLICY_DEFAULTS, ...policy.defaults };
-  const requiredTags = req.requiredTags ? [...new Set(req.requiredTags)] : [];
-  const preferredTags = req.preferredTags ? [...new Set(req.preferredTags)] : [];
-  const excludedServerIds = new Set(req.excludeServerIds ?? []);
+interface CandidateEvalContext {
+  input: PlanRouteInput;
+  req: RoutePlanRequest;
+  defaults: RoutingPolicyDefaults;
+  requiredTags: string[];
+  preferredTags: string[];
+  excludedServerIds: Set<string>;
+}
 
-  // Deduplicate and deterministically sort nodes by serverId so input order never affects output.
+interface CandidateHostMeta {
+  serverId: string;
+  isSelf: boolean;
+  hostPolicy: HostRoutingPolicy | undefined;
+  effectiveRole: HostRole;
+  maxConcurrent: number;
+  effectiveOs: HostOs | undefined;
+  effectiveArch: HostArch | undefined;
+  hostTags: string[];
+}
+
+function dedupeAndSortNodes(nodes: readonly PaseoNodeEntry[]): {
+  byServerId: Map<string, PaseoNodeEntry>;
+  sortedNodes: PaseoNodeEntry[];
+} {
   const byServerId = new Map<string, PaseoNodeEntry>();
-  for (const node of input.nodes) {
+  for (const node of nodes) {
     if (!node.serverId) continue;
     if (!byServerId.has(node.serverId)) byServerId.set(node.serverId, node);
   }
   const sortedNodes = [...byServerId.values()].sort((a, b) => codeUnitCompare(a.serverId!, b.serverId!));
+  return { byServerId, sortedNodes };
+}
 
-  const results: InternalCandidate[] = [];
+function defaultMaxConcurrentForRole(role: HostRole, defaults: RoutingPolicyDefaults): number {
+  if (role === "reserved") return 0;
+  return role === "coordinator" ? defaults.coordinatorMaxConcurrent : defaults.workerMaxConcurrent;
+}
 
-  for (const node of sortedNodes) {
-    const serverId = node.serverId!;
-    const isSelf = selfServerId !== null && serverId === selfServerId;
-    const hostPolicy = Object.hasOwn(policy.hostsByServerId, serverId) ? policy.hostsByServerId[serverId] : undefined;
-    const effectiveRole: HostRole = hostPolicy?.role ?? (isSelf ? "coordinator" : "worker");
-    const maxConcurrent = hostPolicy?.maxConcurrent ?? (
-      effectiveRole === "reserved"
-        ? 0
-        : effectiveRole === "coordinator"
-          ? defaults.coordinatorMaxConcurrent
-          : defaults.workerMaxConcurrent
-    );
-    const { os: effectiveOs, arch: effectiveArch } = resolveEffectivePlatform(node, isSelf, hostPolicy);
-    const hostTags = resolveHostTags(hostPolicy);
-    const disqualifications: RouteDisqualificationCode[] = [];
-    const addDisq = (code: RouteDisqualificationCode) => {
-      if (!disqualifications.includes(code)) disqualifications.push(code);
-    };
+function resolveCandidateHostMeta(
+  node: PaseoNodeEntry,
+  selfServerId: string | null,
+  policy: RoutingPolicyStoreV2,
+  defaults: RoutingPolicyDefaults,
+): CandidateHostMeta {
+  const serverId = node.serverId!;
+  const isSelf = selfServerId !== null && serverId === selfServerId;
+  const hostPolicy = Object.hasOwn(policy.hostsByServerId, serverId) ? policy.hostsByServerId[serverId] : undefined;
+  const effectiveRole: HostRole = hostPolicy?.role ?? (isSelf ? "coordinator" : "worker");
+  const maxConcurrent = hostPolicy?.maxConcurrent ?? defaultMaxConcurrentForRole(effectiveRole, defaults);
+  const { os: effectiveOs, arch: effectiveArch } = resolveEffectivePlatform(node, isSelf, hostPolicy);
+  return {
+    serverId,
+    isSelf,
+    hostPolicy,
+    effectiveRole,
+    maxConcurrent,
+    effectiveOs,
+    effectiveArch,
+    hostTags: resolveHostTags(hostPolicy),
+  };
+}
 
-    // 1. Explicit target pin & failover exclusions
-    if (req.targetServerId && serverId !== req.targetServerId) {
-      addDisq("EXPLICIT_TARGET_MISMATCH");
-    }
-    if (excludedServerIds.has(serverId)) {
-      addDisq("HOST_EXCLUDED");
-    }
+function collectHostAccessDisqualifications(
+  ctx: CandidateEvalContext,
+  node: PaseoNodeEntry,
+  meta: CandidateHostMeta,
+  addDisq: (code: RouteDisqualificationCode) => void,
+): void {
+  const { req, excludedServerIds } = ctx;
+  const { selfServerId, identityMismatchedServerIds } = ctx.input;
+  const { serverId, isSelf, effectiveRole, maxConcurrent, hostPolicy } = meta;
 
-    // 2. Identity & daemon liveness
-    if (identityMismatchedServerIds?.has(serverId) || node.errorCode === "server_id_mismatch") {
-      addDisq("NODE_IDENTITY_MISMATCH");
-    }
-    if (node.linkKind === "app-only" || node.linkKind === "peer-observed") {
-      addDisq("NODE_APP_ONLY_UNAVAILABLE");
-    } else {
-      const route = checkTargetRoute({ selfServerId, targetServerId: serverId, node });
-      if (!route.ok) addDisq(route.errorCode);
-    }
-
-    // 3. Self-dispatch gate
-    if (isSelf && req.allowSelfDispatch === false && req.targetServerId !== serverId) {
-      addDisq("SELF_DISPATCH_DISABLED");
-    }
-
-    // 4. Role, reserve & drain
-    if (effectiveRole === "reserved" || maxConcurrent === 0) {
-      addDisq("HOST_RESERVED");
-    }
-    if (hostPolicy?.drain === true) {
-      addDisq("HOST_DRAINING");
-    }
-
-    // 5. Live project match & blocklist guardrail
-    let resolvedProject: PaseoProjectSummary | undefined;
-    if (req.project) {
-      const resolved = resolveTargetProject(req.project, node.capabilities?.projects ?? []);
-      if (resolved.ok) {
-        resolvedProject = resolved.project;
-        if (isProjectBlocked(serverId, [req.project, resolved.project.projectId, resolved.project.name, resolved.project.rootPath], blockedProjects)) {
-          addDisq("PROJECT_BLOCKED");
-        }
-      } else {
-        addDisq(resolved.errorCode);
-        if (isProjectBlocked(serverId, [req.project], blockedProjects)) {
-          addDisq("PROJECT_BLOCKED");
-        }
-      }
-    }
-
-    // 6. Ready provider/model/mode capability
-    if (!matchesProviderCapability(node.capabilities, req)) {
-      addDisq("CAPABILITY_UNAVAILABLE");
-    }
-
-    // 7. Platform & required tags
-    if (req.requiredOs && effectiveOs !== req.requiredOs) {
-      addDisq("OS_MISMATCH");
-    }
-    if (req.requiredArch && effectiveArch !== req.requiredArch) {
-      addDisq("ARCH_MISMATCH");
-    }
-    if (requiredTags.length > 0 && requiredTags.some(tag => !hostTags.includes(tag))) {
-      addDisq("TAG_MISMATCH");
-    }
-
-    // 8. Live load & fail-closed pagination guard
-    const load = loadByServerId.get(serverId);
-    const loadKnown = !!load && !load.unavailable && !load.hasMore;
-    if (!loadKnown) {
-      addDisq("LOAD_UNAVAILABLE");
-    } else if (maxConcurrent > 0 && load.activeCount >= maxConcurrent) {
-      addDisq("AT_CAPACITY");
-    }
-
-    const eligible = disqualifications.length === 0;
-    const projectAffinityRank = lookupProjectAffinityRank(serverId, req.project, resolvedProject, policy.projectAffinity);
-    const preferredTagMatches = preferredTags.filter(tag => hostTags.includes(tag)).length;
-
-    results.push({
-      isSelf,
-      activeCount: loadKnown ? load.activeCount : 0,
-      eval: {
-        serverId,
-        hostName: node.name,
-        eligible,
-        disqualifications,
-        effectiveRole,
-        ...(effectiveOs ? { effectiveOs } : {}),
-        ...(effectiveArch ? { effectiveArch } : {}),
-        ...(node.routeKind ? { routeKind: node.routeKind } : {}),
-        ...(loadKnown ? { activeCount: load.activeCount } : {}),
-        maxConcurrent,
-        ...(eligible && loadKnown && maxConcurrent > 0 ? { utilizationRatio: load.activeCount / maxConcurrent } : {}),
-        ...(projectAffinityRank !== undefined ? { projectAffinityRank } : {}),
-        preferredTagMatches,
-        ...(resolvedProject ? { resolvedProject } : {}),
-      },
-    });
+  if (req.targetServerId && serverId !== req.targetServerId) addDisq("EXPLICIT_TARGET_MISMATCH");
+  if (excludedServerIds.has(serverId)) addDisq("HOST_EXCLUDED");
+  if (identityMismatchedServerIds?.has(serverId) || node.errorCode === "server_id_mismatch") {
+    addDisq("NODE_IDENTITY_MISMATCH");
   }
+  collectNodeLivenessDisqualification(selfServerId, serverId, node, addDisq);
+  if (isSelf && req.allowSelfDispatch === false && req.targetServerId !== serverId) {
+    addDisq("SELF_DISPATCH_DISABLED");
+  }
+  if (effectiveRole === "reserved" || maxConcurrent === 0) addDisq("HOST_RESERVED");
+  if (hostPolicy?.drain === true) addDisq("HOST_DRAINING");
+}
+
+function collectNodeLivenessDisqualification(
+  selfServerId: string | null,
+  serverId: string,
+  node: PaseoNodeEntry,
+  addDisq: (code: RouteDisqualificationCode) => void,
+): void {
+  if (node.linkKind === "app-only" || node.linkKind === "peer-observed") {
+    addDisq("NODE_APP_ONLY_UNAVAILABLE");
+    return;
+  }
+  const route = checkTargetRoute({ selfServerId, targetServerId: serverId, node });
+  if (!route.ok) addDisq(route.errorCode);
+}
+
+function evaluateProjectEligibility(
+  serverId: string,
+  req: RoutePlanRequest,
+  node: PaseoNodeEntry,
+  blockedProjects: readonly BlockedProjectEntry[] | undefined,
+  addDisq: (code: RouteDisqualificationCode) => void,
+): PaseoProjectSummary | undefined {
+  if (!req.project) return undefined;
+  const resolved = resolveTargetProject(req.project, node.capabilities?.projects ?? []);
+  if (resolved.ok) {
+    const refs = [req.project, resolved.project.projectId, resolved.project.name, resolved.project.rootPath];
+    if (isProjectBlocked(serverId, refs, blockedProjects)) addDisq("PROJECT_BLOCKED");
+    return resolved.project;
+  }
+  addDisq(resolved.errorCode);
+  if (isProjectBlocked(serverId, [req.project], blockedProjects)) addDisq("PROJECT_BLOCKED");
+  return undefined;
+}
+
+function collectCapabilityAndPlatformDisqualifications(
+  req: RoutePlanRequest,
+  node: PaseoNodeEntry,
+  meta: CandidateHostMeta,
+  requiredTags: readonly string[],
+  addDisq: (code: RouteDisqualificationCode) => void,
+): void {
+  if (!matchesProviderCapability(node.capabilities, req)) addDisq("CAPABILITY_UNAVAILABLE");
+  if (req.requiredOs && meta.effectiveOs !== req.requiredOs) addDisq("OS_MISMATCH");
+  if (req.requiredArch && meta.effectiveArch !== req.requiredArch) addDisq("ARCH_MISMATCH");
+  if (requiredTags.some(tag => !meta.hostTags.includes(tag))) addDisq("TAG_MISMATCH");
+}
+
+function collectLoadDisqualification(
+  load: HostLoadObservation | undefined,
+  maxConcurrent: number,
+  addDisq: (code: RouteDisqualificationCode) => void,
+): boolean {
+  const loadKnown = !!load && !load.unavailable && !load.hasMore;
+  if (!loadKnown) {
+    addDisq("LOAD_UNAVAILABLE");
+    return false;
+  }
+  if (maxConcurrent > 0 && load.activeCount >= maxConcurrent) addDisq("AT_CAPACITY");
+  return true;
+}
+
+function evaluateSingleCandidate(ctx: CandidateEvalContext, node: PaseoNodeEntry): InternalCandidate {
+  const { input, req, requiredTags, preferredTags } = ctx;
+  const meta = resolveCandidateHostMeta(node, input.selfServerId, input.policy, ctx.defaults);
+  const disqualifications: RouteDisqualificationCode[] = [];
+  const addDisq = (code: RouteDisqualificationCode) => {
+    if (!disqualifications.includes(code)) disqualifications.push(code);
+  };
+
+  collectHostAccessDisqualifications(ctx, node, meta, addDisq);
+  const resolvedProject = evaluateProjectEligibility(meta.serverId, req, node, input.blockedProjects, addDisq);
+  collectCapabilityAndPlatformDisqualifications(req, node, meta, requiredTags, addDisq);
+  const load = input.loadByServerId.get(meta.serverId);
+  const loadKnown = collectLoadDisqualification(load, meta.maxConcurrent, addDisq);
+
+  const eligible = disqualifications.length === 0;
+  const projectAffinityRank = lookupProjectAffinityRank(meta.serverId, req.project, resolvedProject, input.policy.projectAffinity);
+  const preferredTagMatches = preferredTags.filter(tag => meta.hostTags.includes(tag)).length;
+  const activeCount = loadKnown ? load!.activeCount : 0;
+
+  return {
+    isSelf: meta.isSelf,
+    activeCount,
+    eval: {
+      serverId: meta.serverId,
+      hostName: node.name,
+      eligible,
+      disqualifications,
+      effectiveRole: meta.effectiveRole,
+      ...(meta.effectiveOs ? { effectiveOs: meta.effectiveOs } : {}),
+      ...(meta.effectiveArch ? { effectiveArch: meta.effectiveArch } : {}),
+      ...(node.routeKind ? { routeKind: node.routeKind } : {}),
+      ...(loadKnown ? { activeCount } : {}),
+      maxConcurrent: meta.maxConcurrent,
+      ...(eligible && loadKnown && meta.maxConcurrent > 0 ? { utilizationRatio: activeCount / meta.maxConcurrent } : {}),
+      ...(projectAffinityRank !== undefined ? { projectAffinityRank } : {}),
+      preferredTagMatches,
+      ...(resolvedProject ? { resolvedProject } : {}),
+    },
+  };
+}
+
+function synthesizeMissingPinnedCandidate(
+  serverId: string,
+  policy: RoutingPolicyStoreV2,
+  defaults: RoutingPolicyDefaults,
+): InternalCandidate {
+  const hostPolicy = Object.hasOwn(policy.hostsByServerId, serverId) ? policy.hostsByServerId[serverId] : undefined;
+  const effectiveRole: HostRole = hostPolicy?.role ?? "worker";
+  const maxConcurrent = hostPolicy?.maxConcurrent ?? (effectiveRole === "reserved" ? 0 : defaults.workerMaxConcurrent);
+  const disqualifications: RouteDisqualificationCode[] = ["NODE_OFFLINE", "LOAD_UNAVAILABLE"];
+  if (effectiveRole === "reserved" || maxConcurrent === 0) disqualifications.push("HOST_RESERVED");
+  if (hostPolicy?.drain === true) disqualifications.push("HOST_DRAINING");
+  return {
+    isSelf: false,
+    activeCount: 0,
+    eval: {
+      serverId,
+      hostName: serverId,
+      eligible: false,
+      disqualifications,
+      effectiveRole,
+      ...(hostPolicy?.os ? { effectiveOs: hostPolicy.os } : {}),
+      ...(hostPolicy?.arch ? { effectiveArch: hostPolicy.arch } : {}),
+      maxConcurrent,
+      preferredTagMatches: 0,
+    },
+  };
+}
+
+function evaluateCandidates(input: PlanRouteInput, req: RoutePlanRequest): InternalCandidate[] {
+  const ctx: CandidateEvalContext = {
+    input,
+    req,
+    defaults: { ...DEFAULT_ROUTING_POLICY_DEFAULTS, ...input.policy.defaults },
+    requiredTags: req.requiredTags ? [...new Set(req.requiredTags)] : [],
+    preferredTags: req.preferredTags ? [...new Set(req.preferredTags)] : [],
+    excludedServerIds: new Set(req.excludeServerIds ?? []),
+  };
+  // Deduplicate and deterministically sort nodes by serverId so input order never affects output.
+  const { byServerId, sortedNodes } = dedupeAndSortNodes(input.nodes);
+  const results = sortedNodes.map(node => evaluateSingleCandidate(ctx, node));
 
   // Synthesize missing pinned host entry so EXPLICIT_TARGET_UNAVAILABLE always includes the requested serverId.
   if (req.targetServerId && !byServerId.has(req.targetServerId)) {
-    const serverId = req.targetServerId;
-    const hostPolicy = Object.hasOwn(policy.hostsByServerId, serverId) ? policy.hostsByServerId[serverId] : undefined;
-    const effectiveRole: HostRole = hostPolicy?.role ?? "worker";
-    const maxConcurrent = hostPolicy?.maxConcurrent ?? (effectiveRole === "reserved" ? 0 : defaults.workerMaxConcurrent);
-    const disqualifications: RouteDisqualificationCode[] = ["NODE_OFFLINE", "LOAD_UNAVAILABLE"];
-    if (effectiveRole === "reserved" || maxConcurrent === 0) disqualifications.push("HOST_RESERVED");
-    if (hostPolicy?.drain === true) disqualifications.push("HOST_DRAINING");
-    results.push({
-      isSelf: false,
-      activeCount: 0,
-      eval: {
-        serverId,
-        hostName: serverId,
-        eligible: false,
-        disqualifications,
-        effectiveRole,
-        ...(hostPolicy?.os ? { effectiveOs: hostPolicy.os } : {}),
-        ...(hostPolicy?.arch ? { effectiveArch: hostPolicy.arch } : {}),
-        maxConcurrent,
-        preferredTagMatches: 0,
-      },
-    });
+    results.push(synthesizeMissingPinnedCandidate(req.targetServerId, input.policy, ctx.defaults));
     results.sort((a, b) => codeUnitCompare(a.eval.serverId, b.eval.serverId));
   }
-
   return results;
 }
 
@@ -589,6 +658,37 @@ function compareEligible(a: InternalCandidate, b: InternalCandidate, preferOfflo
   return codeUnitCompare(a.eval.serverId, b.eval.serverId);
 }
 
+function explainPrimaryBias(
+  winner: InternalCandidate,
+  runnerUp: InternalCandidate,
+  preferOffload: boolean,
+): string | undefined {
+  const wAff = winner.eval.projectAffinityRank ?? Number.POSITIVE_INFINITY;
+  const rAff = runnerUp.eval.projectAffinityRank ?? Number.POSITIVE_INFINITY;
+  if (wAff < rAff) return `Project affinity (#${wAff + 1})`;
+  if (preferOffload && !winner.isSelf && runnerUp.isSelf) return "Offload bias (keep coordinator free)";
+  if (!preferOffload && winner.isSelf && !runnerUp.isSelf) return "Local coordinator preference";
+  if (winner.eval.preferredTagMatches > runnerUp.eval.preferredTagMatches) {
+    return `Preferred tags (${winner.eval.preferredTagMatches} vs ${runnerUp.eval.preferredTagMatches})`;
+  }
+  return undefined;
+}
+
+function explainTiebreakRule(winner: InternalCandidate, runnerUp: InternalCandidate): string {
+  if (winner.activeCount * runnerUp.eval.maxConcurrent < runnerUp.activeCount * winner.eval.maxConcurrent) {
+    return `Lower utilization (${winner.activeCount}/${winner.eval.maxConcurrent} vs ${runnerUp.activeCount}/${runnerUp.eval.maxConcurrent})`;
+  }
+  if (winner.activeCount < runnerUp.activeCount) {
+    return `Fewer active agents (${winner.activeCount} vs ${runnerUp.activeCount})`;
+  }
+  if (routeQualityRank(winner.isSelf, winner.eval.routeKind) < routeQualityRank(runnerUp.isSelf, runnerUp.eval.routeKind)) {
+    const wRoute = winner.isSelf ? "self" : (winner.eval.routeKind ?? "unknown");
+    const rRoute = runnerUp.isSelf ? "self" : (runnerUp.eval.routeKind ?? "unknown");
+    return `Better route (${wRoute} vs ${rRoute})`;
+  }
+  return "Stable serverId tie-break";
+}
+
 function explainWinner(
   winner: InternalCandidate,
   runnerUp: InternalCandidate | undefined,
@@ -601,27 +701,7 @@ function explainWinner(
   } else if (!runnerUp) {
     rules.push("Only eligible host");
   } else {
-    const wAff = winner.eval.projectAffinityRank ?? Number.POSITIVE_INFINITY;
-    const rAff = runnerUp.eval.projectAffinityRank ?? Number.POSITIVE_INFINITY;
-    if (wAff < rAff) {
-      rules.push(`Project affinity (#${wAff + 1})`);
-    } else if (preferOffload && !winner.isSelf && runnerUp.isSelf) {
-      rules.push("Offload bias (keep coordinator free)");
-    } else if (!preferOffload && winner.isSelf && !runnerUp.isSelf) {
-      rules.push("Local coordinator preference");
-    } else if (winner.eval.preferredTagMatches > runnerUp.eval.preferredTagMatches) {
-      rules.push(`Preferred tags (${winner.eval.preferredTagMatches} vs ${runnerUp.eval.preferredTagMatches})`);
-    } else if (winner.activeCount * runnerUp.eval.maxConcurrent < runnerUp.activeCount * winner.eval.maxConcurrent) {
-      rules.push(`Lower utilization (${winner.activeCount}/${winner.eval.maxConcurrent} vs ${runnerUp.activeCount}/${runnerUp.eval.maxConcurrent})`);
-    } else if (winner.activeCount < runnerUp.activeCount) {
-      rules.push(`Fewer active agents (${winner.activeCount} vs ${runnerUp.activeCount})`);
-    } else if (routeQualityRank(winner.isSelf, winner.eval.routeKind) < routeQualityRank(runnerUp.isSelf, runnerUp.eval.routeKind)) {
-      const wRoute = winner.isSelf ? "self" : (winner.eval.routeKind ?? "unknown");
-      const rRoute = runnerUp.isSelf ? "self" : (runnerUp.eval.routeKind ?? "unknown");
-      rules.push(`Better route (${wRoute} vs ${rRoute})`);
-    } else {
-      rules.push("Stable serverId tie-break");
-    }
+    rules.push(explainPrimaryBias(winner, runnerUp, preferOffload) ?? explainTiebreakRule(winner, runnerUp));
   }
   if (req.requiredOs) rules.push(`OS=${req.requiredOs}`);
   if (req.requiredArch) rules.push(`Arch=${req.requiredArch}`);
@@ -629,51 +709,102 @@ function explainWinner(
   return rules;
 }
 
-export function planRoute(input: PlanRouteInput): RoutePlanResult {
-  const req = routePlanRequestSchema.parse(input.request);
-  const policy = normalizeRoutingPolicyStore(input.policy);
-  const normalizedInput: PlanRouteInput = { ...input, policy };
+function findLocalPlatformConflict(
+  req: RoutePlanRequest,
+  selfPlatform: { os?: HostOs; arch?: HostArch },
+): string | null {
+  if (req.requiredOs && selfPlatform.os !== req.requiredOs) {
+    return `Task requires OS "${req.requiredOs}", which conflicts with local host OS "${selfPlatform.os ?? "unknown"}". Commit and push changes before offloading.`;
+  }
+  if (req.requiredArch && selfPlatform.arch !== req.requiredArch) {
+    return `Task requires architecture "${req.requiredArch}", which conflicts with local host "${selfPlatform.arch ?? "unknown"}". Commit and push changes before offloading.`;
+  }
+  return null;
+}
+
+function findLocalTagOrCapabilityConflict(
+  req: RoutePlanRequest,
+  selfNode: PaseoNodeEntry | undefined,
+  selfTags: readonly string[],
+): string | null {
+  if (req.requiredTags && req.requiredTags.some(tag => !selfTags.includes(tag))) {
+    return "Task requires host tags not present on the local host. Commit and push changes before offloading.";
+  }
+  if ((req.provider || req.model || req.modeId) && !matchesProviderCapability(selfNode?.capabilities, req)) {
+    return "Task requires a provider/model/mode unavailable on the local host. Commit and push changes before offloading.";
+  }
+  return null;
+}
+
+function findLocalStateConflict(
+  req: RoutePlanRequest,
+  selfServerId: string | null,
+  selfNode: PaseoNodeEntry | undefined,
+  selfPlatform: { os?: HostOs; arch?: HostArch },
+  selfTags: readonly string[],
+): string | null {
+  if (req.targetServerId && req.targetServerId !== selfServerId) {
+    return "Unpushed local state cannot be accessed on another host. Commit and push changes before targeting a remote host.";
+  }
+  return findLocalPlatformConflict(req, selfPlatform) ?? findLocalTagOrCapabilityConflict(req, selfNode, selfTags);
+}
+
+function buildBlockedPlan(
+  reasonCode: "LOCAL_STATE_CONFLICT" | "PROJECT_REQUIRED" | "EXPLICIT_TARGET_UNAVAILABLE" | "NO_ELIGIBLE_HOST",
+  reason: string,
+  candidates: RouteCandidateEvaluation[],
+): RoutePlanResult {
+  return routePlanResultSchema.parse({
+    action: "blocked",
+    reasonCode,
+    reason,
+    trustBoundary: "coordinator-local-policy",
+    candidates,
+  });
+}
+
+function resolveNoEligibleHostPlan(req: RoutePlanRequest, evaluated: InternalCandidate[]): RoutePlanResult {
+  const candidates = evaluated.map(c => c.eval);
+  if (req.targetServerId) {
+    const targetEval = evaluated.find(c => c.eval.serverId === req.targetServerId)?.eval;
+    const codes = targetEval?.disqualifications.join(", ") || "NODE_OFFLINE";
+    return buildBlockedPlan(
+      "EXPLICIT_TARGET_UNAVAILABLE",
+      `Explicit target host "${targetEval?.hostName ?? req.targetServerId}" is ineligible (${codes}). Never silently substituting another host.`,
+      candidates,
+    );
+  }
+  return buildBlockedPlan(
+    "NO_ELIGIBLE_HOST",
+    `No host satisfies all routing constraints for project "${req.project}".`,
+    candidates,
+  );
+}
+
+function resolveSelfNodeAndPolicy(input: PlanRouteInput, policy: RoutingPolicyStoreV2) {
   const selfNode = input.selfServerId
     ? input.nodes.find(n => n.serverId === input.selfServerId)
     : input.nodes.find(n => n.linkKind === "self");
   const selfPolicy = input.selfServerId && Object.hasOwn(policy.hostsByServerId, input.selfServerId)
     ? policy.hostsByServerId[input.selfServerId]
     : undefined;
-  const selfPlatform = resolveEffectivePlatform(selfNode, true, selfPolicy);
-  const selfTags = resolveHostTags(selfPolicy);
-
-  const selfCannotSatisfyConstraints = (): string | null => {
-    if (req.targetServerId && req.targetServerId !== input.selfServerId) {
-      return "Unpushed local state cannot be accessed on another host. Commit and push changes before targeting a remote host.";
-    }
-    if (req.requiredOs && selfPlatform.os !== req.requiredOs) {
-      return `Task requires OS "${req.requiredOs}", which conflicts with local host OS "${selfPlatform.os ?? "unknown"}". Commit and push changes before offloading.`;
-    }
-    if (req.requiredArch && selfPlatform.arch !== req.requiredArch) {
-      return `Task requires architecture "${req.requiredArch}", which conflicts with local host "${selfPlatform.arch ?? "unknown"}". Commit and push changes before offloading.`;
-    }
-    if (req.requiredTags && req.requiredTags.some(tag => !selfTags.includes(tag))) {
-      return "Task requires host tags not present on the local host. Commit and push changes before offloading.";
-    }
-    if ((req.provider || req.model || req.modeId) && !matchesProviderCapability(selfNode?.capabilities, req)) {
-      return "Task requires a provider/model/mode unavailable on the local host. Commit and push changes before offloading.";
-    }
-    return null;
+  return {
+    selfNode,
+    selfPlatform: resolveEffectivePlatform(selfNode, true, selfPolicy),
+    selfTags: resolveHostTags(selfPolicy),
   };
+}
 
-  // Stage 0 — Local session vs remote conflict check
+function resolveStageZeroPlan(
+  normalizedInput: PlanRouteInput,
+  req: RoutePlanRequest,
+  policy: RoutingPolicyStoreV2,
+): RoutePlanResult | null {
+  const { selfNode, selfPlatform, selfTags } = resolveSelfNodeAndPolicy(normalizedInput, policy);
+  const conflict = findLocalStateConflict(req, normalizedInput.selfServerId, selfNode, selfPlatform, selfTags);
   if (req.requiresLocalState === true) {
-    const conflict = selfCannotSatisfyConstraints();
     const candidates = evaluateCandidates(normalizedInput, req).map(c => c.eval);
-    if (conflict) {
-      return routePlanResultSchema.parse({
-        action: "blocked",
-        reasonCode: "LOCAL_STATE_CONFLICT",
-        reason: conflict,
-        trustBoundary: "coordinator-local-policy",
-        candidates,
-      });
-    }
+    if (conflict) return buildBlockedPlan("LOCAL_STATE_CONFLICT", conflict, candidates);
     return routePlanResultSchema.parse({
       action: "stay_in_session",
       reasonCode: "LOCAL_STATE_REQUIRED",
@@ -682,54 +813,39 @@ export function planRoute(input: PlanRouteInput): RoutePlanResult {
       candidates,
     });
   }
-
-  if (req.executionHint === "local" && !req.targetServerId && selfCannotSatisfyConstraints() === null) {
-    const candidates = evaluateCandidates(normalizedInput, req).map(c => c.eval);
+  if (req.executionHint === "local" && !req.targetServerId && conflict === null) {
     return routePlanResultSchema.parse({
       action: "stay_in_session",
       reasonCode: "LOCAL_EXECUTION_HINT",
       reason: "Stay in the current local session — executionHint is local and no remote-only constraint applies.",
       trustBoundary: "coordinator-local-policy",
-      candidates,
+      candidates: evaluateCandidates(normalizedInput, req).map(c => c.eval),
     });
   }
-
   if (!req.project) {
-    const candidates = evaluateCandidates(normalizedInput, req).map(c => c.eval);
-    return routePlanResultSchema.parse({
-      action: "blocked",
-      reasonCode: "PROJECT_REQUIRED",
-      reason: "A project reference is required to route a dispatchable task.",
-      trustBoundary: "coordinator-local-policy",
-      candidates,
-    });
+    return buildBlockedPlan(
+      "PROJECT_REQUIRED",
+      "A project reference is required to route a dispatchable task.",
+      evaluateCandidates(normalizedInput, req).map(c => c.eval),
+    );
   }
+  return null;
+}
+
+export function planRoute(input: PlanRouteInput): RoutePlanResult {
+  const req = routePlanRequestSchema.parse(input.request);
+  const policy = normalizeRoutingPolicyStore(input.policy);
+  const normalizedInput: PlanRouteInput = { ...input, policy };
+
+  const stageZero = resolveStageZeroPlan(normalizedInput, req, policy);
+  if (stageZero) return stageZero;
 
   // Stage 1 — Hard eligibility filters
   const evaluated = evaluateCandidates(normalizedInput, req);
   const eligible = evaluated.filter(c => c.eval.eligible);
   const disqualified = evaluated.filter(c => !c.eval.eligible);
 
-  if (eligible.length === 0) {
-    if (req.targetServerId) {
-      const targetEval = evaluated.find(c => c.eval.serverId === req.targetServerId)?.eval;
-      const codes = targetEval?.disqualifications.join(", ") || "NODE_OFFLINE";
-      return routePlanResultSchema.parse({
-        action: "blocked",
-        reasonCode: "EXPLICIT_TARGET_UNAVAILABLE",
-        reason: `Explicit target host "${targetEval?.hostName ?? req.targetServerId}" is ineligible (${codes}). Never silently substituting another host.`,
-        trustBoundary: "coordinator-local-policy",
-        candidates: evaluated.map(c => c.eval),
-      });
-    }
-    return routePlanResultSchema.parse({
-      action: "blocked",
-      reasonCode: "NO_ELIGIBLE_HOST",
-      reason: `No host satisfies all routing constraints for project "${req.project}".`,
-      trustBoundary: "coordinator-local-policy",
-      candidates: evaluated.map(c => c.eval),
-    });
-  }
+  if (eligible.length === 0) return resolveNoEligibleHostPlan(req, evaluated);
 
   // Stage 2 — Deterministic 7-step soft ranking
   const preferOffload = req.executionHint === "offload"

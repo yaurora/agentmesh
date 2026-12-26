@@ -162,6 +162,10 @@ function excerptText(raw: string | undefined, max: number): string | undefined {
   return trimmed.length <= max ? trimmed : trimmed.slice(0, max - 1) + "…";
 }
 
+function nonNegativeFinite(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
 function sanitizeUsage(usage: {
   inputTokens?: unknown;
   cachedInputTokens?: unknown;
@@ -169,11 +173,16 @@ function sanitizeUsage(usage: {
   totalCostUsd?: unknown;
 } | undefined) {
   if (!usage || typeof usage !== "object") return undefined;
-  const out: { inputTokens?: number; cachedInputTokens?: number; outputTokens?: number; totalCostUsd?: number } = {};
-  if (typeof usage.inputTokens === "number" && Number.isFinite(usage.inputTokens) && usage.inputTokens >= 0) out.inputTokens = Math.round(usage.inputTokens);
-  if (typeof usage.cachedInputTokens === "number" && Number.isFinite(usage.cachedInputTokens) && usage.cachedInputTokens >= 0) out.cachedInputTokens = Math.round(usage.cachedInputTokens);
-  if (typeof usage.outputTokens === "number" && Number.isFinite(usage.outputTokens) && usage.outputTokens >= 0) out.outputTokens = Math.round(usage.outputTokens);
-  if (typeof usage.totalCostUsd === "number" && Number.isFinite(usage.totalCostUsd) && usage.totalCostUsd >= 0) out.totalCostUsd = usage.totalCostUsd;
+  const inputTokens = nonNegativeFinite(usage.inputTokens);
+  const cachedInputTokens = nonNegativeFinite(usage.cachedInputTokens);
+  const outputTokens = nonNegativeFinite(usage.outputTokens);
+  const totalCostUsd = nonNegativeFinite(usage.totalCostUsd);
+  const out = {
+    ...(inputTokens !== undefined ? { inputTokens: Math.round(inputTokens) } : {}),
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens: Math.round(cachedInputTokens) } : {}),
+    ...(outputTokens !== undefined ? { outputTokens: Math.round(outputTokens) } : {}),
+    ...(totalCostUsd !== undefined ? { totalCostUsd } : {}),
+  };
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
@@ -228,446 +237,32 @@ export function registerDispatch(
     });
   }
 
-  const dispatch: Dispatcher["dispatch"] = (rawInput, paseo) => serializeDispatch(async () => {
-    const idempotencyKey = rawInput.idempotencyKey ?? `disp-${randomUUID().slice(0, 12)}`;
-    const taskId = rawInput.taskId ?? idempotencyKey;
-    const attemptId = rawInput.attemptId ?? "a1";
-    const intent: DispatchIntent = {
-      ...rawInput,
-      idempotencyKey,
-      taskId,
-      attemptId,
-    };
+  type DispatchResult = Awaited<ReturnType<Dispatcher["dispatch"]>>;
+  type StatusResult = Awaited<ReturnType<Dispatcher["status"]>>;
+  type StatusBase = {
+    ok: true;
+    idempotencyKey: string;
+    targetServerId: string;
+    project: string;
+    taskId: string;
+    attemptId: string;
+    receiptStatus: DispatchReceipt["status"];
+    reconciled: boolean;
+    workspaceId?: string;
+    agentId?: string;
+  };
+  type LaunchCtx = {
+    intent: DispatchIntent;
+    targetServerId: string;
+    selectionMode: DispatchSelectionMode;
+    digest: string;
+    createdAt: number;
+    agentLabel: string;
+    routeSummary: DispatchRouteSummary | undefined;
+  };
 
-    // 1. Validate caller input constraints before any disk/network work.
-    const constraintCheck = validateDispatchIntentConstraints(intent);
-    if (!constraintCheck.ok) {
-      return fail(constraintCheck.errorCode, constraintCheck.reason);
-    }
-
-    // 2. Load receipt store fail-closed and resolve idempotency FIRST (before any routing or network call).
-    let store: z.output<typeof receiptStoreSchema>;
-    try {
-      store = await load();
-    } catch {
-      return fail("DISPATCH_CONFIG_INVALID", "Local dispatch receipt store is invalid or unreadable.");
-    }
-
-    const existing = Object.hasOwn(store.receipts, intent.idempotencyKey) ? store.receipts[intent.idempotencyKey] : undefined;
-    const resolution = resolveDispatchReceipt(intent, existing);
-    if (resolution.action === "reject") {
-      return fail(resolution.errorCode, "Idempotency key already used with different dispatch parameters.");
-    }
-    if (resolution.action === "hold") {
-      return fail(resolution.errorCode, "Prior dispatch outcome is unconfirmed. Reconcile on the target host before retrying.", resolution.receipt);
-    }
-
-    if (resolution.action === "reuse") {
-      try {
-        if (await blocks.isBlocked(resolution.receipt.targetServerId, [resolution.receipt.project, intent.cwd])) {
-          return fail(
-            "PROJECT_BLOCKED",
-            "This project is blocked for plugin-initiated dispatch on the target host (host-level-guardrail).",
-            resolution.receipt,
-          );
-        }
-      } catch {
-        return fail("DISPATCH_CONFIG_INVALID", "Local blocklist configuration is invalid or unreadable.");
-      }
-      return { ok: true as const, reused: true, trustBoundary: "host-level-guardrail" as const, receipt: resolution.receipt };
-    }
-
-    const isAuto = intent.targetServerId === "auto";
-    const selectionMode: DispatchSelectionMode = isAuto ? "auto" : "explicit";
-
-    // 3. Validate local policy & blocklist stores strictly (never silently fall back to empty/allow-all).
-    try {
-      await blocks.list();
-      if (isAuto) {
-        if (!routing) {
-          return fail("DISPATCH_CONFIG_INVALID", "Automatic routing store is unavailable.");
-        }
-        await routing.getPolicy();
-      }
-    } catch {
-      return fail("DISPATCH_CONFIG_INVALID", "Local routing or blocklist configuration is invalid or unreadable.");
-    }
-
-    let resolvedTargetServerId: string;
-    let isSelf: boolean;
-    let routeSummary: DispatchRouteSummary | undefined;
-
-    if (isAuto) {
-      let plan;
-      try {
-        plan = await routing!.plan({
-          project: intent.project,
-          ...(intent.routing ?? {}),
-          ...(intent.provider ? { provider: intent.provider } : {}),
-          ...(intent.model ? { model: intent.model } : {}),
-          ...(intent.modeId ? { modeId: intent.modeId } : {}),
-        }, paseo, { throwOnDirectoryError: true });
-      } catch (err) {
-        if (err instanceof HostDirectoryUnavailableError) {
-          return fail("NODE_OFFLINE", "Paseo host directory unavailable.");
-        }
-        return fail("DISPATCH_CONFIG_INVALID", "Automatic routing failed due to invalid local routing configuration.");
-      }
-
-      routeSummary = {
-        selectionMode: "auto",
-        candidatesCount: plan.candidates.length,
-        eligibleCount: plan.candidates.filter(c => c.eligible).length,
-        ...(plan.action === "dispatch"
-          ? { selectedServerId: plan.selectedServerId, matchedRules: plan.matchedRules }
-          : { reasonCode: plan.reasonCode }),
-      };
-
-      if (plan.action === "stay_in_session") {
-        return fail("ROUTE_STAY_IN_SESSION", plan.reason, undefined, routeSummary);
-      }
-      if (plan.action === "blocked") {
-        return fail("ROUTE_BLOCKED", plan.reason, undefined, routeSummary);
-      }
-      resolvedTargetServerId = plan.selectedServerId;
-      isSelf = plan.isSelf;
-    } else {
-      try {
-        if (await blocks.isBlocked(intent.targetServerId, [intent.project, intent.cwd])) {
-          return fail(
-            "PROJECT_BLOCKED",
-            "This project is blocked for plugin-initiated dispatch on the target host (host-level-guardrail).",
-          );
-        }
-      } catch {
-        return fail("DISPATCH_CONFIG_INVALID", "Local blocklist configuration is invalid or unreadable.");
-      }
-
-      let directory;
-      try {
-        directory = await withRemoteTimeout(() => readLocalPaseoDirectory(paseo), remoteTimeoutMs);
-      } catch {
-        return fail("NODE_OFFLINE", "Paseo host directory unavailable.");
-      }
-      const targetNode = directory.nodes.find(node => node.serverId === intent.targetServerId);
-      const route = checkTargetRoute({
-        selfServerId: directory.self.serverId,
-        targetServerId: intent.targetServerId,
-        node: targetNode,
-      });
-      if (!route.ok) return fail(route.errorCode, route.reason);
-      resolvedTargetServerId = intent.targetServerId;
-      isSelf = route.isSelf;
-
-      if (routing) {
-        let explicitPolicy;
-        try {
-          explicitPolicy = await routing.getPolicy();
-        } catch {
-          return fail("DISPATCH_CONFIG_INVALID", "Local routing configuration is invalid or unreadable.");
-        }
-        const { effectiveRole, maxConcurrent, drain } = getEffectiveHostCapacity(explicitPolicy, resolvedTargetServerId, isSelf);
-        if (drain) {
-          return fail("ROUTE_BLOCKED", "Target host is draining; un-drain host policy before dispatching.");
-        }
-        if (effectiveRole === "reserved" || maxConcurrent === 0) {
-          return fail("ROUTE_BLOCKED", "Target host is reserved (maxConcurrent = 0); update host policy before dispatching.");
-        }
-      }
-    }
-
-    // Reject duplicate (targetServerId, taskId, attemptId) with a different idempotencyKey before remote side effects.
-    const latestStore = await load().catch(() => undefined);
-    if (!latestStore) {
-      return fail("DISPATCH_CONFIG_INVALID", "Local dispatch receipt store is invalid or unreadable.", undefined, routeSummary);
-    }
-    const collided = Object.values(latestStore.receipts).some(r =>
-      r.idempotencyKey !== intent.idempotencyKey &&
-      r.targetServerId === resolvedTargetServerId &&
-      r.taskId === intent.taskId &&
-      r.attemptId === intent.attemptId);
-    if (collided) {
-      return fail(
-        "DISPATCH_CONFLICT",
-        "Another dispatch receipt already uses this (targetServerId, taskId, attemptId) with a different idempotencyKey.",
-        undefined,
-        routeSummary,
-      );
-    }
-
-    let remote: PaseoApi | undefined;
-    let pendingSaved = false;
-    const createdAt = now();
-    const agentLabel = formatAgentLabel(intent.role);
-
-    try {
-      const target = isSelf ? paseo : (remote = await openRemoteClient(paseo, resolvedTargetServerId, remoteTimeoutMs));
-      if (!isSelf) {
-        const remoteDir = await withRemoteTimeout(() => target.hosts.list(), remoteTimeoutMs);
-        const verifiedId = typeof remoteDir?.self?.serverId === "string" && SERVER_ID_RE.test(remoteDir.self.serverId)
-          ? remoteDir.self.serverId
-          : null;
-        if (verifiedId !== resolvedTargetServerId) {
-          return fail("NODE_IDENTITY_MISMATCH", "Target host identity did not match the requested server ID.", undefined, routeSummary);
-        }
-      }
-
-      // Single-handle live policy, blocklist, and load re-check for targetServerId: "auto" right before side effects.
-      if (isAuto) {
-        let freshPolicy;
-        try {
-          freshPolicy = await routing!.getPolicy();
-          if (await blocks.isBlocked(resolvedTargetServerId, [intent.project])) {
-            return fail(
-              "PROJECT_BLOCKED",
-              "This project is blocked for plugin-initiated dispatch on the selected host (host-level-guardrail).",
-              undefined,
-              routeSummary,
-            );
-          }
-        } catch {
-          return fail("DISPATCH_CONFIG_INVALID", "Local routing or blocklist configuration is invalid or unreadable.", undefined, routeSummary);
-        }
-
-        const { effectiveRole, maxConcurrent, drain } = getEffectiveHostCapacity(freshPolicy, resolvedTargetServerId, isSelf);
-        if (drain || effectiveRole === "reserved" || maxConcurrent === 0) {
-          return fail(
-            "ROUTE_CAPACITY_CHANGED",
-            "Selected host became draining or reserved before workspace creation.",
-            undefined,
-            routeSummary,
-          );
-        }
-
-        const liveLoad = await readHostLoadFromHandle(target, resolvedTargetServerId, remoteTimeoutMs);
-        if (liveLoad.unavailable || liveLoad.hasMore) {
-          return fail(
-            "ROUTE_LOAD_UNAVAILABLE",
-            "Selected host active load could not be verified (unavailable, timed out, or paginated).",
-            undefined,
-            routeSummary,
-          );
-        }
-        if (liveLoad.activeCount >= maxConcurrent) {
-          return fail(
-            "ROUTE_CAPACITY_CHANGED",
-            `Selected host reached capacity (${liveLoad.activeCount}/${maxConcurrent}) before workspace creation.`,
-            undefined,
-            routeSummary,
-          );
-        }
-      }
-
-      const capabilities = await withRemoteTimeout(
-        isCancelled => readCapabilities(target, isSelf, isCancelled),
-        remoteTimeoutMs,
-      );
-
-      // Resolve project path directly from target's live Paseo projects unless cwd was explicitly supplied.
-      let targetCwd = intent.cwd;
-      let workspaceKind: "worktree" | "directory" = "worktree";
-      if (!targetCwd) {
-        const resolved = resolveTargetProject(intent.project, capabilities.projects ?? []);
-        if (!resolved.ok) return fail(resolved.errorCode, resolved.reason, undefined, routeSummary);
-        try {
-          if (await blocks.isBlocked(resolvedTargetServerId, [intent.project, resolved.project.projectId, resolved.project.name, resolved.project.rootPath])) {
-            return fail(
-              "PROJECT_BLOCKED",
-              "This project is blocked for plugin-initiated dispatch on the target host (host-level-guardrail).",
-              undefined,
-              routeSummary,
-            );
-          }
-        } catch {
-          return fail("DISPATCH_CONFIG_INVALID", "Local blocklist configuration is invalid or unreadable.", undefined, routeSummary);
-        }
-        targetCwd = resolved.project.rootPath;
-        workspaceKind = resolved.project.kind === "git" ? "worktree" : "directory";
-      } else {
-        const liveProjects = capabilities.projects ?? [];
-        const matchedByCwd = matchProjectsByCwd(targetCwd, liveProjects);
-        const resolvedByRef = resolveTargetProject(intent.project, liveProjects);
-        const allMatched = resolvedByRef.ok ? [...matchedByCwd, resolvedByRef.project] : matchedByCwd;
-        const blockRefs = [
-          intent.project,
-          targetCwd,
-          ...allMatched.flatMap(p => [p.projectId, p.name, p.rootPath]),
-        ];
-        try {
-          if (await blocks.isBlocked(resolvedTargetServerId, blockRefs)) {
-            return fail(
-              "PROJECT_BLOCKED",
-              "This project is blocked for plugin-initiated dispatch on the target host (host-level-guardrail).",
-              undefined,
-              routeSummary,
-            );
-          }
-        } catch {
-          return fail("DISPATCH_CONFIG_INVALID", "Local blocklist configuration is invalid or unreadable.", undefined, routeSummary);
-        }
-        if (matchedByCwd.length > 0) {
-          workspaceKind = matchedByCwd[0]!.kind === "git" ? "worktree" : "directory";
-        }
-      }
-
-      const mapped = mapPaseoAgentCreateOptions({ cwd: targetCwd, intent, capabilities, agentLabel });
-      if (!mapped.ok) return fail(mapped.errorCode, mapped.reason, undefined, routeSummary);
-
-      // Persist pending BEFORE creating remote side effects so crashes fail closed as unknown.
-      let pending: DispatchReceipt;
-      try {
-        pending = await saveReceipt(makeReceipt(
-          intent,
-          resolvedTargetServerId,
-          selectionMode,
-          resolution.digest,
-          "pending",
-          createdAt,
-          now(),
-          { agentLabel },
-        ));
-        pendingSaved = true;
-      } catch {
-        return fail("DISPATCH_CONFIG_INVALID", "Local dispatch receipt store could not be updated.", undefined, routeSummary);
-      }
-
-      let workspace: PaseoWorkspaceHandle;
-      try {
-        workspace = await withRemoteTimeout(
-          () => target.workspaces.create({
-            source: workspaceKind === "worktree"
-              ? { kind: "worktree", cwd: targetCwd }
-              : { kind: "directory", path: targetCwd },
-            idempotencyKey: intent.idempotencyKey,
-          }),
-          createTimeoutMs,
-        );
-      } catch {
-        const unknown = await saveReceipt(makeReceipt(
-          intent,
-          resolvedTargetServerId,
-          selectionMode,
-          resolution.digest,
-          "unknown",
-          createdAt,
-          now(),
-          { agentLabel, errorCode: "DISPATCH_OUTCOME_UNKNOWN" },
-        ));
-        return fail("DISPATCH_OUTCOME_UNKNOWN", "Workspace creation outcome could not be confirmed.", unknown, routeSummary);
-      }
-
-      const workspaceId = validId(workspace?.id) ? workspace.id : undefined;
-      if (!workspaceId) {
-        const unknown = await saveReceipt(makeReceipt(
-          intent,
-          resolvedTargetServerId,
-          selectionMode,
-          resolution.digest,
-          "unknown",
-          createdAt,
-          now(),
-          { agentLabel, errorCode: "DISPATCH_OUTCOME_UNKNOWN" },
-        ));
-        return fail("DISPATCH_OUTCOME_UNKNOWN", "Workspace handle missing workspace identifier.", unknown, routeSummary);
-      }
-      pending = await saveReceipt(makeReceipt(
-        intent,
-        resolvedTargetServerId,
-        selectionMode,
-        resolution.digest,
-        "pending",
-        createdAt,
-        now(),
-        { workspaceId, agentLabel },
-      ));
-
-      let agentId: string | undefined;
-      try {
-        const { cwd: _, ...workspaceAgentOptions } = mapped.options;
-        const agent = await withRemoteTimeout(async () => {
-          if (typeof workspace.agents?.create === "function") {
-            return workspace.agents.create(workspaceAgentOptions as PaseoWorkspaceAgentCreateOptions);
-          }
-          if (workspace.directory) {
-            return target.agents.create({ ...mapped.options, cwd: workspace.directory });
-          }
-          return undefined;
-        }, createTimeoutMs);
-        agentId = validId(agent?.id) ? agent.id : undefined;
-      } catch {
-        const unknown = await saveReceipt(makeReceipt(
-          intent,
-          resolvedTargetServerId,
-          selectionMode,
-          resolution.digest,
-          "unknown",
-          createdAt,
-          now(),
-          { workspaceId: pending.workspaceId, agentLabel, errorCode: "DISPATCH_OUTCOME_UNKNOWN" },
-        ));
-        return fail("DISPATCH_OUTCOME_UNKNOWN", "Agent launch outcome could not be confirmed.", unknown, routeSummary);
-      }
-
-      if (!agentId) {
-        const unknown = await saveReceipt(makeReceipt(
-          intent,
-          resolvedTargetServerId,
-          selectionMode,
-          resolution.digest,
-          "unknown",
-          createdAt,
-          now(),
-          { workspaceId: pending.workspaceId, agentLabel, errorCode: "DISPATCH_OUTCOME_UNKNOWN" },
-        ));
-        return fail("DISPATCH_OUTCOME_UNKNOWN", "Agent handle missing agent identifier.", unknown, routeSummary);
-      }
-
-      const confirmed = await saveReceipt(makeReceipt(
-        intent,
-        resolvedTargetServerId,
-        selectionMode,
-        resolution.digest,
-        "confirmed",
-        createdAt,
-        now(),
-        { workspaceId, agentId, agentLabel },
-      ));
-      return {
-        ok: true as const,
-        reused: false,
-        trustBoundary: "host-level-guardrail" as const,
-        receipt: confirmed,
-        ...(routeSummary ? { routeSummary } : {}),
-      };
-    } catch {
-      if (pendingSaved) {
-        return fail("DISPATCH_OUTCOME_UNKNOWN", "Dispatch outcome could not be persisted after remote start.", undefined, routeSummary);
-      }
-      return fail("NODE_OFFLINE", "Target host became unreachable before workspace creation.", undefined, routeSummary);
-    } finally {
-      disposeRemoteSafe(remote);
-    }
-  });
-
-  const status: Dispatcher["status"] = async ({ idempotencyKey }, paseo) => {
-    let store: z.output<typeof receiptStoreSchema>;
-    try {
-      store = await load();
-    } catch {
-      return {
-        ok: false as const,
-        errorCode: "DISPATCH_CONFIG_INVALID" as const,
-        reason: "Local dispatch receipt store is invalid or unreadable.",
-      };
-    }
-    const initial = Object.hasOwn(store.receipts, idempotencyKey) ? store.receipts[idempotencyKey] : undefined;
-    if (!initial) {
-      return { ok: false as const, errorCode: "RECEIPT_NOT_FOUND" as const, reason: "No dispatch receipt matches this idempotencyKey." };
-    }
-
-    let receipt = initial;
-    let reconciled = false;
-    const base = () => ({
+  function makeStatusBase(receipt: DispatchReceipt, reconciled: boolean): StatusBase {
+    return {
       ok: true as const,
       idempotencyKey: receipt.idempotencyKey,
       targetServerId: receipt.targetServerId,
@@ -678,242 +273,618 @@ export function registerDispatch(
       reconciled,
       ...(receipt.workspaceId ? { workspaceId: receipt.workspaceId } : {}),
       ...(receipt.agentId ? { agentId: receipt.agentId } : {}),
-    });
+    };
+  }
 
+  function unreachableStatus(
+    baseObj: StatusBase,
+    recommendedAction: string,
+    extra?: { hasError?: boolean; errorSummary?: string },
+  ): StatusResult {
+    return {
+      ...baseObj,
+      state: "unreachable" as const,
+      pendingPermissionCount: 0,
+      hasError: extra?.hasError ?? false,
+      ...(extra?.errorSummary ? { errorSummary: extra.errorSummary } : {}),
+      safeToRedistribute: false,
+      recommendedAction,
+    };
+  }
+
+  async function verifyRemoteServerId(target: PaseoApi, expectedServerId: string): Promise<boolean> {
+    const remoteDir = await withRemoteTimeout(() => target.hosts.list(), remoteTimeoutMs);
+    const verifiedId = typeof remoteDir?.self?.serverId === "string" && SERVER_ID_RE.test(remoteDir.self.serverId)
+      ? remoteDir.self.serverId
+      : null;
+    return verifiedId === expectedServerId;
+  }
+
+  async function resolveExistingReceipt(
+    intent: DispatchIntent,
+  ): Promise<{ done: true; result: DispatchResult } | { done: false; digest: string }> {
+    let store: z.output<typeof receiptStoreSchema>;
+    try {
+      store = await load();
+    } catch {
+      return { done: true, result: fail("DISPATCH_CONFIG_INVALID", "Local dispatch receipt store is invalid or unreadable.") };
+    }
+    const existing = Object.hasOwn(store.receipts, intent.idempotencyKey) ? store.receipts[intent.idempotencyKey] : undefined;
+    const resolution = resolveDispatchReceipt(intent, existing);
+    if (resolution.action === "reject") {
+      return { done: true, result: fail(resolution.errorCode, "Idempotency key already used with different dispatch parameters.") };
+    }
+    if (resolution.action === "hold") {
+      return {
+        done: true,
+        result: fail(resolution.errorCode, "Prior dispatch outcome is unconfirmed. Reconcile on the target host before retrying.", resolution.receipt),
+      };
+    }
+    if (resolution.action === "reuse") {
+      try {
+        if (await blocks.isBlocked(resolution.receipt.targetServerId, [resolution.receipt.project, intent.cwd])) {
+          return {
+            done: true,
+            result: fail(
+              "PROJECT_BLOCKED",
+              "This project is blocked for plugin-initiated dispatch on the target host (host-level-guardrail).",
+              resolution.receipt,
+            ),
+          };
+        }
+      } catch {
+        return { done: true, result: fail("DISPATCH_CONFIG_INVALID", "Local blocklist configuration is invalid or unreadable.") };
+      }
+      return {
+        done: true,
+        result: { ok: true as const, reused: true, trustBoundary: "host-level-guardrail" as const, receipt: resolution.receipt },
+      };
+    }
+    return { done: false, digest: resolution.digest };
+  }
+
+  async function validateLocalStores(isAuto: boolean): Promise<DispatchResult | null> {
+    try {
+      await blocks.list();
+      if (isAuto) {
+        if (!routing) return fail("DISPATCH_CONFIG_INVALID", "Automatic routing store is unavailable.");
+        await routing.getPolicy();
+      }
+      return null;
+    } catch {
+      return fail("DISPATCH_CONFIG_INVALID", "Local routing or blocklist configuration is invalid or unreadable.");
+    }
+  }
+
+  async function resolveAutoTarget(
+    intent: DispatchIntent,
+    paseo: PaseoApi,
+  ): Promise<{ ok: true; targetServerId: string; isSelf: boolean; routeSummary: DispatchRouteSummary } | { ok: false; result: DispatchResult }> {
+    let plan;
+    try {
+      plan = await routing!.plan({
+        project: intent.project,
+        ...(intent.routing ?? {}),
+        ...(intent.provider ? { provider: intent.provider } : {}),
+        ...(intent.model ? { model: intent.model } : {}),
+        ...(intent.modeId ? { modeId: intent.modeId } : {}),
+      }, paseo, { throwOnDirectoryError: true });
+    } catch (err) {
+      if (err instanceof HostDirectoryUnavailableError) {
+        return { ok: false, result: fail("NODE_OFFLINE", "Paseo host directory unavailable.") };
+      }
+      return { ok: false, result: fail("DISPATCH_CONFIG_INVALID", "Automatic routing failed due to invalid local routing configuration.") };
+    }
+    const routeSummary: DispatchRouteSummary = {
+      selectionMode: "auto",
+      candidatesCount: plan.candidates.length,
+      eligibleCount: plan.candidates.filter(c => c.eligible).length,
+      ...(plan.action === "dispatch"
+        ? { selectedServerId: plan.selectedServerId, matchedRules: plan.matchedRules }
+        : { reasonCode: plan.reasonCode }),
+    };
+    if (plan.action === "stay_in_session") {
+      return { ok: false, result: fail("ROUTE_STAY_IN_SESSION", plan.reason, undefined, routeSummary) };
+    }
+    if (plan.action === "blocked") {
+      return { ok: false, result: fail("ROUTE_BLOCKED", plan.reason, undefined, routeSummary) };
+    }
+    return { ok: true, targetServerId: plan.selectedServerId, isSelf: plan.isSelf, routeSummary };
+  }
+
+  async function checkExplicitHostPolicy(targetServerId: string, isSelf: boolean): Promise<DispatchResult | null> {
+    if (!routing) return null;
+    let explicitPolicy;
+    try {
+      explicitPolicy = await routing.getPolicy();
+    } catch {
+      return fail("DISPATCH_CONFIG_INVALID", "Local routing configuration is invalid or unreadable.");
+    }
+    const { effectiveRole, maxConcurrent, drain } = getEffectiveHostCapacity(explicitPolicy, targetServerId, isSelf);
+    if (drain) return fail("ROUTE_BLOCKED", "Target host is draining; un-drain host policy before dispatching.");
+    if (effectiveRole === "reserved" || maxConcurrent === 0) {
+      return fail("ROUTE_BLOCKED", "Target host is reserved (maxConcurrent = 0); update host policy before dispatching.");
+    }
+    return null;
+  }
+
+  async function resolveExplicitTarget(
+    intent: DispatchIntent,
+    paseo: PaseoApi,
+  ): Promise<{ ok: true; targetServerId: string; isSelf: boolean; routeSummary: undefined } | { ok: false; result: DispatchResult }> {
+    try {
+      if (await blocks.isBlocked(intent.targetServerId, [intent.project, intent.cwd])) {
+        return {
+          ok: false,
+          result: fail("PROJECT_BLOCKED", "This project is blocked for plugin-initiated dispatch on the target host (host-level-guardrail)."),
+        };
+      }
+    } catch {
+      return { ok: false, result: fail("DISPATCH_CONFIG_INVALID", "Local blocklist configuration is invalid or unreadable.") };
+    }
     let directory;
     try {
       directory = await withRemoteTimeout(() => readLocalPaseoDirectory(paseo), remoteTimeoutMs);
     } catch {
-      return {
-        ...base(),
-        state: "unreachable" as const,
-        pendingPermissionCount: 0,
-        hasError: false,
-        safeToRedistribute: false,
-        recommendedAction: "Hold — local host directory unavailable. Retry status check before reassigning.",
-      };
+      return { ok: false, result: fail("NODE_OFFLINE", "Paseo host directory unavailable.") };
+    }
+    const targetNode = directory.nodes.find(node => node.serverId === intent.targetServerId);
+    const route = checkTargetRoute({ selfServerId: directory.self.serverId, targetServerId: intent.targetServerId, node: targetNode });
+    if (!route.ok) return { ok: false, result: fail(route.errorCode, route.reason) };
+    const policyFail = await checkExplicitHostPolicy(intent.targetServerId, route.isSelf);
+    if (policyFail) return { ok: false, result: policyFail };
+    return { ok: true, targetServerId: intent.targetServerId, isSelf: route.isSelf, routeSummary: undefined };
+  }
+
+  async function checkAttemptCollision(
+    intent: DispatchIntent,
+    targetServerId: string,
+    routeSummary: DispatchRouteSummary | undefined,
+  ): Promise<DispatchResult | null> {
+    const latestStore = await load().catch(() => undefined);
+    if (!latestStore) {
+      return fail("DISPATCH_CONFIG_INVALID", "Local dispatch receipt store is invalid or unreadable.", undefined, routeSummary);
+    }
+    const collided = Object.values(latestStore.receipts).some(r =>
+      r.idempotencyKey !== intent.idempotencyKey &&
+      r.targetServerId === targetServerId &&
+      r.taskId === intent.taskId &&
+      r.attemptId === intent.attemptId);
+    if (collided) {
+      return fail(
+        "DISPATCH_CONFLICT",
+        "Another dispatch receipt already uses this (targetServerId, taskId, attemptId) with a different idempotencyKey.",
+        undefined,
+        routeSummary,
+      );
+    }
+    return null;
+  }
+
+  async function recheckAutoTargetOnHandle(
+    target: PaseoApi,
+    targetServerId: string,
+    isSelf: boolean,
+    intent: DispatchIntent,
+    routeSummary: DispatchRouteSummary | undefined,
+  ): Promise<DispatchResult | null> {
+    let freshPolicy;
+    try {
+      freshPolicy = await routing!.getPolicy();
+      if (await blocks.isBlocked(targetServerId, [intent.project])) {
+        return fail("PROJECT_BLOCKED", "This project is blocked for plugin-initiated dispatch on the selected host (host-level-guardrail).", undefined, routeSummary);
+      }
+    } catch {
+      return fail("DISPATCH_CONFIG_INVALID", "Local routing or blocklist configuration is invalid or unreadable.", undefined, routeSummary);
+    }
+    const { effectiveRole, maxConcurrent, drain } = getEffectiveHostCapacity(freshPolicy, targetServerId, isSelf);
+    if (drain || effectiveRole === "reserved" || maxConcurrent === 0) {
+      return fail("ROUTE_CAPACITY_CHANGED", "Selected host became draining or reserved before workspace creation.", undefined, routeSummary);
+    }
+    const liveLoad = await readHostLoadFromHandle(target, targetServerId, remoteTimeoutMs);
+    if (liveLoad.unavailable || liveLoad.hasMore) {
+      return fail("ROUTE_LOAD_UNAVAILABLE", "Selected host active load could not be verified (unavailable, timed out, or paginated).", undefined, routeSummary);
+    }
+    if (liveLoad.activeCount >= maxConcurrent) {
+      return fail("ROUTE_CAPACITY_CHANGED", `Selected host reached capacity (${liveLoad.activeCount}/${maxConcurrent}) before workspace creation.`, undefined, routeSummary);
+    }
+    return null;
+  }
+
+  async function checkProjectBlockedFailClosed(
+    targetServerId: string,
+    refs: readonly (string | undefined)[],
+    routeSummary: DispatchRouteSummary | undefined,
+  ): Promise<DispatchResult | null> {
+    try {
+      if (await blocks.isBlocked(targetServerId, refs)) {
+        return fail("PROJECT_BLOCKED", "This project is blocked for plugin-initiated dispatch on the target host (host-level-guardrail).", undefined, routeSummary);
+      }
+      return null;
+    } catch {
+      return fail("DISPATCH_CONFIG_INVALID", "Local blocklist configuration is invalid or unreadable.", undefined, routeSummary);
+    }
+  }
+
+  async function resolveTargetCwdAndKind(
+    intent: DispatchIntent,
+    targetServerId: string,
+    capabilities: Awaited<ReturnType<typeof readCapabilities>>,
+    routeSummary: DispatchRouteSummary | undefined,
+  ): Promise<{ ok: true; cwd: string; workspaceKind: "worktree" | "directory" } | { ok: false; result: DispatchResult }> {
+    const liveProjects = capabilities.projects ?? [];
+    if (!intent.cwd) {
+      const resolved = resolveTargetProject(intent.project, liveProjects);
+      if (!resolved.ok) return { ok: false, result: fail(resolved.errorCode, resolved.reason, undefined, routeSummary) };
+      const blocked = await checkProjectBlockedFailClosed(
+        targetServerId,
+        [intent.project, resolved.project.projectId, resolved.project.name, resolved.project.rootPath],
+        routeSummary,
+      );
+      if (blocked) return { ok: false, result: blocked };
+      return { ok: true, cwd: resolved.project.rootPath, workspaceKind: resolved.project.kind === "git" ? "worktree" : "directory" };
+    }
+    const matchedByCwd = matchProjectsByCwd(intent.cwd, liveProjects);
+    const resolvedByRef = resolveTargetProject(intent.project, liveProjects);
+    const allMatched = resolvedByRef.ok ? [...matchedByCwd, resolvedByRef.project] : matchedByCwd;
+    const blockRefs = [intent.project, intent.cwd, ...allMatched.flatMap(p => [p.projectId, p.name, p.rootPath])];
+    const blocked = await checkProjectBlockedFailClosed(targetServerId, blockRefs, routeSummary);
+    if (blocked) return { ok: false, result: blocked };
+    const workspaceKind = matchedByCwd.length > 0 && matchedByCwd[0]!.kind !== "git" ? "directory" : "worktree";
+    return { ok: true, cwd: intent.cwd, workspaceKind };
+  }
+
+  async function saveUnknownReceipt(ctx: LaunchCtx, message: string, workspaceId?: string): Promise<DispatchResult> {
+    const unknown = await saveReceipt(makeReceipt(
+      ctx.intent,
+      ctx.targetServerId,
+      ctx.selectionMode,
+      ctx.digest,
+      "unknown",
+      ctx.createdAt,
+      now(),
+      { ...(workspaceId ? { workspaceId } : {}), agentLabel: ctx.agentLabel, errorCode: "DISPATCH_OUTCOME_UNKNOWN" },
+    ));
+    return fail("DISPATCH_OUTCOME_UNKNOWN", message, unknown, ctx.routeSummary);
+  }
+
+  async function createRemoteWorkspace(
+    target: PaseoApi,
+    ctx: LaunchCtx,
+    targetCwd: string,
+    workspaceKind: "worktree" | "directory",
+  ): Promise<{ ok: true; workspace: PaseoWorkspaceHandle; workspaceId: string } | { ok: false; result: DispatchResult }> {
+    let workspace: PaseoWorkspaceHandle;
+    try {
+      workspace = await withRemoteTimeout(
+        () => target.workspaces.create({
+          source: workspaceKind === "worktree" ? { kind: "worktree", cwd: targetCwd } : { kind: "directory", path: targetCwd },
+          idempotencyKey: ctx.intent.idempotencyKey,
+        }),
+        createTimeoutMs,
+      );
+    } catch {
+      return { ok: false, result: await saveUnknownReceipt(ctx, "Workspace creation outcome could not be confirmed.") };
+    }
+    const workspaceId = validId(workspace?.id) ? workspace.id : undefined;
+    if (!workspaceId) {
+      return { ok: false, result: await saveUnknownReceipt(ctx, "Workspace handle missing workspace identifier.") };
+    }
+    return { ok: true, workspace, workspaceId };
+  }
+
+  async function createRemoteAgent(
+    target: PaseoApi,
+    workspace: PaseoWorkspaceHandle,
+    agentOptions: Extract<ReturnType<typeof mapPaseoAgentCreateOptions>, { ok: true }>["options"],
+    ctx: LaunchCtx,
+    workspaceId: string,
+  ): Promise<{ ok: true; agentId: string } | { ok: false; result: DispatchResult }> {
+    let agentId: string | undefined;
+    try {
+      const { cwd: _, ...workspaceAgentOptions } = agentOptions;
+      const agent = await withRemoteTimeout(async () => {
+        if (typeof workspace.agents?.create === "function") {
+          return workspace.agents.create(workspaceAgentOptions as PaseoWorkspaceAgentCreateOptions);
+        }
+        if (workspace.directory) return target.agents.create({ ...agentOptions, cwd: workspace.directory });
+        return undefined;
+      }, createTimeoutMs);
+      agentId = validId(agent?.id) ? agent.id : undefined;
+    } catch {
+      return { ok: false, result: await saveUnknownReceipt(ctx, "Agent launch outcome could not be confirmed.", workspaceId) };
+    }
+    if (!agentId) {
+      return { ok: false, result: await saveUnknownReceipt(ctx, "Agent handle missing agent identifier.", workspaceId) };
+    }
+    return { ok: true, agentId };
+  }
+
+  async function launchWorkspaceAndAgent(
+    target: PaseoApi,
+    ctx: LaunchCtx,
+    targetCwd: string,
+    workspaceKind: "worktree" | "directory",
+    agentOptions: Extract<ReturnType<typeof mapPaseoAgentCreateOptions>, { ok: true }>["options"],
+    state: { pendingSaved: boolean },
+  ): Promise<DispatchResult> {
+    try {
+      await saveReceipt(makeReceipt(ctx.intent, ctx.targetServerId, ctx.selectionMode, ctx.digest, "pending", ctx.createdAt, now(), { agentLabel: ctx.agentLabel }));
+      state.pendingSaved = true;
+    } catch {
+      return fail("DISPATCH_CONFIG_INVALID", "Local dispatch receipt store could not be updated.", undefined, ctx.routeSummary);
     }
 
-    const targetNode = directory.nodes.find(node => node.serverId === receipt.targetServerId);
-    const route = checkTargetRoute({
-      selfServerId: directory.self.serverId,
-      targetServerId: receipt.targetServerId,
-      node: targetNode,
-    });
-    if (!route.ok) {
+    const wsRes = await createRemoteWorkspace(target, ctx, targetCwd, workspaceKind);
+    if (!wsRes.ok) return wsRes.result;
+    const pending = await saveReceipt(makeReceipt(ctx.intent, ctx.targetServerId, ctx.selectionMode, ctx.digest, "pending", ctx.createdAt, now(), { workspaceId: wsRes.workspaceId, agentLabel: ctx.agentLabel }));
+
+    const agentRes = await createRemoteAgent(target, wsRes.workspace, agentOptions, ctx, pending.workspaceId!);
+    if (!agentRes.ok) return agentRes.result;
+
+    const confirmed = await saveReceipt(makeReceipt(ctx.intent, ctx.targetServerId, ctx.selectionMode, ctx.digest, "confirmed", ctx.createdAt, now(), { workspaceId: wsRes.workspaceId, agentId: agentRes.agentId, agentLabel: ctx.agentLabel }));
+    return {
+      ok: true as const,
+      reused: false,
+      trustBoundary: "host-level-guardrail" as const,
+      receipt: confirmed,
+      ...(ctx.routeSummary ? { routeSummary: ctx.routeSummary } : {}),
+    };
+  }
+
+  async function executeDispatchOnHandle(
+    target: PaseoApi,
+    isSelf: boolean,
+    isAuto: boolean,
+    ctx: LaunchCtx,
+    launchState: { pendingSaved: boolean },
+  ): Promise<DispatchResult> {
+    if (!isSelf && !(await verifyRemoteServerId(target, ctx.targetServerId))) {
+      return fail("NODE_IDENTITY_MISMATCH", "Target host identity did not match the requested server ID.", undefined, ctx.routeSummary);
+    }
+    if (isAuto) {
+      const recheckFail = await recheckAutoTargetOnHandle(target, ctx.targetServerId, isSelf, ctx.intent, ctx.routeSummary);
+      if (recheckFail) return recheckFail;
+    }
+    const capabilities = await withRemoteTimeout(isCancelled => readCapabilities(target, isSelf, isCancelled), remoteTimeoutMs);
+    const cwdRes = await resolveTargetCwdAndKind(ctx.intent, ctx.targetServerId, capabilities, ctx.routeSummary);
+    if (!cwdRes.ok) return cwdRes.result;
+    const mapped = mapPaseoAgentCreateOptions({ cwd: cwdRes.cwd, intent: ctx.intent, capabilities, agentLabel: ctx.agentLabel });
+    if (!mapped.ok) return fail(mapped.errorCode, mapped.reason, undefined, ctx.routeSummary);
+    return launchWorkspaceAndAgent(target, ctx, cwdRes.cwd, cwdRes.workspaceKind, mapped.options, launchState);
+  }
+
+  const dispatch: Dispatcher["dispatch"] = (rawInput, paseo) => serializeDispatch(async () => {
+    const idempotencyKey = rawInput.idempotencyKey ?? `disp-${randomUUID().slice(0, 12)}`;
+    const intent: DispatchIntent = {
+      ...rawInput,
+      idempotencyKey,
+      taskId: rawInput.taskId ?? idempotencyKey,
+      attemptId: rawInput.attemptId ?? "a1",
+    };
+
+    const constraintCheck = validateDispatchIntentConstraints(intent);
+    if (!constraintCheck.ok) return fail(constraintCheck.errorCode, constraintCheck.reason);
+
+    const existingOutcome = await resolveExistingReceipt(intent);
+    if (existingOutcome.done) return existingOutcome.result;
+
+    const isAuto = intent.targetServerId === "auto";
+    const storeFail = await validateLocalStores(isAuto);
+    if (storeFail) return storeFail;
+
+    const targetRes = isAuto ? await resolveAutoTarget(intent, paseo) : await resolveExplicitTarget(intent, paseo);
+    if (!targetRes.ok) return targetRes.result;
+
+    const collisionFail = await checkAttemptCollision(intent, targetRes.targetServerId, targetRes.routeSummary);
+    if (collisionFail) return collisionFail;
+
+    let remote: PaseoApi | undefined;
+    const launchState = { pendingSaved: false };
+    const ctx: LaunchCtx = {
+      intent,
+      targetServerId: targetRes.targetServerId,
+      selectionMode: isAuto ? "auto" : "explicit",
+      digest: existingOutcome.digest,
+      createdAt: now(),
+      agentLabel: formatAgentLabel(intent.role),
+      routeSummary: targetRes.routeSummary,
+    };
+
+    try {
+      const target = targetRes.isSelf ? paseo : (remote = await openRemoteClient(paseo, targetRes.targetServerId, remoteTimeoutMs));
+      return await executeDispatchOnHandle(target, targetRes.isSelf, isAuto, ctx, launchState);
+    } catch {
+      const errorCode = launchState.pendingSaved ? "DISPATCH_OUTCOME_UNKNOWN" : "NODE_OFFLINE";
+      const message = launchState.pendingSaved
+        ? "Dispatch outcome could not be persisted after remote start."
+        : "Target host became unreachable before workspace creation.";
+      return fail(errorCode, message, undefined, ctx.routeSummary);
+    } finally {
+      disposeRemoteSafe(remote);
+    }
+  });
+
+  function findReconciliationMatch(entries: Awaited<ReturnType<PaseoApi["agents"]["list"]>>["entries"], receipt: DispatchReceipt) {
+    const exactMatch = entries.find(entry => entry.agent?.labels?.["agentmesh.idempotencyKey"] === receipt.idempotencyKey);
+    return exactMatch ?? entries.find(entry =>
+      entry.agent?.labels?.["agentmesh.idempotencyKey"] === undefined &&
+      entry.agent?.labels?.["agentmesh.task"] === receipt.taskId &&
+      entry.agent?.labels?.["agentmesh.attempt"] === receipt.attemptId);
+  }
+
+  async function reconcileUnknownReceipt(
+    target: PaseoApi,
+    receipt: DispatchReceipt,
+  ): Promise<{ ok: true; receipt: DispatchReceipt; reconciled: boolean } | { ok: false; result: StatusResult }> {
+    const baseObj = makeStatusBase(receipt, false);
+    if (typeof target.agents?.list !== "function") {
+      return { ok: false, result: unreachableStatus(baseObj, "Hold — target cannot list agents to reconcile DISPATCH_OUTCOME_UNKNOWN.") };
+    }
+    const listed = await withRemoteTimeout(
+      () => target.agents.list({ includeBackground: true, filter: { includeArchived: true } }),
+      remoteTimeoutMs,
+    );
+    if (!listed || typeof listed !== "object" || !Array.isArray(listed.entries)) {
+      return { ok: false, result: unreachableStatus(baseObj, "Hold — target returned malformed agent listing; cannot prove absence safely.") };
+    }
+    const match = findReconciliationMatch(listed.entries, receipt);
+    if (!match) {
+      if (listed.pageInfo?.hasMore === true) {
+        return { ok: false, result: unreachableStatus(baseObj, "Hold — target agent list is truncated; cannot prove absence safely.") };
+      }
       return {
-        ...base(),
-        state: "unreachable" as const,
-        pendingPermissionCount: 0,
-        hasError: false,
-        safeToRedistribute: false,
-        recommendedAction: "Hold — target host is offline or unreachable. Never auto-redistribute while remote state is unknown.",
+        ok: false,
+        result: {
+          ...baseObj,
+          state: "not_started" as const,
+          pendingPermissionCount: 0,
+          hasError: false,
+          safeToRedistribute: true,
+          recommendedAction: "Confirmed absent on target host. Safe to retry or re-distribute with a new idempotencyKey.",
+        },
       };
     }
+    const recoveredWorkspaceId = validId(match.agent.workspaceId) ? match.agent.workspaceId : receipt.workspaceId;
+    if (validId(match.agent.id) && recoveredWorkspaceId) {
+      const { errorCode: _dropped, ...receiptWithoutError } = receipt;
+      const updated = await saveReceipt(dispatchReceiptSchema.parse({
+        ...receiptWithoutError,
+        status: "confirmed",
+        workspaceId: recoveredWorkspaceId,
+        agentId: match.agent.id,
+        updatedAt: now(),
+      }));
+      return { ok: true, receipt: updated, reconciled: true };
+    }
+    return { ok: false, result: unreachableStatus(baseObj, "Hold — matching agent found without complete handle; inspect target host manually.") };
+  }
+
+  async function fetchOutcomeExcerpt(handle: ReturnType<PaseoApi["agents"]["ref"]>): Promise<string | undefined> {
+    if (typeof handle.timeline?.refetch !== "function") return undefined;
+    try {
+      const timeline = await withRemoteTimeout(() => handle.timeline.refetch({ direction: "tail", limit: 12 }), remoteTimeoutMs);
+      const lastAssistant = [...(timeline.entries ?? [])]
+        .reverse()
+        .find(entry => entry.item?.type === "assistant_message" && typeof entry.item.text === "string");
+      if (lastAssistant && lastAssistant.item.type === "assistant_message") {
+        return excerptText(lastAssistant.item.text, 1500);
+      }
+    } catch {
+      // Outcome text is optional; never mask live lifecycle status.
+    }
+    return undefined;
+  }
+
+  function resolveLifecycleVerdict(
+    snap: NonNullable<ReturnType<ReturnType<PaseoApi["agents"]["ref"]>["current"]>>,
+    isWaitingPermission: boolean,
+    hasError: boolean,
+  ): { state: "waiting_permission" | "running" | "failed" | "completed" | "unreachable"; safeToRedistribute: boolean; recommendedAction: string } {
+    if (isWaitingPermission) {
+      return { state: "waiting_permission", safeToRedistribute: false, recommendedAction: "Agent is alive and waiting for permission approval — do not kill or re-distribute." };
+    }
+    if (snap.status === "running" || snap.status === "initializing" || (snap.activeTurn != null && snap.status !== "error" && snap.status !== "closed")) {
+      return { state: "running", safeToRedistribute: false, recommendedAction: "Task is still running on target host. Wait and re-check status rather than duplicating work." };
+    }
+    if (hasError) {
+      return { state: "failed", safeToRedistribute: true, recommendedAction: "Inspect partial edits/side effects, then re-distribute with a new attemptId and idempotencyKey." };
+    }
+    if (snap.status === "closed" || (snap.archivedAt != null && snap.status !== "idle")) {
+      return { state: "failed", safeToRedistribute: true, recommendedAction: "Session closed before clean idle completion. Check target worktree before re-distributing." };
+    }
+    if (snap.status === "idle") {
+      return { state: "completed", safeToRedistribute: false, recommendedAction: "Review outcomeExcerpt and verify diffs/checks on the target worktree." };
+    }
+    return { state: "unreachable", safeToRedistribute: false, recommendedAction: "Hold — agent reported an unrecognized lifecycle state; inspect target host manually." };
+  }
+
+  function classifyAgentSnapshot(
+    baseObj: StatusBase,
+    snap: NonNullable<ReturnType<ReturnType<PaseoApi["agents"]["ref"]>["current"]>>,
+    outcomeExcerpt: string | undefined,
+  ): StatusResult {
+    const pendingPermissionCount = Array.isArray(snap.pendingPermissions) ? snap.pendingPermissions.length : 0;
+    const isWaitingPermission = pendingPermissionCount > 0 || snap.attentionReason === "permission";
+    const errorSummary = sanitizeDispatchErrorText(snap.lastError, 240);
+    const hasError = snap.status === "error" || Boolean(snap.lastError) || snap.attentionReason === "error";
+    const usage = sanitizeUsage(snap.lastUsage);
+    return {
+      ...baseObj,
+      pendingPermissionCount,
+      ...(outcomeExcerpt ? { outcomeExcerpt } : {}),
+      hasError,
+      ...(errorSummary ? { errorSummary } : {}),
+      ...(usage ? { usage } : {}),
+      ...resolveLifecycleVerdict(snap, isWaitingPermission, hasError),
+    };
+  }
+
+  async function resolveStatusRoute(
+    receipt: DispatchReceipt,
+    paseo: PaseoApi,
+  ): Promise<{ ok: true; isSelf: boolean } | { ok: false; result: StatusResult }> {
+    const baseObj = makeStatusBase(receipt, false);
+    let directory;
+    try {
+      directory = await withRemoteTimeout(() => readLocalPaseoDirectory(paseo), remoteTimeoutMs);
+    } catch {
+      return { ok: false, result: unreachableStatus(baseObj, "Hold — local host directory unavailable. Retry status check before reassigning.") };
+    }
+    const targetNode = directory.nodes.find(node => node.serverId === receipt.targetServerId);
+    const route = checkTargetRoute({ selfServerId: directory.self.serverId, targetServerId: receipt.targetServerId, node: targetNode });
+    if (!route.ok) {
+      return { ok: false, result: unreachableStatus(baseObj, "Hold — target host is offline or unreachable. Never auto-redistribute while remote state is unknown.") };
+    }
+    return { ok: true, isSelf: route.isSelf };
+  }
+
+  const status: Dispatcher["status"] = async ({ idempotencyKey }, paseo) => {
+    let store: z.output<typeof receiptStoreSchema>;
+    try {
+      store = await load();
+    } catch {
+      return { ok: false as const, errorCode: "DISPATCH_CONFIG_INVALID" as const, reason: "Local dispatch receipt store is invalid or unreadable." };
+    }
+    const initial = Object.hasOwn(store.receipts, idempotencyKey) ? store.receipts[idempotencyKey] : undefined;
+    if (!initial) {
+      return { ok: false as const, errorCode: "RECEIPT_NOT_FOUND" as const, reason: "No dispatch receipt matches this idempotencyKey." };
+    }
+
+    let receipt = initial;
+    let reconciled = false;
+    const routeRes = await resolveStatusRoute(receipt, paseo);
+    if (!routeRes.ok) return routeRes.result;
 
     let remote: PaseoApi | undefined;
     try {
-      const target = route.isSelf ? paseo : (remote = await openRemoteClient(paseo, receipt.targetServerId, remoteTimeoutMs));
-      if (!route.isSelf) {
-        const remoteDir = await withRemoteTimeout(() => target.hosts.list(), remoteTimeoutMs);
-        const verifiedId = typeof remoteDir?.self?.serverId === "string" && SERVER_ID_RE.test(remoteDir.self.serverId)
-          ? remoteDir.self.serverId
-          : null;
-        if (verifiedId !== receipt.targetServerId) {
-          return {
-            ...base(),
-            state: "unreachable" as const,
-            pendingPermissionCount: 0,
-            hasError: true,
-            errorSummary: "Target server identity mismatch.",
-            safeToRedistribute: false,
-            recommendedAction: "Hold — target server identity did not match receipt. Do not redistribute automatically.",
-          };
-        }
-      }
-
-      if (!receipt.agentId) {
-        if (typeof target.agents?.list !== "function") {
-          return {
-            ...base(),
-            state: "unreachable" as const,
-            pendingPermissionCount: 0,
-            hasError: false,
-            safeToRedistribute: false,
-            recommendedAction: "Hold — target cannot list agents to reconcile DISPATCH_OUTCOME_UNKNOWN.",
-          };
-        }
-        const listed = await withRemoteTimeout(
-          () => target.agents.list({ includeBackground: true, filter: { includeArchived: true } }),
-          remoteTimeoutMs,
+      const target = routeRes.isSelf ? paseo : (remote = await openRemoteClient(paseo, receipt.targetServerId, remoteTimeoutMs));
+      if (!routeRes.isSelf && !(await verifyRemoteServerId(target, receipt.targetServerId))) {
+        return unreachableStatus(
+          makeStatusBase(receipt, reconciled),
+          "Hold — target server identity did not match receipt. Do not redistribute automatically.",
+          { hasError: true, errorSummary: "Target server identity mismatch." },
         );
-        if (!listed || typeof listed !== "object" || !Array.isArray(listed.entries)) {
-          return {
-            ...base(),
-            state: "unreachable" as const,
-            pendingPermissionCount: 0,
-            hasError: false,
-            safeToRedistribute: false,
-            recommendedAction: "Hold — target returned malformed agent listing; cannot prove absence safely.",
-          };
-        }
-        const exactMatch = listed.entries.find(entry =>
-          entry.agent?.labels?.["agentmesh.idempotencyKey"] === receipt.idempotencyKey);
-        const match = exactMatch ?? listed.entries.find(entry =>
-          entry.agent?.labels?.["agentmesh.idempotencyKey"] === undefined &&
-          entry.agent?.labels?.["agentmesh.task"] === receipt.taskId &&
-          entry.agent?.labels?.["agentmesh.attempt"] === receipt.attemptId);
-        if (!match) {
-          if (listed.pageInfo?.hasMore === true) {
-            return {
-              ...base(),
-              state: "unreachable" as const,
-              pendingPermissionCount: 0,
-              hasError: false,
-              safeToRedistribute: false,
-              recommendedAction: "Hold — target agent list is truncated; cannot prove absence safely.",
-            };
-          }
-          return {
-            ...base(),
-            state: "not_started" as const,
-            pendingPermissionCount: 0,
-            hasError: false,
-            safeToRedistribute: true,
-            recommendedAction: "Confirmed absent on target host. Safe to retry or re-distribute with a new idempotencyKey.",
-          };
-        }
-        const recoveredWorkspaceId = validId(match.agent.workspaceId) ? match.agent.workspaceId : receipt.workspaceId;
-        if (validId(match.agent.id) && recoveredWorkspaceId) {
-          const { errorCode: _dropped, ...receiptWithoutError } = receipt;
-          receipt = await saveReceipt(dispatchReceiptSchema.parse({
-            ...receiptWithoutError,
-            status: "confirmed",
-            workspaceId: recoveredWorkspaceId,
-            agentId: match.agent.id,
-            updatedAt: now(),
-          }));
-          reconciled = true;
-        }
       }
-
       if (!receipt.agentId) {
-        return {
-          ...base(),
-          state: "unreachable" as const,
-          pendingPermissionCount: 0,
-          hasError: false,
-          safeToRedistribute: false,
-          recommendedAction: "Hold — matching agent found without complete handle; inspect target host manually.",
-        };
+        const recRes = await reconcileUnknownReceipt(target, receipt);
+        if (!recRes.ok) return recRes.result;
+        receipt = recRes.receipt;
+        reconciled = recRes.reconciled;
       }
-
-      const handle = target.agents.ref(receipt.agentId);
+      const handle = target.agents.ref(receipt.agentId!);
       const refreshed = await withRemoteTimeout(() => handle.refresh(), remoteTimeoutMs);
       const snap = refreshed?.agent ?? handle.current();
       if (!snap) {
-        return {
-          ...base(),
-          state: "unreachable" as const,
-          pendingPermissionCount: 0,
-          hasError: false,
-          safeToRedistribute: false,
-          recommendedAction: "Hold — agent snapshot unavailable on target host.",
-        };
+        return unreachableStatus(makeStatusBase(receipt, reconciled), "Hold — agent snapshot unavailable on target host.");
       }
-
-      const pendingPermissionCount = Array.isArray(snap.pendingPermissions) ? snap.pendingPermissions.length : 0;
-      const isWaitingPermission = pendingPermissionCount > 0 || snap.attentionReason === "permission";
-      const errorSummary = sanitizeDispatchErrorText(snap.lastError, 240);
-      const hasError = snap.status === "error" || Boolean(snap.lastError) || snap.attentionReason === "error";
-      const usage = sanitizeUsage(snap.lastUsage);
-
-      let outcomeExcerpt: string | undefined;
-      if (typeof handle.timeline?.refetch === "function") {
-        try {
-          const timeline = await withRemoteTimeout(
-            () => handle.timeline.refetch({ direction: "tail", limit: 12 }),
-            remoteTimeoutMs,
-          );
-          const lastAssistant = [...(timeline.entries ?? [])]
-            .reverse()
-            .find(entry => entry.item?.type === "assistant_message" && typeof entry.item.text === "string");
-          if (lastAssistant && lastAssistant.item.type === "assistant_message") {
-            outcomeExcerpt = excerptText(lastAssistant.item.text, 1500);
-          }
-        } catch {
-          // Outcome text is optional; never mask live lifecycle status.
-        }
-      }
-
-      const common = {
-        ...base(),
-        pendingPermissionCount,
-        ...(outcomeExcerpt ? { outcomeExcerpt } : {}),
-        hasError,
-        ...(errorSummary ? { errorSummary } : {}),
-        ...(usage ? { usage } : {}),
-      };
-
-      if (isWaitingPermission) {
-        return {
-          ...common,
-          state: "waiting_permission" as const,
-          safeToRedistribute: false,
-          recommendedAction: "Agent is alive and waiting for permission approval — do not kill or re-distribute.",
-        };
-      }
-      if (
-        snap.status === "running" ||
-        snap.status === "initializing" ||
-        (snap.activeTurn != null && snap.status !== "error" && snap.status !== "closed")
-      ) {
-        return {
-          ...common,
-          state: "running" as const,
-          safeToRedistribute: false,
-          recommendedAction: "Task is still running on target host. Wait and re-check status rather than duplicating work.",
-        };
-      }
-      if (hasError) {
-        return {
-          ...common,
-          state: "failed" as const,
-          safeToRedistribute: true,
-          recommendedAction: "Inspect partial edits/side effects, then re-distribute with a new attemptId and idempotencyKey.",
-        };
-      }
-      if (snap.status === "closed" || (snap.archivedAt != null && snap.status !== "idle")) {
-        return {
-          ...common,
-          state: "failed" as const,
-          safeToRedistribute: true,
-          recommendedAction: "Session closed before clean idle completion. Check target worktree before re-distributing.",
-        };
-      }
-      if (snap.status === "idle") {
-        return {
-          ...common,
-          state: "completed" as const,
-          safeToRedistribute: false,
-          recommendedAction: "Review outcomeExcerpt and verify diffs/checks on the target worktree.",
-        };
-      }
-      return {
-        ...common,
-        state: "unreachable" as const,
-        safeToRedistribute: false,
-        recommendedAction: "Hold — agent reported an unrecognized lifecycle state; inspect target host manually.",
-      };
+      const outcomeExcerpt = await fetchOutcomeExcerpt(handle);
+      return classifyAgentSnapshot(makeStatusBase(receipt, reconciled), snap, outcomeExcerpt);
     } catch {
-      return {
-        ...base(),
-        state: "unreachable" as const,
-        pendingPermissionCount: 0,
-        hasError: false,
-        safeToRedistribute: false,
-        recommendedAction: "Hold — failed to query target host. Never auto-redistribute while remote state is unknown.",
-      };
+      return unreachableStatus(
+        makeStatusBase(receipt, reconciled),
+        "Hold — failed to query target host. Never auto-redistribute while remote state is unknown.",
+      );
     } finally {
       disposeRemoteSafe(remote);
     }

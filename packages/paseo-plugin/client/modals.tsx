@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon, Modal, TextInput, copyText } from "@getpaseo/plugin/client/ui";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Pressable, Text, View } from "react-native";
@@ -184,6 +184,433 @@ export function PairHostPopover({
   );
 }
 
+function getReadyNodes(nodes: readonly PaseoNodeEntry[]): PaseoNodeEntry[] {
+  return nodes.filter(n =>
+    n.serverId && n.status === "online" && n.enabled &&
+    (n.linkKind === "self" || n.linkKind === "daemon-linked") &&
+    n.capabilities && !n.capabilities.error && n.capabilities.providers.some(p => p.ready));
+}
+
+function resolveAvailableProjects(
+  isRecommend: boolean,
+  explicitHostId: string,
+  readyNodes: readonly PaseoNodeEntry[],
+  projects: readonly DiscoveredHostProject[],
+): DiscoveredHostProject[] {
+  if (!isRecommend) return projects.filter(p => p.serverId === explicitHostId && !p.blocked);
+  const readyIds = new Set(readyNodes.map(n => n.serverId!));
+  return Array.from(
+    new Map(projects.filter(p => !p.blocked && readyIds.has(p.serverId)).map(p => [p.name, p])).values(),
+  ).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function resolveSelectedProject(
+  availableProjects: readonly DiscoveredHostProject[],
+  isRecommend: boolean,
+  selectedProject: string,
+  initialProject: string | undefined,
+): DiscoveredHostProject | undefined {
+  const matches = (p: DiscoveredHostProject, ref: string) =>
+    isRecommend ? p.name === ref : (p.projectId === ref || p.name === ref);
+  return availableProjects.find(p => matches(p, selectedProject))
+    ?? (initialProject ? availableProjects.find(p => matches(p, initialProject)) : undefined)
+    ?? availableProjects[0];
+}
+
+function buildProjectLabeler(
+  isRecommend: boolean,
+  availableProjects: readonly DiscoveredHostProject[],
+): (p: DiscoveredHostProject) => string {
+  const nameCounts = new Map<string, number>();
+  for (const p of availableProjects) {
+    const key = p.name.toLowerCase();
+    nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+  }
+  return p => {
+    if (!isRecommend && (nameCounts.get(p.name.toLowerCase()) ?? 0) > 1) {
+      const parent = parentFolderName(p.rootPath);
+      if (parent) return `${p.name} (${parent})`;
+    }
+    return p.name;
+  };
+}
+
+function resolveQuickDispatchSelection(params: {
+  nodes: readonly PaseoNodeEntry[];
+  projects: readonly DiscoveredHostProject[];
+  selectedHost: string;
+  selectedProject: string;
+  initialProject: string | undefined;
+}) {
+  const readyNodes = getReadyNodes(params.nodes);
+  const isRecommend = params.selectedHost === "recommend";
+  const explicitHostId = isRecommend
+    ? ""
+    : readyNodes.some(n => n.serverId === params.selectedHost)
+      ? params.selectedHost
+      : (readyNodes[0]?.serverId ?? "");
+  const availableProjects = resolveAvailableProjects(isRecommend, explicitHostId, readyNodes, params.projects);
+  const selectedProjectItem = resolveSelectedProject(availableProjects, isRecommend, params.selectedProject, params.initialProject);
+  const projectRef = selectedProjectItem ? (isRecommend ? selectedProjectItem.name : selectedProjectItem.projectId) : "";
+  const projectLabel = buildProjectLabeler(isRecommend, availableProjects);
+  return { readyNodes, isRecommend, explicitHostId, availableProjects, selectedProjectItem, projectRef, projectLabel };
+}
+
+function formatPlanVerdict(
+  planLoading: boolean,
+  planError: string | undefined,
+  plan: RoutePlanOutput | undefined,
+  isRecommend: boolean,
+  nameFor: (id: string) => string,
+): { verdictTone: "neutral" | "success" | "accent" | "danger"; verdictLine: string } {
+  if (planLoading) return { verdictTone: "neutral", verdictLine: "Planning route…" };
+  if (planError) return { verdictTone: "neutral", verdictLine: planError };
+  if (!plan) return { verdictTone: "neutral", verdictLine: "" };
+  if (plan.action === "dispatch") {
+    const prefix = isRecommend ? "Recommended" : "Target";
+    return { verdictTone: "success", verdictLine: `${prefix}: ${nameFor(plan.selectedServerId)} · ${plan.matchedRules.join(" · ")}` };
+  }
+  if (plan.action === "stay_in_session") {
+    return { verdictTone: "accent", verdictLine: `Stay in session · ${plan.reason}` };
+  }
+  return { verdictTone: "danger", verdictLine: `Blocked (${plan.reasonCode}) · ${plan.reason}` };
+}
+
+function TargetMachinePicker({
+  theme,
+  readyNodes,
+  isRecommend,
+  explicitHostId,
+  nameFor,
+  onSelect,
+}: {
+  theme: Theme;
+  readyNodes: readonly PaseoNodeEntry[];
+  isRecommend: boolean;
+  explicitHostId: string;
+  nameFor: (id: string) => string;
+  onSelect: (hostId: string) => void;
+}) {
+  const { colors, fontSize } = theme;
+  const sm = fontSize?.sm ?? 12;
+  const xs = Math.max(10, sm - 1);
+  return (
+    <View style={{ gap: 6 }}>
+      <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontWeight: "600" }}>Target machine</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {readyNodes.length === 0 ? (
+          <Text style={{ color: colors.statusWarning, fontSize: sm }}>No compute-ready online hosts.</Text>
+        ) : (
+          <>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Recommend target machine"
+              accessibilityState={{ selected: isRecommend }}
+              onPress={() => onSelect("recommend")}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 7,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: isRecommend ? colors.accent : colors.border,
+                backgroundColor: isRecommend ? colors.surface2 : colors.surface0,
+              }}
+            >
+              <Text style={{ fontSize: xs, fontWeight: "700", color: isRecommend ? colors.accent : colors.foreground }}>
+                ✦ Recommend
+              </Text>
+            </Pressable>
+            {readyNodes.map(n => {
+              const active = !isRecommend && n.serverId === explicitHostId;
+              return (
+                <Pressable
+                  key={n.serverId}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Dispatch host ${nameFor(n.serverId!)}`}
+                  accessibilityState={{ selected: active }}
+                  onPress={() => onSelect(n.serverId!)}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 7,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: active ? colors.accent : colors.border,
+                    backgroundColor: active ? colors.surface2 : colors.surface0,
+                  }}
+                >
+                  <Text style={{ fontSize: xs, fontWeight: "600", color: active ? colors.accent : colors.foreground }}>
+                    {nameFor(n.serverId!)}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </>
+        )}
+      </View>
+    </View>
+  );
+}
+
+function ProjectChipsPicker({
+  theme,
+  isRecommend,
+  availableProjects,
+  selectedProjectItem,
+  showAllProjects,
+  projectLabel,
+  onSelectProject,
+  onToggleShowAll,
+}: {
+  theme: Theme;
+  isRecommend: boolean;
+  availableProjects: readonly DiscoveredHostProject[];
+  selectedProjectItem: DiscoveredHostProject | undefined;
+  showAllProjects: boolean;
+  projectLabel: (p: DiscoveredHostProject) => string;
+  onSelectProject: (keyValue: string) => void;
+  onToggleShowAll: () => void;
+}) {
+  const { colors, fontSize } = theme;
+  const sm = fontSize?.sm ?? 12;
+  const xs = Math.max(10, sm - 1);
+  const visibleProjects = showAllProjects ? availableProjects : availableProjects.slice(0, 12);
+  const emptyText = isRecommend ? "No unblocked projects across ready hosts." : "No unblocked projects on this host.";
+  return (
+    <View style={{ gap: 6 }}>
+      <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontWeight: "600" }}>Auto-discovered project</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {availableProjects.length === 0 ? (
+          <Text style={{ color: colors.foregroundMuted, fontSize: sm }}>{emptyText}</Text>
+        ) : (
+          <>
+            {visibleProjects.map(p => {
+              const keyValue = isRecommend ? p.name : p.projectId;
+              const active = selectedProjectItem ? (isRecommend ? selectedProjectItem.name === p.name : selectedProjectItem.projectId === p.projectId) : false;
+              const label = projectLabel(p);
+              return (
+                <Pressable
+                  key={`${p.serverId}\0${p.projectId}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Dispatch project ${label}`}
+                  accessibilityState={{ selected: active }}
+                  onPress={() => onSelectProject(keyValue)}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    borderRadius: 999,
+                    borderWidth: 1,
+                    borderColor: active ? colors.accent : colors.border,
+                    backgroundColor: active ? colors.surface2 : colors.surface0,
+                  }}
+                >
+                  <Text style={{ fontSize: xs, fontWeight: "600", color: active ? colors.accent : colors.foregroundMuted }}>
+                    {label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+            {availableProjects.length > 12 && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={showAllProjects ? "Show fewer projects" : "Show all projects"}
+                onPress={onToggleShowAll}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 999,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  backgroundColor: colors.surface1,
+                }}
+              >
+                <Text style={{ fontSize: xs, fontWeight: "600", color: colors.accent }}>
+                  {showAllProjects ? "Show less" : `Show all (${availableProjects.length})`}
+                </Text>
+              </Pressable>
+            )}
+          </>
+        )}
+      </View>
+    </View>
+  );
+}
+
+function RouteVerdictCard({
+  theme,
+  verdictTone,
+  verdictLine,
+  plan,
+  showWhy,
+  nameFor,
+  onToggleWhy,
+}: {
+  theme: Theme;
+  verdictTone: "neutral" | "success" | "accent" | "danger";
+  verdictLine: string;
+  plan: RoutePlanOutput | undefined;
+  showWhy: boolean;
+  nameFor: (id: string) => string;
+  onToggleWhy: () => void;
+}) {
+  if (!verdictLine) return null;
+  const { colors, fontSize } = theme;
+  const xs = Math.max(10, (fontSize?.sm ?? 12) - 1);
+  const toneHex = verdictTone === "neutral" ? colors.border : toneColor(theme, verdictTone);
+  const textHex = verdictTone === "neutral" ? colors.foregroundMuted : toneColor(theme, verdictTone);
+  return (
+    <View style={{ borderWidth: 1, borderColor: toneHex, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, backgroundColor: colors.surface0, gap: 6 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <Text numberOfLines={2} style={{ color: textHex, fontSize: xs, fontWeight: "600", flex: 1 }}>
+          {verdictLine}
+        </Text>
+        {plan && plan.candidates.length > 0 && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={showWhy ? "Hide route explanation" : "Show route explanation"}
+            accessibilityState={{ expanded: showWhy }}
+            onPress={onToggleWhy}
+            style={{ paddingHorizontal: 6, paddingVertical: 2 }}
+          >
+            <Text style={{ color: colors.accent, fontSize: xs, fontWeight: "700" }}>{showWhy ? "Hide" : "Why?"}</Text>
+          </Pressable>
+        )}
+      </View>
+      {showWhy && plan && (
+        <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingTop: 6, gap: 5 }}>
+          {plan.candidates.map(c => {
+            const isWinner = plan.action === "dispatch" && plan.selectedServerId === c.serverId;
+            const loadText = c.activeCount !== undefined ? `${c.activeCount}/${c.maxConcurrent}` : "load:?";
+            return (
+              <View key={c.serverId} style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                <Text numberOfLines={1} style={{ color: isWinner ? colors.foreground : colors.foregroundMuted, fontSize: xs, fontWeight: isWinner ? "700" : "500", flexShrink: 1 }}>
+                  {isWinner ? "★ " : ""}{nameFor(c.serverId)} · {c.effectiveRole}{c.effectiveOs ? ` · ${c.effectiveOs}` : ""} · {loadText}
+                </Text>
+                <Text numberOfLines={1} style={{ fontFamily: "monospace", fontSize: xs, color: c.eligible ? colors.statusSuccess : colors.statusDanger, flexShrink: 1 }}>
+                  {c.eligible ? (isWinner ? "selected" : "eligible") : c.disqualifications.join(", ")}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
+      )}
+    </View>
+  );
+}
+
+function useRoutePlanPreview(
+  open: boolean,
+  projectRef: string,
+  isRecommend: boolean,
+  explicitHostId: string,
+  planRouteCall: (input: { project: string; targetServerId?: string }) => Promise<RoutePlanOutput>,
+) {
+  const planRouteRef = useRef(planRouteCall);
+  useEffect(() => { planRouteRef.current = planRouteCall; });
+  const [planState, setPlanState] = useState<{ key: string; result?: RoutePlanOutput; error?: string }>({ key: "" });
+  const requestKey = open && projectRef ? `${isRecommend ? "auto" : explicitHostId}\0${projectRef}` : "";
+
+  useEffect(() => {
+    if (!requestKey) return;
+    let cancelled = false;
+    void planRouteRef.current({
+      project: projectRef,
+      ...(!isRecommend && explicitHostId ? { targetServerId: explicitHostId } : {}),
+    })
+      .then(result => {
+        if (!cancelled) setPlanState({ key: requestKey, result });
+      })
+      .catch(() => {
+        if (!cancelled) setPlanState({ key: requestKey, error: "Route preview unavailable." });
+      });
+    return () => { cancelled = true; };
+  }, [requestKey, projectRef, isRecommend, explicitHostId]);
+
+  const currentMatch = Boolean(requestKey) && planState.key === requestKey;
+  return {
+    planLoading: Boolean(requestKey) && !currentMatch,
+    plan: currentMatch ? planState.result : undefined,
+    planError: currentMatch ? planState.error : undefined,
+  };
+}
+
+function deriveDispatchViewState(params: {
+  isRecommend: boolean;
+  explicitHostId: string;
+  projectRef: string;
+  prompt: string;
+  submitting: boolean;
+  planLoading: boolean;
+  planError: string | undefined;
+  plan: RoutePlanOutput | undefined;
+  nameFor: (id: string) => string;
+}) {
+  const { isRecommend, explicitHostId, projectRef, prompt, submitting, planLoading, planError, plan, nameFor } = params;
+  const recommendedId = plan?.action === "dispatch" ? plan.selectedServerId : "";
+  const effectiveHostId = isRecommend ? recommendedId : explicitHostId;
+  const planBlocked = planLoading || Boolean(planError) || plan?.action !== "dispatch";
+  const submitDisabled = submitting || !effectiveHostId || !projectRef || !prompt.trim() || planBlocked;
+  const idleLabel = effectiveHostId ? `Dispatch to ${nameFor(effectiveHostId)}` : "Dispatch";
+  return {
+    effectiveHostId,
+    submitDisabled,
+    buttonLabel: submitting ? "Dispatching…" : idleLabel,
+    ...formatPlanVerdict(planLoading, planError, plan, isRecommend, nameFor),
+  };
+}
+
+function DispatchFooter({
+  theme,
+  resultMsg,
+  submitDisabled,
+  buttonLabel,
+  onSubmit,
+  onClose,
+}: {
+  theme: Theme;
+  resultMsg: { ok: boolean; text: string } | null;
+  submitDisabled: boolean;
+  buttonLabel: string;
+  onSubmit: () => void;
+  onClose: () => void;
+}) {
+  const { colors, fontSize } = theme;
+  const sm = fontSize?.sm ?? 12;
+  const xs = Math.max(10, sm - 1);
+  return (
+    <>
+      <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>
+        Safe defaults: first ready provider & model, auto-generated idempotencyKey. host-level-guardrail is not hard isolation against Paseo workspace.write.
+      </Text>
+      {resultMsg && (
+        <Text style={{ fontSize: xs, fontWeight: "600", color: toneColor(theme, resultMsg.ok ? "success" : "danger") }}>
+          {resultMsg.text}
+        </Text>
+      )}
+      <View style={{ flexDirection: "row", gap: 8 }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Send dispatch"
+          disabled={submitDisabled}
+          onPress={onSubmit}
+          style={{ minHeight: 40, paddingHorizontal: 16, borderRadius: 9, justifyContent: "center", backgroundColor: colors.accent, opacity: submitDisabled ? 0.45 : 1 }}
+        >
+          <Text style={{ color: colors.accentForeground ?? colors.surface0, fontSize: sm, fontWeight: "700" }}>
+            {buttonLabel}
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Cancel dispatch"
+          onPress={onClose}
+          style={{ minHeight: 40, paddingHorizontal: 14, borderRadius: 9, justifyContent: "center", backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}
+        >
+          <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "600" }}>Close</Text>
+        </Pressable>
+      </View>
+    </>
+  );
+}
+
 export function QuickDispatchModal({
   open,
   onOpenChange,
@@ -207,103 +634,36 @@ export function QuickDispatchModal({
 }) {
   const dispatch = useRpc(dispatchRpc);
   const planRouteCall = useRpc(planRouteRpc);
-  const readyNodes = nodes.filter(n =>
-    n.serverId && n.status === "online" && n.enabled &&
-    (n.linkKind === "self" || n.linkKind === "daemon-linked") &&
-    n.capabilities && !n.capabilities.error && n.capabilities.providers.some(p => p.ready));
   const [selectedHost, setSelectedHost] = useState(initialServerId ?? "recommend");
-  const isRecommend = selectedHost === "recommend";
-  const explicitHostId = !isRecommend && readyNodes.some(n => n.serverId === selectedHost)
-    ? selectedHost
-    : (!isRecommend ? (readyNodes[0]?.serverId ?? "") : "");
-  const readyIds = new Set(readyNodes.map(n => n.serverId!));
-  const availableProjects = isRecommend
-    ? Array.from(
-        new Map(
-          projects
-            .filter(p => !p.blocked && readyIds.has(p.serverId))
-            .map(p => [p.name, p]),
-        ).values(),
-      ).sort((a, b) => a.name.localeCompare(b.name))
-    : projects.filter(p => p.serverId === explicitHostId && !p.blocked);
   const [selectedProject, setSelectedProject] = useState(initialProject ?? "");
   const [showAllProjects, setShowAllProjects] = useState(false);
-  const nameCounts = new Map<string, number>();
-  for (const p of availableProjects) {
-    const key = p.name.toLowerCase();
-    nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
-  }
-  const projectLabel = (p: DiscoveredHostProject) => {
-    if (!isRecommend && (nameCounts.get(p.name.toLowerCase()) ?? 0) > 1) {
-      const parent = parentFolderName(p.rootPath);
-      if (parent) return `${p.name} (${parent})`;
-    }
-    return p.name;
-  };
-  const selectedProjectItem = isRecommend
-    ? availableProjects.find(p => p.name === selectedProject)
-      ?? (initialProject ? availableProjects.find(p => p.name === initialProject) : undefined)
-      ?? availableProjects[0]
-    : availableProjects.find(p => p.projectId === selectedProject || p.name === selectedProject)
-      ?? (initialProject ? availableProjects.find(p => p.projectId === initialProject || p.name === initialProject) : undefined)
-      ?? availableProjects[0];
-  const projectRef = selectedProjectItem
-    ? (isRecommend ? selectedProjectItem.name : selectedProjectItem.projectId)
-    : "";
-  const visibleProjects = showAllProjects ? availableProjects : availableProjects.slice(0, 12);
   const [prompt, setPrompt] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [pendingAttempt, setPendingAttempt] = useState<{ signature: string; idempotencyKey: string } | null>(null);
   const [resultMsg, setResultMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [planState, setPlanState] = useState<{ loading: boolean; result?: RoutePlanOutput; error?: string }>({ loading: false });
   const [showWhy, setShowWhy] = useState(false);
 
-  useEffect(() => {
-    if (!open || !projectRef) {
-      setPlanState({ loading: false });
-      return;
-    }
-    let cancelled = false;
-    setPlanState(cur => ({ ...cur, loading: true, error: undefined }));
-    void planRouteCall({
-      project: projectRef,
-      ...(!isRecommend && explicitHostId ? { targetServerId: explicitHostId } : {}),
-    })
-      .then(result => {
-        if (!cancelled) setPlanState({ loading: false, result });
-      })
-      .catch(() => {
-        if (!cancelled) setPlanState({ loading: false, error: "Route preview unavailable." });
-      });
-    return () => { cancelled = true; };
-  }, [open, projectRef, isRecommend, explicitHostId]);
-
-  const effectiveHostId = isRecommend
-    ? (planState.result?.action === "dispatch" ? planState.result.selectedServerId : "")
-    : explicitHostId;
-  const planBlocked = planState.loading || Boolean(planState.error) || planState.result?.action !== "dispatch";
-  const submitDisabled = submitting || !effectiveHostId || !projectRef || !prompt.trim() || planBlocked;
-
+  const selection = resolveQuickDispatchSelection({ nodes, projects, selectedHost, selectedProject, initialProject });
+  const { isRecommend, explicitHostId, projectRef } = selection;
+  const preview = useRoutePlanPreview(open, projectRef, isRecommend, explicitHostId, planRouteCall);
+  const vm = deriveDispatchViewState({ isRecommend, explicitHostId, projectRef, prompt, submitting, ...preview, nameFor });
   const { colors, fontSize } = theme;
   const sm = fontSize?.sm ?? 12;
   const xs = Math.max(10, sm - 1);
 
   async function submit() {
-    if (submitDisabled) return;
+    if (vm.submitDisabled) return;
     setSubmitting(true);
     setResultMsg(null);
     const trimmedPrompt = prompt.trim();
-    const targetServerId = isRecommend ? "auto" : effectiveHostId;
+    const targetServerId = isRecommend ? "auto" : vm.effectiveHostId;
     const signature = JSON.stringify([targetServerId, projectRef, trimmedPrompt]);
-    const idempotencyKey = pendingAttempt?.signature === signature
-      ? pendingAttempt.idempotencyKey
-      : makeUiIdempotencyKey();
+    const idempotencyKey = pendingAttempt?.signature === signature ? pendingAttempt.idempotencyKey : makeUiIdempotencyKey();
     setPendingAttempt({ signature, idempotencyKey });
     try {
       const res = await dispatch({ targetServerId, project: projectRef, prompt: trimmedPrompt, idempotencyKey });
       if (res.ok) {
-        const hostLabel = nameFor(res.receipt.targetServerId);
-        setResultMsg({ ok: true, text: `Dispatched to ${hostLabel} (${res.receipt.idempotencyKey}) · ${res.receipt.status}` });
+        setResultMsg({ ok: true, text: `Dispatched to ${nameFor(res.receipt.targetServerId)} (${res.receipt.idempotencyKey}) · ${res.receipt.status}` });
         setPrompt("");
         setPendingAttempt(null);
         onDispatched(res.receipt.targetServerId);
@@ -318,197 +678,37 @@ export function QuickDispatchModal({
     }
   }
 
-  const plan = planState.result;
-  const verdictTone = !plan
-    ? "neutral"
-    : plan.action === "dispatch"
-      ? "success"
-      : plan.action === "stay_in_session"
-        ? "accent"
-        : "danger";
-  const verdictLine = planState.loading
-    ? "Planning route…"
-    : planState.error
-      ? planState.error
-      : !plan
-        ? ""
-        : plan.action === "dispatch"
-          ? `${isRecommend ? "Recommended" : "Target"}: ${nameFor(plan.selectedServerId)} · ${plan.matchedRules.join(" · ")}`
-          : plan.action === "stay_in_session"
-            ? `Stay in session · ${plan.reason}`
-            : `Blocked (${plan.reasonCode}) · ${plan.reason}`;
-
   return (
     <Modal title="Quick Dispatch" open={open} onOpenChange={onOpenChange}>
       <Modal.Content>
         <View style={{ gap: 12 }}>
-          <View style={{ gap: 6 }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontWeight: "600" }}>Target machine</Text>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-              {readyNodes.length === 0 ? (
-                <Text style={{ color: colors.statusWarning, fontSize: sm }}>No compute-ready online hosts.</Text>
-              ) : (
-                <>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Recommend target machine"
-                    accessibilityState={{ selected: isRecommend }}
-                    onPress={() => { setSelectedHost("recommend"); setResultMsg(null); }}
-                    style={{
-                      paddingHorizontal: 10,
-                      paddingVertical: 7,
-                      borderRadius: 8,
-                      borderWidth: 1,
-                      borderColor: isRecommend ? colors.accent : colors.border,
-                      backgroundColor: isRecommend ? colors.surface2 : colors.surface0,
-                    }}
-                  >
-                    <Text style={{ fontSize: xs, fontWeight: "700", color: isRecommend ? colors.accent : colors.foreground }}>
-                      ✦ Recommend
-                    </Text>
-                  </Pressable>
-                  {readyNodes.map(n => {
-                    const active = !isRecommend && n.serverId === explicitHostId;
-                    return (
-                      <Pressable
-                        key={n.serverId}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Dispatch host ${nameFor(n.serverId!)}`}
-                        accessibilityState={{ selected: active }}
-                        onPress={() => { setSelectedHost(n.serverId!); setResultMsg(null); }}
-                        style={{
-                          paddingHorizontal: 10,
-                          paddingVertical: 7,
-                          borderRadius: 8,
-                          borderWidth: 1,
-                          borderColor: active ? colors.accent : colors.border,
-                          backgroundColor: active ? colors.surface2 : colors.surface0,
-                        }}
-                      >
-                        <Text style={{ fontSize: xs, fontWeight: "600", color: active ? colors.accent : colors.foreground }}>
-                          {nameFor(n.serverId!)}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </>
-              )}
-            </View>
-          </View>
-
-          <View style={{ gap: 6 }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontWeight: "600" }}>Auto-discovered project</Text>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-              {availableProjects.length === 0 ? (
-                <Text style={{ color: colors.foregroundMuted, fontSize: sm }}>
-                  {isRecommend ? "No unblocked projects across ready hosts." : "No unblocked projects on this host."}
-                </Text>
-              ) : (
-                <>
-                  {visibleProjects.map(p => {
-                    const keyValue = isRecommend ? p.name : p.projectId;
-                    const active = selectedProjectItem ? (isRecommend ? selectedProjectItem.name === p.name : selectedProjectItem.projectId === p.projectId) : false;
-                    const label = projectLabel(p);
-                    return (
-                      <Pressable
-                        key={`${p.serverId}\0${p.projectId}`}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Dispatch project ${label}`}
-                        accessibilityState={{ selected: active }}
-                        onPress={() => setSelectedProject(keyValue)}
-                        style={{
-                          paddingHorizontal: 10,
-                          paddingVertical: 6,
-                          borderRadius: 999,
-                          borderWidth: 1,
-                          borderColor: active ? colors.accent : colors.border,
-                          backgroundColor: active ? colors.surface2 : colors.surface0,
-                        }}
-                      >
-                        <Text style={{ fontSize: xs, fontWeight: "600", color: active ? colors.accent : colors.foregroundMuted }}>
-                          {label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                  {availableProjects.length > 12 && (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={showAllProjects ? "Show fewer projects" : "Show all projects"}
-                      onPress={() => setShowAllProjects(!showAllProjects)}
-                      style={{
-                        paddingHorizontal: 10,
-                        paddingVertical: 6,
-                        borderRadius: 999,
-                        borderWidth: 1,
-                        borderColor: colors.border,
-                        backgroundColor: colors.surface1,
-                      }}
-                    >
-                      <Text style={{ fontSize: xs, fontWeight: "600", color: colors.accent }}>
-                        {showAllProjects ? "Show less" : `Show all (${availableProjects.length})`}
-                      </Text>
-                    </Pressable>
-                  )}
-                </>
-              )}
-            </View>
-          </View>
-
-          {verdictLine ? (
-            <View style={{
-              borderWidth: 1,
-              borderColor: verdictTone === "neutral" ? colors.border : toneColor(theme, verdictTone),
-              borderRadius: 10,
-              paddingHorizontal: 10,
-              paddingVertical: 8,
-              backgroundColor: colors.surface0,
-              gap: 6,
-            }}>
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                <Text numberOfLines={2} style={{ color: verdictTone === "neutral" ? colors.foregroundMuted : toneColor(theme, verdictTone), fontSize: xs, fontWeight: "600", flex: 1 }}>
-                  {verdictLine}
-                </Text>
-                {plan && plan.candidates.length > 0 && (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={showWhy ? "Hide route explanation" : "Show route explanation"}
-                    accessibilityState={{ expanded: showWhy }}
-                    onPress={() => setShowWhy(!showWhy)}
-                    style={{ paddingHorizontal: 6, paddingVertical: 2 }}
-                  >
-                    <Text style={{ color: colors.accent, fontSize: xs, fontWeight: "700" }}>
-                      {showWhy ? "Hide" : "Why?"}
-                    </Text>
-                  </Pressable>
-                )}
-              </View>
-              {showWhy && plan && (
-                <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingTop: 6, gap: 5 }}>
-                  {plan.candidates.map(c => {
-                    const isWinner = plan.action === "dispatch" && plan.selectedServerId === c.serverId;
-                    const loadText = c.activeCount !== undefined ? `${c.activeCount}/${c.maxConcurrent}` : "load:?";
-                    return (
-                      <View key={c.serverId} style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                        <Text numberOfLines={1} style={{ color: isWinner ? colors.foreground : colors.foregroundMuted, fontSize: xs, fontWeight: isWinner ? "700" : "500", flexShrink: 1 }}>
-                          {isWinner ? "★ " : ""}{nameFor(c.serverId)} · {c.effectiveRole}{c.effectiveOs ? ` · ${c.effectiveOs}` : ""} · {loadText}
-                        </Text>
-                        <Text numberOfLines={1} style={{
-                          fontFamily: "monospace",
-                          fontSize: xs,
-                          color: c.eligible ? colors.statusSuccess : colors.statusDanger,
-                          flexShrink: 1,
-                        }}>
-                          {c.eligible ? (isWinner ? "selected" : "eligible") : c.disqualifications.join(", ")}
-                        </Text>
-                      </View>
-                    );
-                  })}
-                </View>
-              )}
-            </View>
-          ) : null}
-
+          <TargetMachinePicker
+            theme={theme}
+            readyNodes={selection.readyNodes}
+            isRecommend={isRecommend}
+            explicitHostId={explicitHostId}
+            nameFor={nameFor}
+            onSelect={hostId => { setSelectedHost(hostId); setResultMsg(null); }}
+          />
+          <ProjectChipsPicker
+            theme={theme}
+            isRecommend={isRecommend}
+            availableProjects={selection.availableProjects}
+            selectedProjectItem={selection.selectedProjectItem}
+            showAllProjects={showAllProjects}
+            projectLabel={selection.projectLabel}
+            onSelectProject={setSelectedProject}
+            onToggleShowAll={() => setShowAllProjects(!showAllProjects)}
+          />
+          <RouteVerdictCard
+            theme={theme}
+            verdictTone={vm.verdictTone}
+            verdictLine={vm.verdictLine}
+            plan={preview.plan}
+            showWhy={showWhy}
+            nameFor={nameFor}
+            onToggleWhy={() => setShowWhy(!showWhy)}
+          />
           <View style={{ gap: 6 }}>
             <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontWeight: "600" }}>Task prompt</Text>
             <TextInput
@@ -518,69 +718,17 @@ export function QuickDispatchModal({
               placeholderTextColor={colors.foregroundMuted}
               value={prompt}
               onChangeText={setPrompt}
-              style={{
-                minHeight: 84,
-                color: colors.foreground,
-                fontSize: sm,
-                padding: 10,
-                backgroundColor: colors.surface0,
-                borderRadius: 10,
-                borderWidth: 1,
-                borderColor: colors.border,
-              }}
+              style={{ minHeight: 84, color: colors.foreground, fontSize: sm, padding: 10, backgroundColor: colors.surface0, borderRadius: 10, borderWidth: 1, borderColor: colors.border }}
             />
           </View>
-
-          <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>
-            Safe defaults: first ready provider & model, auto-generated idempotencyKey. host-level-guardrail is not hard isolation against Paseo workspace.write.
-          </Text>
-
-          {resultMsg && (
-            <Text style={{ fontSize: xs, fontWeight: "600", color: toneColor(theme, resultMsg.ok ? "success" : "danger") }}>
-              {resultMsg.text}
-            </Text>
-          )}
-
-          <View style={{ flexDirection: "row", gap: 8 }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Send dispatch"
-              disabled={submitDisabled}
-              onPress={() => void submit()}
-              style={{
-                minHeight: 40,
-                paddingHorizontal: 16,
-                borderRadius: 9,
-                justifyContent: "center",
-                backgroundColor: colors.accent,
-                opacity: submitDisabled ? 0.45 : 1,
-              }}
-            >
-              <Text style={{ color: colors.accentForeground ?? colors.surface0, fontSize: sm, fontWeight: "700" }}>
-                {submitting
-                  ? "Dispatching…"
-                  : effectiveHostId
-                    ? `Dispatch to ${nameFor(effectiveHostId)}`
-                    : "Dispatch"}
-              </Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Cancel dispatch"
-              onPress={() => onOpenChange(false)}
-              style={{
-                minHeight: 40,
-                paddingHorizontal: 14,
-                borderRadius: 9,
-                justifyContent: "center",
-                backgroundColor: colors.surface2,
-                borderWidth: 1,
-                borderColor: colors.border,
-              }}
-            >
-              <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "600" }}>Close</Text>
-            </Pressable>
-          </View>
+          <DispatchFooter
+            theme={theme}
+            resultMsg={resultMsg}
+            submitDisabled={vm.submitDisabled}
+            buttonLabel={vm.buttonLabel}
+            onSubmit={() => void submit()}
+            onClose={() => onOpenChange(false)}
+          />
         </View>
       </Modal.Content>
     </Modal>
@@ -588,6 +736,80 @@ export function QuickDispatchModal({
 }
 
 type NewProjectMode = "existing" | "new" | "clone";
+
+function buildNewProjectCommand(
+  mode: NewProjectMode,
+  effectiveExisting: string,
+  effectiveNewPath: string,
+  repoSpec: string,
+  os: string | undefined,
+): string {
+  if (mode === "existing") return `paseo project create "${effectiveExisting}"`;
+  if (mode === "new") {
+    const mkdir = os?.toLowerCase() === "win32" ? "mkdir" : "mkdir -p";
+    return `${mkdir} "${effectiveNewPath}" && paseo project create "${effectiveNewPath}"`;
+  }
+  return `paseo clone ${repoSpec.trim() || "owner/repo"}`;
+}
+
+function NewProjectModeInputs({
+  theme,
+  mode,
+  examplePath,
+  existingPath,
+  parentPath,
+  folderName,
+  repoSpec,
+  onExistingPathChange,
+  onParentPathChange,
+  onFolderNameChange,
+  onRepoSpecChange,
+}: {
+  theme: Theme;
+  mode: NewProjectMode;
+  examplePath: string;
+  existingPath: string;
+  parentPath: string;
+  folderName: string;
+  repoSpec: string;
+  onExistingPathChange: (v: string) => void;
+  onParentPathChange: (v: string) => void;
+  onFolderNameChange: (v: string) => void;
+  onRepoSpecChange: (v: string) => void;
+}) {
+  const { colors, fontSize } = theme;
+  const sm = fontSize?.sm ?? 12;
+  const xs = Math.max(10, sm - 1);
+  const inputStyle = { color: colors.foreground, fontSize: sm, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 };
+  if (mode === "existing") {
+    return (
+      <View style={{ gap: 4 }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>Folder path</Text>
+        <TextInput accessibilityLabel="Existing folder path" placeholder={examplePath} placeholderTextColor={colors.foregroundMuted} value={existingPath} onChangeText={onExistingPathChange} style={inputStyle} />
+      </View>
+    );
+  }
+  if (mode === "new") {
+    return (
+      <View style={{ gap: 8 }}>
+        <View style={{ gap: 4 }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>Parent directory</Text>
+          <TextInput accessibilityLabel="Parent directory" placeholder={parentDirFromExample(examplePath)} placeholderTextColor={colors.foregroundMuted} value={parentPath} onChangeText={onParentPathChange} style={inputStyle} />
+        </View>
+        <View style={{ gap: 4 }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>Project name</Text>
+          <TextInput accessibilityLabel="Project folder name" placeholder="demo" placeholderTextColor={colors.foregroundMuted} value={folderName} onChangeText={onFolderNameChange} style={inputStyle} />
+        </View>
+      </View>
+    );
+  }
+  return (
+    <View style={{ gap: 4 }}>
+      <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>Git repository</Text>
+      <TextInput accessibilityLabel="Git repository" placeholder="owner/repo" placeholderTextColor={colors.foregroundMuted} value={repoSpec} onChangeText={onRepoSpecChange} style={inputStyle} />
+    </View>
+  );
+}
 
 export function NewProjectModal({
   open,
@@ -621,17 +843,11 @@ export function NewProjectModal({
   const effectiveExisting = existingPath.trim() || examplePath;
   const effectiveParent = parentPath.trim() || parentDirFromExample(examplePath);
   const effectiveNewPath = joinExample(effectiveParent, folderName);
-  const command = mode === "existing"
-    ? `paseo project create "${effectiveExisting}"`
-    : mode === "new"
-      ? activeNode?.capabilities?.os?.toLowerCase() === "win32"
-        ? `mkdir "${effectiveNewPath}" && paseo project create "${effectiveNewPath}"`
-        : `mkdir -p "${effectiveNewPath}" && paseo project create "${effectiveNewPath}"`
-      : `paseo clone ${repoSpec.trim() || "owner/repo"}`;
+  const command = buildNewProjectCommand(mode, effectiveExisting, effectiveNewPath, repoSpec, activeNode?.capabilities?.os);
+  const hostHeading = activeNode?.serverId ? nameFor(activeNode.serverId).toUpperCase() : "TARGET HOST";
 
   const { colors, fontSize } = theme;
-  const sm = fontSize?.sm ?? 12;
-  const xs = Math.max(10, sm - 1);
+  const xs = Math.max(10, (fontSize?.sm ?? 12) - 1);
 
   async function copyCmd() {
     try {
@@ -661,12 +877,7 @@ export function NewProjectModal({
                   accessibilityLabel={`New project mode ${label}`}
                   accessibilityState={{ selected: active }}
                   onPress={() => setMode(id)}
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 6,
-                    borderRadius: 7,
-                    backgroundColor: active ? colors.surface2 : "transparent",
-                  }}
+                  style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 7, backgroundColor: active ? colors.surface2 : "transparent" }}
                 >
                   <Text style={{ fontSize: xs, fontWeight: active ? "700" : "500", color: active ? colors.foreground : colors.foregroundMuted }}>
                     {label}
@@ -687,11 +898,7 @@ export function NewProjectModal({
                     accessibilityRole="button"
                     accessibilityLabel={`New project host ${nameFor(n.serverId!)}`}
                     accessibilityState={{ selected: active }}
-                    onPress={() => {
-                      setHostId(n.serverId!);
-                      setExistingPath("");
-                      setParentPath("");
-                    }}
+                    onPress={() => { setHostId(n.serverId!); setExistingPath(""); setParentPath(""); }}
                     style={{
                       paddingHorizontal: 10,
                       paddingVertical: 6,
@@ -710,74 +917,25 @@ export function NewProjectModal({
             </View>
           </View>
 
-          {mode === "existing" && (
-            <View style={{ gap: 4 }}>
-              <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>Folder path</Text>
-              <TextInput
-                accessibilityLabel="Existing folder path"
-                placeholder={examplePath}
-                placeholderTextColor={colors.foregroundMuted}
-                value={existingPath}
-                onChangeText={setExistingPath}
-                style={{ color: colors.foreground, fontSize: sm, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}
-              />
-            </View>
-          )}
-          {mode === "new" && (
-            <View style={{ gap: 8 }}>
-              <View style={{ gap: 4 }}>
-                <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>Parent directory</Text>
-                <TextInput
-                  accessibilityLabel="Parent directory"
-                  placeholder={parentDirFromExample(examplePath)}
-                  placeholderTextColor={colors.foregroundMuted}
-                  value={parentPath}
-                  onChangeText={setParentPath}
-                  style={{ color: colors.foreground, fontSize: sm, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}
-                />
-              </View>
-              <View style={{ gap: 4 }}>
-                <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>Project name</Text>
-                <TextInput
-                  accessibilityLabel="Project folder name"
-                  placeholder="demo"
-                  placeholderTextColor={colors.foregroundMuted}
-                  value={folderName}
-                  onChangeText={setFolderName}
-                  style={{ color: colors.foreground, fontSize: sm, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}
-                />
-              </View>
-            </View>
-          )}
-          {mode === "clone" && (
-            <View style={{ gap: 4 }}>
-              <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>Git repository</Text>
-              <TextInput
-                accessibilityLabel="Git repository"
-                placeholder="owner/repo"
-                placeholderTextColor={colors.foregroundMuted}
-                value={repoSpec}
-                onChangeText={setRepoSpec}
-                style={{ color: colors.foreground, fontSize: sm, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}
-              />
-            </View>
-          )}
+          <NewProjectModeInputs
+            theme={theme}
+            mode={mode}
+            examplePath={examplePath}
+            existingPath={existingPath}
+            parentPath={parentPath}
+            folderName={folderName}
+            repoSpec={repoSpec}
+            onExistingPathChange={setExistingPath}
+            onParentPathChange={setParentPath}
+            onFolderNameChange={setFolderName}
+            onRepoSpecChange={setRepoSpec}
+          />
 
           <View style={{ gap: 4 }}>
             <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontWeight: "700", letterSpacing: 0.5 }}>
-              RUN ON {activeNode?.serverId ? nameFor(activeNode.serverId).toUpperCase() : "TARGET HOST"}
+              RUN ON {hostHeading}
             </Text>
-            <View style={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 8,
-              backgroundColor: colors.surface0,
-              borderWidth: 1,
-              borderColor: colors.border,
-              borderRadius: 8,
-              padding: 10,
-            }}>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, backgroundColor: colors.surface0, borderWidth: 1, borderColor: colors.border, borderRadius: 8, padding: 10 }}>
               <Text selectable style={{ fontFamily: "monospace", fontSize: xs, color: colors.foreground, flexShrink: 1 }}>
                 {command}
               </Text>

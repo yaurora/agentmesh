@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { setImmediate as flush } from "node:timers/promises";
 import { act, useSyncExternalStore } from "react";
 import * as core from "@agentmesh/core";
-import { analyzeMeshTopology, mergePaseoNodes } from "@agentmesh/core";
+import { analyzeMeshTopology } from "@agentmesh/core";
 import { analyzeClientMeshTopology, mergeClientPaseoNodes } from "../../packages/paseo-plugin/shared/paseo-nodes.ts";
 import { clientHost, press, props, visible } from "./client-host.mjs";
 import { entry } from "./host.mjs";

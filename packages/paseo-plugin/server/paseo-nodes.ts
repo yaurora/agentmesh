@@ -61,47 +61,64 @@ function normalizeErrorCode(raw: unknown): PaseoHostErrorCode | undefined {
   return "other";
 }
 
+function boundedString(value: unknown, max: number): string | undefined {
+  return typeof value === "string" && value.length > 0 && value.length <= max ? value : undefined;
+}
+
+function recordHostIssue(
+  issues: PaseoHostIssue[] | undefined,
+  sourceServerId: string | undefined,
+  entry: { registrationId?: string; targetServerId: string | null; label: string; errorCode?: PaseoHostErrorCode },
+): void {
+  if (!entry.errorCode || !sourceServerId || !issues || issues.length >= 128) return;
+  issues.push({
+    sourceServerId,
+    ...(entry.registrationId ? { registrationId: entry.registrationId } : {}),
+    targetServerId: entry.targetServerId,
+    label: entry.label,
+    errorCode: entry.errorCode,
+  });
+}
+
+function parseDirectoryLink(
+  item: unknown,
+  sourceServerId: string | undefined,
+  issues: PaseoHostIssue[] | undefined,
+): PaseoDirectoryLink | undefined {
+  if (!item || typeof item !== "object") return undefined;
+  const host = item as {
+    serverId?: unknown;
+    registrationId?: unknown;
+    label?: unknown;
+    status?: unknown;
+    enabled?: unknown;
+    targetDescription?: unknown;
+    error?: { code?: unknown } | null;
+  };
+  const targetServerId = normalizeServerId(host.serverId);
+  const regId = boundedString(host.registrationId, 128);
+  const fallbackId = (targetServerId ?? regId ?? "node").slice(0, 6);
+  const label = sanitizePaseoHostName(typeof host.label === "string" ? host.label : null, "Paseo host " + fallbackId);
+  const parsedStatus = paseoNodeStatusSchema.safeParse(host.status);
+  const errorCode = normalizeErrorCode(host.error?.code);
+  const status: PaseoNodeStatus = errorCode === "server_id_mismatch" || !parsedStatus.success ? "error" : parsedStatus.data;
+  const routeKind = classifyRouteKind(typeof host.targetDescription === "string" ? host.targetDescription : null);
+  recordHostIssue(issues, sourceServerId, { registrationId: regId, targetServerId, label, errorCode });
+  return {
+    targetServerId,
+    label,
+    status,
+    enabled: host.enabled === true,
+    routeKind,
+    ...(errorCode ? { errorCode } : {}),
+  };
+}
+
 function parseDirectoryLinks(rawHosts: readonly unknown[], sourceServerId?: string, issues?: PaseoHostIssue[]): PaseoDirectoryLink[] {
   const links: PaseoDirectoryLink[] = [];
   for (const item of rawHosts.slice(0, paseoHostLimit)) {
-    if (!item || typeof item !== "object") continue;
-    const host = item as {
-      serverId?: unknown;
-      registrationId?: unknown;
-      label?: unknown;
-      status?: unknown;
-      enabled?: unknown;
-      targetDescription?: unknown;
-      error?: { code?: unknown } | null;
-    };
-    const targetServerId = normalizeServerId(host.serverId);
-    const regId = typeof host.registrationId === "string" && host.registrationId.length > 0 && host.registrationId.length <= 128
-      ? host.registrationId
-      : undefined;
-    const fallbackId = (targetServerId ?? regId ?? "node").slice(0, 6);
-    const label = sanitizePaseoHostName(typeof host.label === "string" ? host.label : null, "Paseo host " + fallbackId);
-    const parsedStatus = paseoNodeStatusSchema.safeParse(host.status);
-    const errorCode = normalizeErrorCode(host.error?.code);
-    const mismatch = errorCode === "server_id_mismatch";
-    const status: PaseoNodeStatus = mismatch || !parsedStatus.success ? "error" : parsedStatus.data;
-    const routeKind = classifyRouteKind(typeof host.targetDescription === "string" ? host.targetDescription : null);
-    if (errorCode && sourceServerId && issues && issues.length < 128) {
-      issues.push({
-        sourceServerId,
-        ...(regId ? { registrationId: regId } : {}),
-        targetServerId,
-        label,
-        errorCode,
-      });
-    }
-    links.push({
-      targetServerId,
-      label,
-      status,
-      enabled: host.enabled === true,
-      routeKind,
-      ...(errorCode ? { errorCode } : {}),
-    });
+    const link = parseDirectoryLink(item, sourceServerId, issues);
+    if (link) links.push(link);
   }
   return links;
 }
@@ -151,7 +168,26 @@ async function readProviders(api: PaseoApi, isCancelled: () => boolean): Promise
   return results.filter((entry): entry is PaseoProviderCapability => entry !== undefined);
 }
 
-const CONTROLS_RE = /[\x00-\x1f\x7f-\x9f]/;
+const CONTROLS_RE = /\p{Cc}/u;
+const PROJECT_KINDS = new Set(["git", "non_git", "directory"]);
+const WORKSPACE_KINDS = new Set(["directory", "worktree", "checkout", "local_checkout"]);
+const WORKSPACE_STATUSES = new Set(["running", "needs_input", "attention", "failed", "waiting", "done"]);
+const AGENT_STATUSES = new Set(["initializing", "idle", "running", "error", "closed"]);
+const ATTENTION_REASONS = new Set(["finished", "error", "permission"]);
+
+function parseProjectSummary(item: unknown): PaseoProjectSummary | undefined {
+  if (!item || typeof item !== "object") return undefined;
+  const row = item as Record<string, unknown>;
+  const projectId = boundedString(row.projectId, 128);
+  const rootPath = boundedString(row.projectRootPath, 1024);
+  if (!projectId || !rootPath || CONTROLS_RE.test(rootPath)) return undefined;
+  const nameRaw = typeof row.projectDisplayName === "string" ? row.projectDisplayName.trim() : "";
+  const name = (nameRaw && !CONTROLS_RE.test(nameRaw) ? nameRaw : projectId).slice(0, 120);
+  const kind = typeof row.projectKind === "string" && PROJECT_KINDS.has(row.projectKind)
+    ? row.projectKind as PaseoProjectSummary["kind"]
+    : "directory";
+  return { projectId, name, rootPath, kind };
+}
 
 async function readProjects(api: PaseoApi): Promise<{ projectCount: number; projects: PaseoProjectSummary[] }> {
   if (typeof api.projects?.list !== "function") return { projectCount: 0, projects: [] };
@@ -160,23 +196,8 @@ async function readProjects(api: PaseoApi): Promise<{ projectCount: number; proj
     const raw = Array.isArray(res?.projects) ? res.projects : [];
     const projects: PaseoProjectSummary[] = [];
     for (const item of raw.slice(0, 200)) {
-      if (!item || typeof item !== "object") continue;
-      const projectId = typeof item.projectId === "string" && item.projectId.length > 0 && item.projectId.length <= 128
-        ? item.projectId
-        : undefined;
-      const rootPath = typeof item.projectRootPath === "string" &&
-        item.projectRootPath.length > 0 &&
-        item.projectRootPath.length <= 1024 &&
-        !CONTROLS_RE.test(item.projectRootPath)
-        ? item.projectRootPath
-        : undefined;
-      if (!projectId || !rootPath) continue;
-      const nameRaw = typeof item.projectDisplayName === "string" ? item.projectDisplayName.trim() : "";
-      const name = (nameRaw && !CONTROLS_RE.test(nameRaw) ? nameRaw : projectId).slice(0, 120);
-      const kind = item.projectKind === "git" || item.projectKind === "non_git" || item.projectKind === "directory"
-        ? item.projectKind
-        : "directory";
-      projects.push({ projectId, name, rootPath, kind });
+      const parsed = parseProjectSummary(item);
+      if (parsed) projects.push(parsed);
     }
     return { projectCount: Math.min(10_000, Math.max(0, raw.length)), projects };
   } catch {
@@ -228,6 +249,36 @@ interface PeerInspectionResult {
   identityMismatch?: boolean;
 }
 
+async function verifyPeerDirectory(
+  target: PaseoApi,
+  serverId: string,
+  includeLoad: boolean,
+  isCancelled: () => boolean,
+): Promise<{ ok: true; observation?: PaseoDirectoryObservation; issues: PaseoHostIssue[] } | { ok: false; identityMismatch: boolean }> {
+  if (typeof target.hosts?.list !== "function") {
+    return includeLoad ? { ok: false, identityMismatch: false } : { ok: true, issues: [] };
+  }
+  try {
+    const remoteDir = await target.hosts.list();
+    if (isCancelled()) return { ok: false, identityMismatch: false };
+    const verifiedId = normalizeServerId(remoteDir?.self?.serverId);
+    if (verifiedId !== serverId || !Array.isArray(remoteDir?.hosts)) {
+      // Identity mismatch or malformed directory fails closed: do not inspect capabilities or record links.
+      return { ok: false, identityMismatch: verifiedId !== serverId };
+    }
+    const issues: PaseoHostIssue[] = [];
+    const observation: PaseoDirectoryObservation = {
+      sourceServerId: serverId,
+      observedVia: "daemon",
+      links: parseDirectoryLinks(remoteDir.hosts, serverId, issues),
+    };
+    return { ok: true, observation, issues };
+  } catch {
+    // Directory unreadable or unverified: fail closed without inspecting capabilities.
+    return { ok: false, identityMismatch: false };
+  }
+}
+
 async function inspectPeer(
   paseo: PaseoApi,
   serverId: string,
@@ -267,39 +318,18 @@ async function inspectPeer(
     remote = target;
     if (cancelled) return failPeer();
 
-    let observation: PaseoDirectoryObservation | undefined;
-    const peerIssues: PaseoHostIssue[] = [];
-    if (typeof target.hosts?.list === "function") {
-      try {
-        const remoteDir = await target.hosts.list();
-        if (cancelled) return failPeer();
-        const verifiedId = normalizeServerId(remoteDir?.self?.serverId);
-        if (verifiedId !== serverId || !Array.isArray(remoteDir?.hosts)) {
-          // Identity mismatch or malformed directory fails closed: do not inspect capabilities or record links.
-          return failPeer(verifiedId !== serverId);
-        }
-        observation = {
-          sourceServerId: serverId,
-          observedVia: "daemon",
-          links: parseDirectoryLinks(remoteDir.hosts, serverId, peerIssues),
-        };
-      } catch {
-        // Directory unreadable or unverified: fail closed without inspecting capabilities.
-        return failPeer();
-      }
-    } else if (includeLoad) {
-      return failPeer();
-    }
+    const verified = await verifyPeerDirectory(target, serverId, includeLoad, () => cancelled);
+    if (!verified.ok) return failPeer(verified.identityMismatch);
 
     const [capabilities, load] = await Promise.all([
       includeCapabilities ? readCapabilities(target, false, () => cancelled) : Promise.resolve(undefined),
       includeLoad ? readLoadFromHandle(target, serverId, () => cancelled) : Promise.resolve(undefined),
     ]);
     return {
-      ...(observation ? { observation } : {}),
+      ...(verified.observation ? { observation: verified.observation } : {}),
       ...(capabilities ? { capabilities } : {}),
       ...(load ? { load } : {}),
-      ...(peerIssues.length > 0 ? { issues: peerIssues } : {}),
+      ...(verified.issues.length > 0 ? { issues: verified.issues } : {}),
     };
   })()
     .catch(() => failPeer())
@@ -342,32 +372,48 @@ const INSPECT_LIST_LIMIT = 30;
 
 function safeLabel(raw: unknown, max: number, fallback: string): string {
   if (typeof raw !== "string") return fallback;
-  const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  const cleaned = raw.replace(/\p{Cc}+/gu, " ").trim();
   if (!cleaned) return fallback;
   return cleaned.length <= max ? cleaned : cleaned.slice(0, max - 1) + "…";
 }
 
+function optionalLabel(raw: unknown, max: number): string | undefined {
+  return typeof raw === "string" && raw.trim() ? safeLabel(raw, max, "") : undefined;
+}
+
+function nonNegativeInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined;
+}
+
+function parseDiffStat(raw: unknown): { additions: number; deletions: number } | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const diff = raw as Record<string, unknown>;
+  const additions = nonNegativeInt(diff.additions);
+  const deletions = nonNegativeInt(diff.deletions);
+  return additions !== undefined && deletions !== undefined ? { additions, deletions } : undefined;
+}
+
 function safeTimestamp(raw: unknown): string | undefined {
-  return typeof raw === "string" && raw.length > 0 && raw.length <= 64 ? raw : undefined;
+  return boundedString(raw, 64);
+}
+
+function pickEnum<T extends string>(value: unknown, allowed: ReadonlySet<string>, fallback: T): T {
+  return typeof value === "string" && allowed.has(value) ? value as T : fallback;
 }
 
 function sanitizeAgentSummary(entry: { agent?: Record<string, unknown> } | undefined): HostAgentSummary | null {
   const a = entry?.agent;
-  if (!a || typeof a.id !== "string" || !a.id || a.id.length > 128) return null;
-  if (a.archivedAt != null) return null;
-  const status = a.status === "initializing" || a.status === "idle" || a.status === "running" || a.status === "error" || a.status === "closed"
-    ? a.status
-    : "idle";
-  const attentionReason = a.attentionReason === "finished" || a.attentionReason === "error" || a.attentionReason === "permission"
-    ? a.attentionReason
+  const id = boundedString(a?.id, 128);
+  if (!a || !id || a.archivedAt != null) return null;
+  const status = pickEnum<HostAgentSummary["status"]>(a.status, AGENT_STATUSES, "idle");
+  const attentionReason = typeof a.attentionReason === "string" && ATTENTION_REASONS.has(a.attentionReason)
+    ? a.attentionReason as HostAgentSummary["attentionReason"]
     : undefined;
-  const model = typeof a.model === "string" && a.model.trim() ? safeLabel(a.model, 128, "") : undefined;
-  const workspaceId = typeof a.workspaceId === "string" && a.workspaceId.length > 0 && a.workspaceId.length <= 128
-    ? a.workspaceId
-    : undefined;
+  const model = optionalLabel(a.model, 128);
+  const workspaceId = boundedString(a.workspaceId, 128);
   const updatedAt = safeTimestamp(a.updatedAt);
   return {
-    id: a.id,
+    id,
     title: safeLabel(a.title, 120, "Untitled agent"),
     provider: safeLabel(a.provider, 64, "unknown"),
     ...(model ? { model } : {}),
@@ -380,29 +426,16 @@ function sanitizeAgentSummary(entry: { agent?: Record<string, unknown> } | undef
 }
 
 function sanitizeWorkspaceSummary(w: Record<string, unknown> | undefined): HostWorkspaceSummary | null {
-  if (!w || typeof w.id !== "string" || !w.id || w.id.length > 128) return null;
-  if (w.archivingAt != null || w.background === true) return null;
-  const projectKind = w.projectKind === "git" || w.projectKind === "non_git" || w.projectKind === "directory"
-    ? w.projectKind
-    : "directory";
-  const workspaceKind = w.workspaceKind === "directory" || w.workspaceKind === "worktree" ||
-    w.workspaceKind === "checkout" || w.workspaceKind === "local_checkout"
-    ? w.workspaceKind
-    : "directory";
-  const status = w.status === "running" || w.status === "needs_input" || w.status === "attention" ||
-    w.status === "failed" || w.status === "waiting" || w.status === "done"
-    ? w.status
-    : "waiting";
-  const branch = typeof w.branch === "string" && w.branch.trim() ? safeLabel(w.branch, 120, "") : undefined;
-  const rawDiff = w.diffStat && typeof w.diffStat === "object" ? w.diffStat as Record<string, unknown> : undefined;
-  const diffStat = rawDiff &&
-    typeof rawDiff.additions === "number" && Number.isFinite(rawDiff.additions) && rawDiff.additions >= 0 &&
-    typeof rawDiff.deletions === "number" && Number.isFinite(rawDiff.deletions) && rawDiff.deletions >= 0
-    ? { additions: Math.round(rawDiff.additions), deletions: Math.round(rawDiff.deletions) }
-    : undefined;
+  const id = boundedString(w?.id, 128);
+  if (!w || !id || w.archivingAt != null || w.background === true) return null;
+  const projectKind = pickEnum<HostWorkspaceSummary["projectKind"]>(w.projectKind, PROJECT_KINDS, "directory");
+  const workspaceKind = pickEnum<HostWorkspaceSummary["workspaceKind"]>(w.workspaceKind, WORKSPACE_KINDS, "directory");
+  const status = pickEnum<HostWorkspaceSummary["status"]>(w.status, WORKSPACE_STATUSES, "waiting");
+  const branch = optionalLabel(w.branch, 120);
+  const diffStat = parseDiffStat(w.diffStat);
   const updatedAt = safeTimestamp(w.updatedAt ?? w.activityAt);
   return {
-    id: w.id,
+    id,
     name: safeLabel(w.title ?? w.name, 120, "Workspace"),
     projectId: safeLabel(w.projectId, 128, "unknown"),
     projectName: safeLabel(w.projectCustomName ?? w.projectDisplayName, 120, "Project"),
@@ -658,6 +691,56 @@ async function readSelfLoadBounded(paseo: PaseoApi, serverId: string): Promise<H
   }
 }
 
+function isInspectablePeer(node: PaseoNodeEntry, selfServerId: string | null): boolean {
+  return (
+    node.linkKind === "daemon-linked" &&
+    node.enabled &&
+    node.status === "online" &&
+    node.serverId !== null &&
+    node.serverId !== selfServerId
+  );
+}
+
+interface ScanNodeContext {
+  paseo: PaseoApi;
+  selfServerId: string | null;
+  includeCapabilities: boolean;
+  includeLoad: boolean;
+  issues: PaseoHostIssue[];
+  observations: PaseoDirectoryObservation[];
+  loadByServerId: Map<string, HostLoadObservation>;
+  identityMismatchedServerIds: Set<string>;
+}
+
+async function inspectSelfNode(node: PaseoNodeEntry, ctx: ScanNodeContext): Promise<PaseoNodeEntry> {
+  const [capabilities, selfLoad] = await Promise.all([
+    ctx.includeCapabilities ? readCapabilities(ctx.paseo, true, () => false) : Promise.resolve(undefined),
+    ctx.includeLoad && node.serverId !== null ? readSelfLoadBounded(ctx.paseo, node.serverId) : Promise.resolve(undefined),
+  ]);
+  if (selfLoad && node.serverId !== null) ctx.loadByServerId.set(node.serverId, selfLoad);
+  return capabilities ? { ...node, capabilities } : node;
+}
+
+function recordPeerResult(serverId: string, peer: PeerInspectionResult, ctx: ScanNodeContext): void {
+  if (peer.observation) ctx.observations.push(peer.observation);
+  if (peer.issues) {
+    for (const issue of peer.issues) {
+      if (ctx.issues.length < 128) ctx.issues.push(issue);
+    }
+  }
+  if (peer.load) ctx.loadByServerId.set(serverId, peer.load);
+  if (peer.identityMismatch) ctx.identityMismatchedServerIds.add(serverId);
+}
+
+async function inspectDaemonNode(node: PaseoNodeEntry, ctx: ScanNodeContext): Promise<PaseoNodeEntry> {
+  if (node.linkKind === "self") return inspectSelfNode(node, ctx);
+  if (!isInspectablePeer(node, ctx.selfServerId)) return node;
+  const serverId = node.serverId!;
+  const peer = await inspectPeer(ctx.paseo, serverId, ctx.includeCapabilities, ctx.includeLoad);
+  recordPeerResult(serverId, peer, ctx);
+  return peer.capabilities ? { ...node, capabilities: peer.capabilities } : node;
+}
+
 async function scanPaseoNodes(
   paseo: PaseoApi,
   includeCapabilities: boolean,
@@ -680,31 +763,17 @@ async function scanPaseoNodes(
     });
   }
 
-  const inspectedNodes = await Promise.all(selectedDaemon.map(async (node): Promise<PaseoNodeEntry> => {
-    if (node.linkKind === "self") {
-      const [capabilities, selfLoad] = await Promise.all([
-        includeCapabilities ? readCapabilities(paseo, true, () => false) : Promise.resolve(undefined),
-        includeLoad && node.serverId !== null ? readSelfLoadBounded(paseo, node.serverId) : Promise.resolve(undefined),
-      ]);
-      if (selfLoad && node.serverId !== null) loadByServerId.set(node.serverId, selfLoad);
-      return capabilities ? { ...node, capabilities } : node;
-    }
-    const { serverId } = node;
-    if (node.linkKind !== "daemon-linked" || !node.enabled || node.status !== "online" ||
-        serverId === null || serverId === selfServerId) {
-      return node;
-    }
-    const peer = await inspectPeer(paseo, serverId, includeCapabilities, includeLoad);
-    if (peer.observation) observations.push(peer.observation);
-    if (peer.issues) {
-      for (const issue of peer.issues) {
-        if (issues.length < 128) issues.push(issue);
-      }
-    }
-    if (peer.load) loadByServerId.set(serverId, peer.load);
-    if (peer.identityMismatch) identityMismatchedServerIds.add(serverId);
-    return peer.capabilities ? { ...node, capabilities: peer.capabilities } : node;
-  }));
+  const scanCtx: ScanNodeContext = {
+    paseo,
+    selfServerId,
+    includeCapabilities,
+    includeLoad,
+    issues,
+    observations,
+    loadByServerId,
+    identityMismatchedServerIds,
+  };
+  const inspectedNodes = await Promise.all(selectedDaemon.map(node => inspectDaemonNode(node, scanCtx)));
 
   const daemonIds = new Set<string>(selectedDaemon.map(n => n.serverId).filter((id): id is string => id !== null));
   const peerObservedHosts: PaseoNodeEntry[] = [];

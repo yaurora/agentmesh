@@ -289,6 +289,106 @@ function addExclusion(existing: readonly string[], serverId: string | undefined)
   return out.slice(-32);
 }
 
+function evaluateWaitingForHost(task: FailoverTask, now: number): LeaseTickDecision {
+  if (task.attemptsUsed >= task.policy.maxAttempts) {
+    const reason = `Attempt budget exhausted (${task.attemptsUsed}/${task.policy.maxAttempts}) while waiting for an eligible host.`;
+    return {
+      action: "exhausted",
+      reasonCode: "MAX_ATTEMPTS_EXCEEDED",
+      reason,
+      nextTask: {
+        ...task,
+        state: "exhausted",
+        lastReasonCode: "MAX_ATTEMPTS_EXCEEDED",
+        lastReason: reason,
+        updatedAt: now,
+      },
+    };
+  }
+  return { action: "retry_waiting", excludeServerIds: [...task.excludedServerIds] };
+}
+
+function buildCompletedDecision(
+  taskWithIds: FailoverTask,
+  currentWithIds: FailoverAttempt,
+  probe: FailoverProbeObservation,
+  now: number,
+): LeaseTickDecision {
+  return {
+    action: "complete",
+    nextTask: {
+      ...taskWithIds,
+      state: "completed",
+      graceStartedAt: undefined,
+      leaseExpiresAt: undefined,
+      currentAttempt: { ...currentWithIds, status: "completed", updatedAt: now },
+      ...(probe.outcomeExcerpt ? { outcomeExcerpt: probe.outcomeExcerpt } : {}),
+      lastReasonCode: "COMPLETED",
+      lastReason: "Task completed cleanly on assigned host.",
+      updatedAt: now,
+    },
+  };
+}
+
+function buildRenewedDecision(
+  taskWithIds: FailoverTask,
+  currentWithIds: FailoverAttempt,
+  probe: FailoverProbeObservation,
+  now: number,
+): LeaseTickDecision {
+  const waitingPermission = probe.state === "waiting_permission";
+  return {
+    action: "renew",
+    nextTask: {
+      ...taskWithIds,
+      leaseExpiresAt: now + taskWithIds.policy.leaseTtlMs,
+      graceStartedAt: undefined,
+      currentAttempt: { ...currentWithIds, status: "active", updatedAt: now },
+      lastReasonCode: waitingPermission ? "WAITING_PERMISSION" : "LEASE_RENEWED",
+      lastReason: waitingPermission
+        ? "Attempt is alive and waiting for permission; lease renewed."
+        : "Attempt is running; lease renewed.",
+      updatedAt: now,
+    },
+  };
+}
+
+function evaluateUnreachableProbe(
+  taskWithIds: FailoverTask,
+  currentWithIds: FailoverAttempt,
+  probe: FailoverProbeObservation,
+  now: number,
+): LeaseTickDecision {
+  const leaseDeadline = (taskWithIds.leaseExpiresAt ?? currentWithIds.startedAt + taskWithIds.policy.leaseTtlMs) + taskWithIds.policy.gracePeriodMs;
+  if (now < leaseDeadline) {
+    return {
+      action: "wait_grace",
+      nextTask: {
+        ...taskWithIds,
+        graceStartedAt: taskWithIds.graceStartedAt ?? now,
+        currentAttempt: { ...currentWithIds, status: "unreachable", updatedAt: now },
+        lastReasonCode: "HOLD_GRACE_PERIOD",
+        lastReason: "Assigned host unreachable; holding during lease + grace window before fencing.",
+        updatedAt: now,
+      },
+    };
+  }
+  return decideReplacement(taskWithIds, "LEASE_EXPIRED_UNREACHABLE", "Assigned host stayed unreachable past lease + grace deadline.", probe.errorSummary, now);
+}
+
+function evaluateTerminalProbe(
+  taskWithIds: FailoverTask,
+  probe: FailoverProbeObservation,
+  now: number,
+): LeaseTickDecision {
+  const notStarted = probe.state === "not_started";
+  const reasonCode = notStarted ? "CONFIRMED_NOT_STARTED" : "ATTEMPT_FAILED";
+  const reasonText = notStarted
+    ? "Target confirmed no agent started for this attempt."
+    : "Assigned attempt failed on target host.";
+  return decideReplacement(taskWithIds, reasonCode, reasonText, probe.errorSummary, now);
+}
+
 /** Pure deterministic transition for one watchdog tick. Never mutates input task. */
 export function evaluateLeaseTick(
   task: FailoverTask,
@@ -296,111 +396,23 @@ export function evaluateLeaseTick(
   now: number,
 ): LeaseTickDecision {
   if (isTerminalFailoverState(task.state)) return { action: "noop" };
-
-  if (task.state === "waiting_for_host") {
-    if (task.attemptsUsed >= task.policy.maxAttempts) {
-      const reason = `Attempt budget exhausted (${task.attemptsUsed}/${task.policy.maxAttempts}) while waiting for an eligible host.`;
-      return {
-        action: "exhausted",
-        reasonCode: "MAX_ATTEMPTS_EXCEEDED",
-        reason,
-        nextTask: {
-          ...task,
-          state: "exhausted",
-          lastReasonCode: "MAX_ATTEMPTS_EXCEEDED",
-          lastReason: reason,
-          updatedAt: now,
-        },
-      };
-    }
-    return { action: "retry_waiting", excludeServerIds: [...task.excludedServerIds] };
-  }
-
+  if (task.state === "waiting_for_host") return evaluateWaitingForHost(task, now);
   if (task.state === "queued" || !task.currentAttempt) {
     return { action: "retry_waiting", excludeServerIds: [...task.excludedServerIds] };
   }
-
-  if (!probe || isStaleEpoch(task, probe.epoch)) {
-    return { action: "noop" };
-  }
+  if (!probe || isStaleEpoch(task, probe.epoch)) return { action: "noop" };
 
   const currentWithIds = mergeAttemptIds(task.currentAttempt, probe);
-  const taskWithIds: FailoverTask =
-    currentWithIds.workspaceId !== task.currentAttempt.workspaceId ||
-    currentWithIds.agentId !== task.currentAttempt.agentId
-      ? { ...task, currentAttempt: currentWithIds }
-      : task;
+  const taskWithIds: FailoverTask = currentWithIds === task.currentAttempt
+    ? task
+    : { ...task, currentAttempt: currentWithIds };
 
-  if (probe.state === "completed") {
-    return {
-      action: "complete",
-      nextTask: {
-        ...taskWithIds,
-        state: "completed",
-        graceStartedAt: undefined,
-        leaseExpiresAt: undefined,
-        currentAttempt: {
-          ...currentWithIds,
-          status: "completed",
-          updatedAt: now,
-        },
-        ...(probe.outcomeExcerpt ? { outcomeExcerpt: probe.outcomeExcerpt } : {}),
-        lastReasonCode: "COMPLETED",
-        lastReason: "Task completed cleanly on assigned host.",
-        updatedAt: now,
-      },
-    };
-  }
-
+  if (probe.state === "completed") return buildCompletedDecision(taskWithIds, currentWithIds, probe, now);
   if (probe.state === "running" || probe.state === "waiting_permission") {
-    return {
-      action: "renew",
-      nextTask: {
-        ...taskWithIds,
-        leaseExpiresAt: now + taskWithIds.policy.leaseTtlMs,
-        graceStartedAt: undefined,
-        currentAttempt: {
-          ...currentWithIds,
-          status: "active",
-          updatedAt: now,
-        },
-        lastReasonCode: probe.state === "waiting_permission" ? "WAITING_PERMISSION" : "LEASE_RENEWED",
-        lastReason: probe.state === "waiting_permission"
-          ? "Attempt is alive and waiting for permission; lease renewed."
-          : "Attempt is running; lease renewed.",
-        updatedAt: now,
-      },
-    };
+    return buildRenewedDecision(taskWithIds, currentWithIds, probe, now);
   }
-
-  if (probe.state === "unreachable") {
-    const leaseDeadline = (taskWithIds.leaseExpiresAt ?? currentWithIds.startedAt + taskWithIds.policy.leaseTtlMs) + taskWithIds.policy.gracePeriodMs;
-    if (now < leaseDeadline) {
-      return {
-        action: "wait_grace",
-        nextTask: {
-          ...taskWithIds,
-          graceStartedAt: taskWithIds.graceStartedAt ?? now,
-          currentAttempt: {
-            ...currentWithIds,
-            status: "unreachable",
-            updatedAt: now,
-          },
-          lastReasonCode: "HOLD_GRACE_PERIOD",
-          lastReason: "Assigned host unreachable; holding during lease + grace window before fencing.",
-          updatedAt: now,
-        },
-      };
-    }
-    return decideReplacement(taskWithIds, "LEASE_EXPIRED_UNREACHABLE", "Assigned host stayed unreachable past lease + grace deadline.", probe.errorSummary, now);
-  }
-
-  // probe.state === "not_started" | "failed"
-  const reasonCode = probe.state === "not_started" ? "CONFIRMED_NOT_STARTED" : "ATTEMPT_FAILED";
-  const reasonText = probe.state === "not_started"
-    ? "Target confirmed no agent started for this attempt."
-    : "Assigned attempt failed on target host.";
-  return decideReplacement(taskWithIds, reasonCode, reasonText, probe.errorSummary, now);
+  if (probe.state === "unreachable") return evaluateUnreachableProbe(taskWithIds, currentWithIds, probe, now);
+  return evaluateTerminalProbe(taskWithIds, probe, now);
 }
 
 function decideReplacement(

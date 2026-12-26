@@ -31,7 +31,7 @@ export type DispatchErrorCode = z.infer<typeof dispatchErrorCodeSchema>;
 export const dispatchSelectionModeSchema = z.enum(["explicit", "auto"]);
 export type DispatchSelectionMode = z.infer<typeof dispatchSelectionModeSchema>;
 
-const CONTROLS_RE = /[\x00-\x1f\x7f-\x9f]/;
+const CONTROLS_RE = /\p{Cc}/u;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function safeId(value: string): boolean {
@@ -151,7 +151,7 @@ export function sanitizeDispatchErrorText(raw: unknown, max = 240): string | und
     .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
     .replace(/\b(?:token|secret|password|passwd|api[_-]?key|auth(?:orization)?|key)\s*[:=]\s*[^\s&"',;]+/gi, "[redacted]")
     .replace(/\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|glpat-[A-Za-z0-9_-]{8,}|xox[baprs]-[A-Za-z0-9-]{8,})\b/g, "[redacted]")
-    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+    .replace(/\p{Cc}+/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
   if (!cleaned) return undefined;
@@ -296,6 +296,40 @@ export function resolveTargetProject(
   };
 }
 
+function providerMatchesConstraints(
+  candidate: PaseoNodeCapabilities["providers"][number],
+  requestedModel: string | undefined,
+  modeId: string | undefined,
+): boolean {
+  return (
+    candidate.ready === true &&
+    (!requestedModel || candidate.models.includes(requestedModel)) &&
+    (!modeId || candidate.modes.includes(modeId))
+  );
+}
+
+function selectProviderForDispatch(
+  capabilities: PaseoNodeCapabilities,
+  requestedProvider: string | undefined,
+  requestedModel: string | undefined,
+  modeId: string | undefined,
+) {
+  const selected = requestedProvider
+    ? capabilities.providers.find(candidate => candidate.id === requestedProvider)
+    : capabilities.providers.find(candidate => providerMatchesConstraints(candidate, requestedModel, modeId));
+  if (!selected || !providerMatchesConstraints(selected, requestedModel, modeId)) {
+    const hasConstraint = Boolean(requestedProvider || requestedModel || modeId);
+    return {
+      ok: false,
+      errorCode: "CAPABILITY_UNAVAILABLE" as const,
+      reason: hasConstraint
+        ? "The requested provider, model, or mode is unavailable on the target host."
+        : "No ready agent provider is available on the target host.",
+    } as const;
+  }
+  return { ok: true, provider: selected } as const;
+}
+
 export function mapPaseoAgentCreateOptions(input: {
   cwd: string;
   intent: DispatchIntent;
@@ -311,27 +345,10 @@ export function mapPaseoAgentCreateOptions(input: {
     return { ok: false, errorCode: "DISPATCH_CONFIG_INVALID" as const, reason: "Invalid dispatch options." } as const;
   }
   const { provider: requestedProvider, model: requestedModel, modeId, effort, idempotencyKey, prompt, title } = parsed.data;
-  const selected = requestedProvider
-    ? capabilities.providers.find(candidate => candidate.id === requestedProvider)
-    : capabilities.providers.find(candidate =>
-        candidate.ready === true &&
-        (!requestedModel || candidate.models.includes(requestedModel)) &&
-        (!modeId || candidate.modes.includes(modeId)));
-  if (
-    !selected ||
-    selected.ready !== true ||
-    (requestedModel && !selected.models.includes(requestedModel)) ||
-    (modeId && !selected.modes.includes(modeId))
-  ) {
-    return {
-      ok: false,
-      errorCode: "CAPABILITY_UNAVAILABLE" as const,
-      reason: (requestedProvider || requestedModel || modeId)
-        ? "The requested provider, model, or mode is unavailable on the target host."
-        : "No ready agent provider is available on the target host.",
-    } as const;
-  }
-  const resolvedModel = requestedModel ?? (!requestedProvider ? (selected.defaultModel ?? selected.models[0]) : undefined);
+  const picked = selectProviderForDispatch(capabilities, requestedProvider, requestedModel, modeId);
+  if (!picked.ok) return picked;
+  const selected = picked.provider;
+  const resolvedModel = requestedModel ?? (requestedProvider ? undefined : (selected.defaultModel ?? selected.models[0]));
   const config = {
     provider: resolvedModel ? `${selected.id}/${resolvedModel}` : selected.id,
     ...(modeId ? { modeId } : {}),

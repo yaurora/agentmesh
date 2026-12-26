@@ -375,10 +375,8 @@ export function registerFailover(
     }, paseo);
   }
 
-  const submit: FailoverController["submit"] = (input, paseo) => serializeSubmit(async () => {
-    ensureWatchdog(paseo);
-    const taskId = input.taskId ?? `fo-${randomUUID().slice(0, 12)}`;
-    const spec: FailoverTaskSpec = {
+  function buildFailoverSpec(input: Parameters<FailoverController["submit"]>[0]): FailoverTaskSpec {
+    return {
       project: input.project,
       prompt: input.prompt,
       ...(input.provider ? { provider: input.provider } : {}),
@@ -389,6 +387,52 @@ export function registerFailover(
       ...(input.title ? { title: input.title } : {}),
       ...(input.routing ? { routing: input.routing } : {}),
     };
+  }
+
+  function toFailoverDispatchOutcome(initialRes: Awaited<ReturnType<Dispatcher["dispatch"]>>) {
+    if (initialRes.ok) {
+      return {
+        ok: true as const,
+        serverId: initialRes.receipt.targetServerId,
+        ...(initialRes.receipt.workspaceId ? { workspaceId: initialRes.receipt.workspaceId } : {}),
+        ...(initialRes.receipt.agentId ? { agentId: initialRes.receipt.agentId } : {}),
+      };
+    }
+    return {
+      ok: false as const,
+      retryable: true as const,
+      reasonCode: initialRes.errorCode,
+      reason: initialRes.reason,
+      ...(initialRes.receipt?.targetServerId ? { serverId: initialRes.receipt.targetServerId } : {}),
+      ...(initialRes.receipt?.workspaceId ? { workspaceId: initialRes.receipt.workspaceId } : {}),
+      ...(initialRes.receipt?.agentId ? { agentId: initialRes.receipt.agentId } : {}),
+    };
+  }
+
+  async function persistInitialFailoverTask(taskId: string, dispatchedTask: FailoverTask) {
+    try {
+      const saved = await mutateTaskCas(store, taskId, curr => curr ?? dispatchedTask);
+      if (!saved) throw new Error("Failed to persist failover task.");
+      return {
+        ok: true as const,
+        reused: saved !== dispatchedTask,
+        storeMode: store.mode,
+        task: toTaskView(saved),
+      };
+    } catch {
+      return {
+        ok: false as const,
+        errorCode: "FAILOVER_STORE_INVALID" as const,
+        reason: "Failed to persist failover task to store.",
+        storeMode: store.mode,
+      };
+    }
+  }
+
+  const submit: FailoverController["submit"] = (input, paseo) => serializeSubmit(async () => {
+    ensureWatchdog(paseo);
+    const taskId = input.taskId ?? `fo-${randomUUID().slice(0, 12)}`;
+    const spec = buildFailoverSpec(input);
 
     let snap: FailoverStoreSnapshot;
     try {
@@ -412,17 +456,11 @@ export function registerFailover(
           storeMode: store.mode,
         };
       }
-      return {
-        ok: true as const,
-        reused: true,
-        storeMode: store.mode,
-        task: toTaskView(existing),
-      };
+      return { ok: true as const, reused: true, storeMode: store.mode, task: toTaskView(existing) };
     }
 
     const created = createFailoverTask({ taskId, spec, policy: input.policy }, now());
     const initialRes = await runAttemptDispatch(created, 1, created.excludedServerIds, paseo);
-
     if (!initialRes.ok && isNonRetryableDispatchFailure(initialRes)) {
       return {
         ok: false as const,
@@ -433,45 +471,8 @@ export function registerFailover(
     }
 
     const baseForApply = initialRes.ok ? { ...created, epoch: 1 } : addMismatchedExclusion({ ...created, epoch: 1 }, initialRes);
-    const dispatchedTask = applyFailoverDispatch(
-      baseForApply,
-      1,
-      initialRes.ok
-        ? {
-            ok: true,
-            serverId: initialRes.receipt.targetServerId,
-            ...(initialRes.receipt.workspaceId ? { workspaceId: initialRes.receipt.workspaceId } : {}),
-            ...(initialRes.receipt.agentId ? { agentId: initialRes.receipt.agentId } : {}),
-          }
-        : {
-            ok: false,
-            retryable: true,
-            reasonCode: initialRes.errorCode,
-            reason: initialRes.reason,
-            ...(initialRes.receipt?.targetServerId ? { serverId: initialRes.receipt.targetServerId } : {}),
-            ...(initialRes.receipt?.workspaceId ? { workspaceId: initialRes.receipt.workspaceId } : {}),
-            ...(initialRes.receipt?.agentId ? { agentId: initialRes.receipt.agentId } : {}),
-          },
-      now(),
-    );
-
-    try {
-      const saved = await mutateTaskCas(store, taskId, curr => curr ?? dispatchedTask);
-      if (!saved) throw new Error("Failed to persist failover task.");
-      return {
-        ok: true as const,
-        reused: saved !== dispatchedTask,
-        storeMode: store.mode,
-        task: toTaskView(saved),
-      };
-    } catch {
-      return {
-        ok: false as const,
-        errorCode: "FAILOVER_STORE_INVALID" as const,
-        reason: "Failed to persist failover task to store.",
-        storeMode: store.mode,
-      };
-    }
+    const dispatchedTask = applyFailoverDispatch(baseForApply, 1, toFailoverDispatchOutcome(initialRes), now());
+    return persistInitialFailoverTask(taskId, dispatchedTask);
   });
 
   async function reconcileFencedAttempts(task: FailoverTask, paseo: PaseoApi): Promise<number> {
@@ -588,6 +589,90 @@ export function registerFailover(
     }
   }
 
+  const SIMPLE_TICK_ACTIONS = new Set(["renew", "complete", "wait_grace", "needs_review", "exhausted"]);
+
+  async function probeLeasedTask(
+    task: FailoverTask,
+    paseo: PaseoApi,
+  ): Promise<{ hold: true } | { hold: false; probe?: Parameters<typeof evaluateLeaseTick>[1] }> {
+    if (task.state !== "leased" || !task.currentAttempt) return { hold: false, probe: undefined };
+    const st = await dispatcher.status({ idempotencyKey: task.currentAttempt.idempotencyKey }, paseo);
+    if (st.ok) {
+      return {
+        hold: false,
+        probe: {
+          epoch: task.currentAttempt.epoch,
+          state: st.state,
+          ...(st.workspaceId ? { workspaceId: st.workspaceId } : {}),
+          ...(st.agentId ? { agentId: st.agentId } : {}),
+          ...(st.outcomeExcerpt ? { outcomeExcerpt: st.outcomeExcerpt } : {}),
+          ...(st.errorSummary ? { errorSummary: st.errorSummary } : {}),
+        },
+      };
+    }
+    if (st.errorCode === "RECEIPT_NOT_FOUND") {
+      return { hold: false, probe: { epoch: task.currentAttempt.epoch, state: "not_started" as const } };
+    }
+    // Local receipt store is invalid/unreadable; hold task untouched instead of falsely failing over.
+    return { hold: true };
+  }
+
+  async function commitSimpleDecision(task: FailoverTask, nextTask: FailoverTask): Promise<number> {
+    await mutateTaskCas(store, task.taskId, curr => {
+      if (!curr || curr.epoch !== task.epoch || isTerminalFailoverState(curr.state)) return curr;
+      return nextTask;
+    });
+    return 1;
+  }
+
+  async function executeFailoverDecision(task: FailoverTask, nextTask: FailoverTask, paseo: PaseoApi): Promise<number> {
+    // Commit monotonic epoch bump & fence BEFORE attempting replacement remote side effect.
+    const fencedTask = await mutateTaskCas(store, task.taskId, curr => {
+      if (!curr || curr.epoch !== task.epoch || isTerminalFailoverState(curr.state)) return curr;
+      return nextTask;
+    });
+    if (!fencedTask || fencedTask.epoch !== nextTask.epoch) return 0;
+    const dispatchRes = await runAttemptDispatch(fencedTask, fencedTask.epoch, fencedTask.excludedServerIds, paseo);
+    await finalizeInFlightDispatch(fencedTask.taskId, fencedTask.epoch, fencedTask.epoch, undefined, dispatchRes, undefined, paseo);
+    return 1;
+  }
+
+  async function executeRetryWaitingDecision(task: FailoverTask, currentNow: number, paseo: PaseoApi): Promise<number> {
+    const baseExcluded = task.spec.routing?.excludeServerIds ?? [];
+    const effectiveExclusions = resolveWaitingExclusions(task, baseExcluded, currentNow, exclusionCooldownMs);
+    const attemptEpoch = task.epoch === 0 ? 1 : task.epoch;
+    const dispatchRes = await runAttemptDispatch(task, attemptEpoch, effectiveExclusions, paseo);
+    await finalizeInFlightDispatch(task.taskId, task.epoch, attemptEpoch, task.state, dispatchRes, effectiveExclusions, paseo);
+    return 1;
+  }
+
+  async function processSingleFailoverTask(initialTask: FailoverTask, hasPendingCleanup: boolean, paseo: PaseoApi): Promise<number> {
+    let actions = 0;
+    if (hasPendingCleanup) actions += await reconcileFencedAttempts(initialTask, paseo);
+    if (isTerminalFailoverState(initialTask.state)) return actions;
+
+    const latestSnap = await store.read();
+    const task = Object.hasOwn(latestSnap.tasks, initialTask.taskId) ? latestSnap.tasks[initialTask.taskId] : undefined;
+    if (!task || isTerminalFailoverState(task.state)) return actions;
+
+    const probeRes = await probeLeasedTask(task, paseo);
+    if (probeRes.hold) return actions;
+
+    const currentNow = now();
+    const decision = evaluateLeaseTick(task, probeRes.probe, currentNow);
+    if (decision.action === "noop") return actions;
+    if (SIMPLE_TICK_ACTIONS.has(decision.action)) {
+      return actions + await commitSimpleDecision(task, (decision as { nextTask: FailoverTask }).nextTask);
+    }
+    if (decision.action === "failover") {
+      return actions + await executeFailoverDecision(task, decision.nextTask, paseo);
+    }
+    if (decision.action === "retry_waiting") {
+      return actions + await executeRetryWaitingDecision(task, currentNow, paseo);
+    }
+    return actions;
+  }
+
   const tick: FailoverController["tick"] = async paseo => {
     if (disposed || ticking) return { checked: 0, actions: 0 };
     ticking = true;
@@ -595,91 +680,13 @@ export function registerFailover(
     let actions = 0;
     try {
       const snap = await store.read();
-      const tasks = Object.values(snap.tasks);
-      for (const initialTask of tasks) {
+      for (const initialTask of Object.values(snap.tasks)) {
         if (disposed) break;
         const hasPendingCleanup = initialTask.fencedAttempts.some(a => a.cleanupStatus === "pending");
         if (isTerminalFailoverState(initialTask.state) && !hasPendingCleanup) continue;
-
         checked++;
-
         try {
-          if (hasPendingCleanup) {
-            actions += await reconcileFencedAttempts(initialTask, paseo);
-          }
-
-          if (isTerminalFailoverState(initialTask.state)) continue;
-
-          const latestSnap = await store.read();
-          const task = Object.hasOwn(latestSnap.tasks, initialTask.taskId)
-            ? latestSnap.tasks[initialTask.taskId]
-            : undefined;
-          if (!task || isTerminalFailoverState(task.state)) continue;
-
-          let probe;
-          if (task.state === "leased" && task.currentAttempt) {
-            const st = await dispatcher.status({ idempotencyKey: task.currentAttempt.idempotencyKey }, paseo);
-            if (st.ok) {
-              probe = {
-                epoch: task.currentAttempt.epoch,
-                state: st.state,
-                ...(st.workspaceId ? { workspaceId: st.workspaceId } : {}),
-                ...(st.agentId ? { agentId: st.agentId } : {}),
-                ...(st.outcomeExcerpt ? { outcomeExcerpt: st.outcomeExcerpt } : {}),
-                ...(st.errorSummary ? { errorSummary: st.errorSummary } : {}),
-              };
-            } else if (st.errorCode === "RECEIPT_NOT_FOUND") {
-              probe = {
-                epoch: task.currentAttempt.epoch,
-                state: "not_started" as const,
-              };
-            } else {
-              // Local receipt store is invalid/unreadable; hold task untouched instead of falsely failing over.
-              continue;
-            }
-          }
-
-          const currentNow = now();
-          const decision = evaluateLeaseTick(task, probe, currentNow);
-          if (decision.action === "noop") continue;
-
-          if (
-            decision.action === "renew" ||
-            decision.action === "complete" ||
-            decision.action === "wait_grace" ||
-            decision.action === "needs_review" ||
-            decision.action === "exhausted"
-          ) {
-            await mutateTaskCas(store, task.taskId, curr => {
-              if (!curr || curr.epoch !== task.epoch || isTerminalFailoverState(curr.state)) return curr;
-              return decision.nextTask;
-            });
-            actions++;
-            continue;
-          }
-
-          if (decision.action === "failover") {
-            // Commit monotonic epoch bump & fence BEFORE attempting replacement remote side effect.
-            const fencedTask = await mutateTaskCas(store, task.taskId, curr => {
-              if (!curr || curr.epoch !== task.epoch || isTerminalFailoverState(curr.state)) return curr;
-              return decision.nextTask;
-            });
-            if (!fencedTask || fencedTask.epoch !== decision.nextTask.epoch) continue;
-            actions++;
-
-            const dispatchRes = await runAttemptDispatch(fencedTask, fencedTask.epoch, fencedTask.excludedServerIds, paseo);
-            await finalizeInFlightDispatch(fencedTask.taskId, fencedTask.epoch, fencedTask.epoch, undefined, dispatchRes, undefined, paseo);
-            continue;
-          }
-
-          if (decision.action === "retry_waiting") {
-            const baseExcluded = task.spec.routing?.excludeServerIds ?? [];
-            const effectiveExclusions = resolveWaitingExclusions(task, baseExcluded, currentNow, exclusionCooldownMs);
-            const attemptEpoch = task.epoch === 0 ? 1 : task.epoch;
-            const dispatchRes = await runAttemptDispatch(task, attemptEpoch, effectiveExclusions, paseo);
-            await finalizeInFlightDispatch(task.taskId, task.epoch, attemptEpoch, task.state, dispatchRes, effectiveExclusions, paseo);
-            actions++;
-          }
+          actions += await processSingleFailoverTask(initialTask, hasPendingCleanup, paseo);
         } catch {
           // Isolate per-task transport/store errors so remaining tasks keep progressing.
         }
