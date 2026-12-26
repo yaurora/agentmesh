@@ -2,6 +2,7 @@ import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import { serverIdSchema } from "./paseo-nodes";
 import { dispatchRoutingConstraintsSchema } from "./repos";
+import { repoProvisionModeSchema, repoProvisionOptionsSchema, workspaceModeSchema } from "./routing";
 
 const projectRefSchema = z.string().trim().min(1).max(256);
 const idSchema = z.string().min(1).max(128);
@@ -60,6 +61,7 @@ export const failoverAttemptViewSchema = z.strictObject({
 
 export const failoverTaskViewSchema = z.strictObject({
   taskId: idSchema,
+  workspaceMode: workspaceModeSchema.optional(),
   project: projectRefSchema,
   policy: failoverPolicyViewSchema,
   state: failoverTaskStateSchema,
@@ -90,13 +92,19 @@ export const failoverErrorCodeSchema = z.enum([
   "ROUTE_BLOCKED",
   "ROUTE_LOAD_UNAVAILABLE",
   "ROUTE_CAPACITY_CHANGED",
+  "PROJECTLESS_UNSUPPORTED",
+  "REPO_SOURCE_NOT_FOUND",
+  "REPO_BUNDLE_TOO_LARGE",
+  "REPO_PROVISION_FAILED",
+  "REPO_PATH_CONFLICT",
 ]);
 
 export const failoverDispatchRpc = defineRpc({
   name: "mesh.failover-dispatch",
   input: z.strictObject({
     taskId: idSchema.optional(),
-    project: projectRefSchema,
+    workspaceMode: workspaceModeSchema.optional(),
+    project: projectRefSchema.optional(),
     prompt: z.string().min(1).max(65_536),
     provider: selectorSchema.optional(),
     model: z.string().regex(/^[\w.:/-]{1,128}$/).optional(),
@@ -105,6 +113,8 @@ export const failoverDispatchRpc = defineRpc({
     role: z.string().min(1).max(64).optional(),
     title: z.string().min(1).max(160).optional(),
     routing: dispatchRoutingConstraintsSchema.optional(),
+    provisionRepo: repoProvisionModeSchema.optional(),
+    provisionOptions: repoProvisionOptionsSchema.optional(),
     policy: failoverPolicyInputSchema.optional(),
   }),
   output: z.union([
