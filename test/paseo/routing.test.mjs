@@ -981,3 +981,354 @@ test("Ticket 10: QuickDispatchModal disables blocked submits, reuses stable idem
   assert.equal(dispatchCalls.length, 3);
   assert.notEqual(dispatchCalls[2].idempotencyKey, dispatchCalls[0].idempotencyKey);
 });
+
+test("EP-6: QuickDispatchModal supports Ephemeral (no project) mode, previews route without project, and dispatches workspaceMode ephemeral", async t => {
+  const planCalls = [];
+  const dispatchCalls = [];
+  const nodes = [
+    {
+      serverId: "srv_mbp",
+      name: "My MacBook Pro",
+      status: "online",
+      enabled: true,
+      linkKind: "self",
+      capabilities: { os: "darwin", arch: "arm64", providers: [{ id: "codex", ready: true, models: ["gpt-5"], modes: [] }], projectCount: 0, projects: [], observedAt: 1 },
+    },
+    {
+      serverId: "srv_maca",
+      name: "mac-a",
+      status: "online",
+      enabled: true,
+      linkKind: "daemon-linked",
+      routeKind: "tailscale",
+      capabilities: { providers: [{ id: "codex", ready: true, models: ["gpt-5"], modes: [] }], projectCount: 0, projects: [], observedAt: 1 },
+    },
+  ];
+
+  const host = clientHost(t, async (name, input) => {
+    if (name === "mesh.paseo-nodes") {
+      return {
+        observedAt: Date.now(),
+        total: 1,
+        self: nodes[0],
+        nodes,
+        observations: [],
+        edges: [],
+        topology: { verdict: "full-mesh", vertices: ["srv_mbp", "srv_maca"], fullMesh: true, survivesAnySingleLoss: true, singlePointsOfFailure: [], missingLinks: [], asymmetricLinks: [], inactiveLinks: [], unverifiedSources: [], appOnlyNodes: [], relayEdgeCount: 0 },
+      };
+    }
+    if (name === "mesh.repos") return { trustBoundary: "host-level-guardrail", mode: "default-allow-denylist", projects: [] };
+    if (name === "mesh.routing-policy") {
+      return { trustBoundary: "coordinator-local-policy", policy: { version: 2, defaults: { coordinatorMaxConcurrent: 2, workerMaxConcurrent: 3, preferOffload: true }, hostsByServerId: {}, projectAffinity: {} } };
+    }
+    if (name === "mesh.plan-route") {
+      planCalls.push(input);
+      return {
+        action: "dispatch",
+        selectedServerId: "srv_maca",
+        selectedHostName: "mac-a",
+        isSelf: false,
+        matchedRules: ["Offload bias (keep coordinator free)", "Ephemeral (no project)", "Load 0/3"],
+        trustBoundary: "coordinator-local-policy",
+        candidates: [],
+      };
+    }
+    if (name === "mesh.dispatch") {
+      dispatchCalls.push(input);
+      return {
+        ok: true,
+        reused: false,
+        trustBoundary: "host-level-guardrail",
+        receipt: {
+          targetServerId: "srv_maca",
+          selectionMode: "auto",
+          workspaceMode: "ephemeral",
+          project: "__ephemeral__",
+          taskId: "t-ep",
+          attemptId: "a1",
+          idempotencyKey: input.idempotencyKey ?? "ui-ep-1",
+          normalizedConfigDigest: "b".repeat(64),
+          status: "confirmed",
+          workspaceId: "wks_ep1",
+          agentId: "ag_ep1",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+      };
+    }
+    if (name === "mesh.inspect-host") {
+      return { ok: true, serverId: input.serverId, observedAt: Date.now(), agents: [], agentsTotal: 0, agentsHasMore: false, workspaces: [], workspacesTotal: 0, workspacesHasMore: false };
+    }
+    if (name === "mesh.dispatch-receipts") return { receipts: [] };
+    throw new Error(`unexpected rpc ${name}`);
+  });
+
+  const view = await host.render(host.screens.get("mesh").Component, props(false));
+  await act(async () => { await flush(); await flush(); await flush(); });
+
+  await press(view, "Quick Dispatch");
+  await act(async () => { await flush(); await flush(); });
+  // Switch to Ephemeral (no project) mode
+  await press(view, "Workspace mode Ephemeral (no project)");
+  await act(async () => { await flush(); await flush(); });
+
+  assert.equal(planCalls.at(-1)?.workspaceMode, "ephemeral");
+  assert.equal(planCalls.at(-1)?.project, undefined);
+  assert.match(visible(view), /Ephemeral \(no project\)/);
+
+  const promptInput = view.root.find(node => node.props?.accessibilityLabel === "Task prompt");
+  await act(async () => { promptInput.props.onChangeText("Check disk free space"); await flush(); });
+  await press(view, "Send dispatch");
+  await act(async () => { await flush(); });
+
+  assert.equal(dispatchCalls.length, 1);
+  assert.equal(dispatchCalls[0].workspaceMode, "ephemeral");
+  assert.equal(dispatchCalls[0].project, undefined);
+  assert.equal(dispatchCalls[0].targetServerId, "auto");
+});
+
+test("RP-1/RP-2 Seam 2: routing.json persists reposRoot & registerProvisionedRepos, plan-route supports provisionRepo, and Machine Inspector Config edits them", async t => {
+  const home = await mkdtemp(join(tmpdir(), "agentmesh-rp-route-"));
+  const prevHome = process.env.PASEO_HOME;
+  process.env.PASEO_HOME = home;
+  t.after(async () => {
+    if (prevHome === undefined) delete process.env.PASEO_HOME;
+    else process.env.PASEO_HOME = prevHome;
+    await rm(home, { recursive: true, force: true });
+  });
+
+  const srv = makeServerHarness();
+  t.after(() => srv.cleanup?.());
+
+  const paseo = {
+    hosts: {
+      list: async () => ({
+        self: { serverId: "srv_mbp", label: "MBP" },
+        hosts: [
+          { serverId: "srv_win", label: "win-box", status: "online", enabled: true },
+        ],
+      }),
+      client: async () => ({
+        hosts: { list: async () => ({ self: { serverId: "srv_win", label: "win-box" }, hosts: [] }) },
+        providers: { snapshot: async () => ({ entries: [{ provider: "codex", enabled: true, status: "ready", models: [{ id: "gpt-5", isDefault: true }], modes: [] }] }) },
+        projects: { list: async () => ({ projects: [] }) },
+        agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }) },
+        dispose: async () => {},
+      }),
+    },
+    providers: { snapshot: async () => ({ entries: [{ provider: "codex", enabled: true, status: "ready", models: [{ id: "gpt-5", isDefault: true }], modes: [] }] }) },
+    projects: { list: async () => ({ projects: [{ projectId: "prj_am", projectDisplayName: "agentmesh", projectRootPath: "/Users/dev/agentmesh", projectKind: "git" }] }) },
+    agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }) },
+  };
+
+  // Persist reposRoot and registerProvisionedRepos via mesh.routing-policy.
+  const updated = await srv.call("mesh.routing-policy", {
+    action: "setHost",
+    serverId: "srv_win",
+    patch: { os: "win32", reposRoot: "C:\\repo", registerProvisionedRepos: true },
+  }, paseo);
+  assert.equal(updated.policy.hostsByServerId.srv_win?.reposRoot, "C:\\repo");
+  assert.equal(updated.policy.hostsByServerId.srv_win?.registerProvisionedRepos, true);
+
+  // Without provisionRepo, targeting win32 fails with PROJECT_NOT_FOUND.
+  const blocked = await srv.call("mesh.plan-route", { project: "prj_am", requiredOs: "win32" }, paseo);
+  assert.equal(blocked.action, "blocked");
+
+  // With provisionRepo: "bundle", win-box becomes eligible with requiresRepoProvision: true.
+  const planned = await srv.call("mesh.plan-route", { project: "prj_am", requiredOs: "win32", provisionRepo: "bundle" }, paseo);
+  assert.equal(planned.action, "dispatch");
+  assert.equal(planned.selectedServerId, "srv_win");
+  assert.equal(planned.candidates.find(c => c.serverId === "srv_win")?.requiresRepoProvision, true);
+
+  // Blocking by source project name ("agentmesh") also blocks provisioning when requested by projectId ("prj_am").
+  await srv.call("mesh.project-block", { serverId: "srv_win", project: "agentmesh", blocked: true }, paseo);
+  const blockedByName = await srv.call("mesh.plan-route", { project: "prj_am", requiredOs: "win32", provisionRepo: "bundle" }, paseo);
+  assert.equal(blockedByName.action, "blocked");
+  assert.ok(blockedByName.candidates.find(c => c.serverId === "srv_win")?.disqualifications.includes("PROJECT_BLOCKED"));
+
+  // Machine Inspector Config UI edits reposRoot and registerProvisionedRepos cleanly in pure RN.
+  const patches = [];
+  const host = clientHost(t, async (name, input) => {
+    if (name === "mesh.paseo-nodes") {
+      return {
+        observedAt: Date.now(),
+        total: 1,
+        self: { serverId: "srv_mbp", name: "MBP", status: "online", enabled: true, linkKind: "self", capabilities: { os: "darwin", arch: "arm64", providers: [], projectCount: 0, projects: [], observedAt: 1 } },
+        nodes: [
+          { serverId: "srv_mbp", name: "MBP", status: "online", enabled: true, linkKind: "self", capabilities: { os: "darwin", arch: "arm64", providers: [], projectCount: 0, projects: [], observedAt: 1 } },
+          { serverId: "srv_win", name: "win-box", status: "online", enabled: true, linkKind: "daemon-linked", routeKind: "tailscale", capabilities: { providers: [], projectCount: 0, projects: [], observedAt: 1 } },
+        ],
+        observations: [],
+        edges: [],
+        topology: { verdict: "two-node-link", vertices: ["srv_mbp", "srv_win"], fullMesh: true, survivesAnySingleLoss: true, singlePointsOfFailure: [], missingLinks: [], asymmetricLinks: [], inactiveLinks: [], unverifiedSources: [], appOnlyNodes: [], relayEdgeCount: 0 },
+      };
+    }
+    if (name === "mesh.repos") return { trustBoundary: "host-level-guardrail", mode: "default-allow-denylist", projects: [], blocked: [] };
+    if (name === "mesh.routing-policy") {
+      if (input.action === "setHost") patches.push(input.patch);
+      return {
+        trustBoundary: "coordinator-local-policy",
+        policy: { version: 2, defaults: { coordinatorMaxConcurrent: 2, workerMaxConcurrent: 3, preferOffload: true }, hostsByServerId: { srv_win: { os: "win32", reposRoot: "C:\\repo", registerProvisionedRepos: false } }, projectAffinity: {} },
+      };
+    }
+    if (name === "mesh.inspect-host") return { ok: true, serverId: input.serverId, observedAt: Date.now(), agents: [], agentsTotal: 0, agentsHasMore: false, workspaces: [], workspacesTotal: 0, workspacesHasMore: false };
+    if (name === "mesh.dispatch-receipts") return { receipts: [] };
+    throw new Error(`unexpected rpc ${name}`);
+  });
+
+  const view = await host.render(host.screens.get("mesh").Component, props(false));
+  await act(async () => { await flush(); await flush(); await flush(); });
+  await press(view, "Mesh node win-box");
+  await act(async () => { await flush(); });
+  await press(view, "Inspector tab Config");
+  await act(async () => { await flush(); });
+
+  const rootInput = view.root.find(node => node.props?.accessibilityLabel === "Repos root path");
+  await act(async () => { rootInput.props.onChangeText("D:\\workspaces"); await flush(); });
+  await press(view, "Save repos root");
+  await act(async () => { await flush(); });
+  await press(view, "Auto-register provisioned repos");
+  await act(async () => { await flush(); });
+
+  assert.deepEqual(patches[0], { reposRoot: "D:\\workspaces" });
+  assert.deepEqual(patches[1], { registerProvisionedRepos: true });
+});
+
+test("RP-8 UI: QuickDispatchModal supports Provision missing repo selector, Register as permanent project toggle, and provision badge", async t => {
+  const planCalls = [];
+  const dispatchCalls = [];
+  const nodes = [
+    {
+      serverId: "srv_mbp",
+      name: "MBP",
+      status: "online",
+      enabled: true,
+      linkKind: "self",
+      capabilities: {
+        os: "darwin",
+        arch: "arm64",
+        providers: [{ id: "codex", ready: true, models: ["gpt-5"], modes: [] }],
+        projectCount: 1,
+        projects: [{ projectId: "prj_am", name: "agentmesh", rootPath: "/Users/dev/agentmesh", kind: "git" }],
+        observedAt: 1,
+      },
+    },
+    {
+      serverId: "srv_win",
+      name: "win-box",
+      status: "online",
+      enabled: true,
+      linkKind: "daemon-linked",
+      routeKind: "tailscale",
+      capabilities: {
+        providers: [{ id: "codex", ready: true, models: ["gpt-5"], modes: [] }],
+        projectCount: 0,
+        projects: [],
+        observedAt: 1,
+      },
+    },
+  ];
+  const projects = [
+    { serverId: "srv_mbp", hostName: "MBP", projectId: "prj_am", name: "agentmesh", rootPath: "/Users/dev/agentmesh", kind: "git", blocked: false },
+  ];
+
+  const host = clientHost(t, async (name, input) => {
+    if (name === "mesh.paseo-nodes") {
+      return {
+        observedAt: Date.now(),
+        total: 1,
+        self: nodes[0],
+        nodes,
+        observations: [],
+        edges: [],
+        topology: { verdict: "two-node-link", vertices: ["srv_mbp", "srv_win"], fullMesh: true, survivesAnySingleLoss: true, singlePointsOfFailure: [], missingLinks: [], asymmetricLinks: [], inactiveLinks: [], unverifiedSources: [], appOnlyNodes: [], relayEdgeCount: 0 },
+      };
+    }
+    if (name === "mesh.repos") return { trustBoundary: "host-level-guardrail", mode: "default-allow-denylist", projects, blocked: [] };
+    if (name === "mesh.routing-policy") {
+      return { trustBoundary: "coordinator-local-policy", policy: { version: 2, defaults: { coordinatorMaxConcurrent: 2, workerMaxConcurrent: 3, preferOffload: true }, hostsByServerId: {}, projectAffinity: {} } };
+    }
+    if (name === "mesh.plan-route") {
+      planCalls.push(input);
+      if (input.targetServerId === "srv_win" && input.provisionRepo === "bundle") {
+        return {
+          action: "dispatch",
+          selectedServerId: "srv_win",
+          selectedHostName: "win-box",
+          isSelf: false,
+          matchedRules: ["Explicit target pin", "Provision repo (bundle)", "Load 0/3"],
+          trustBoundary: "coordinator-local-policy",
+          candidates: [{
+            serverId: "srv_win",
+            hostName: "win-box",
+            eligible: true,
+            disqualifications: [],
+            effectiveRole: "worker",
+            activeCount: 0,
+            maxConcurrent: 3,
+            preferredTagMatches: 0,
+            requiresRepoProvision: true,
+          }],
+        };
+      }
+      return {
+        action: "blocked",
+        reasonCode: "EXPLICIT_TARGET_UNAVAILABLE",
+        reason: "Missing project.",
+        trustBoundary: "coordinator-local-policy",
+        candidates: [],
+      };
+    }
+    if (name === "mesh.dispatch") {
+      dispatchCalls.push(input);
+      return {
+        ok: true,
+        reused: false,
+        trustBoundary: "host-level-guardrail",
+        receipt: {
+          targetServerId: "srv_win",
+          project: input.project,
+          taskId: "t-rp-ui",
+          attemptId: "a1",
+          idempotencyKey: input.idempotencyKey ?? "ui-rp-1",
+          normalizedConfigDigest: "c".repeat(64),
+          status: "confirmed",
+          workspaceId: "wks_rp1",
+          agentId: "ag_rp1",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+      };
+    }
+    if (name === "mesh.inspect-host") return { ok: true, serverId: input.serverId, observedAt: Date.now(), agents: [], agentsTotal: 0, agentsHasMore: false, workspaces: [], workspacesTotal: 0, workspacesHasMore: false };
+    if (name === "mesh.dispatch-receipts") return { receipts: [] };
+    throw new Error(`unexpected rpc ${name}`);
+  });
+
+  const view = await host.render(host.screens.get("mesh").Component, props(false));
+  await act(async () => { await flush(); await flush(); await flush(); });
+
+  await press(view, "Quick Dispatch");
+  await act(async () => { await flush(); await flush(); });
+  await press(view, "Dispatch host win-box");
+  await act(async () => { await flush(); });
+  await press(view, "Provision repo Bundle (E2EE)");
+  await act(async () => { await flush(); await flush(); });
+  await press(view, "Register as permanent project");
+  await act(async () => { await flush(); await flush(); });
+
+  assert.equal(planCalls.at(-1)?.provisionRepo, "bundle");
+  assert.deepEqual(planCalls.at(-1)?.provisionOptions, { registerAsProject: true });
+  assert.match(visible(view), /Will transfer repo \(bundle\)/);
+
+  const promptInput = view.root.find(node => node.props?.accessibilityLabel === "Task prompt");
+  await act(async () => { promptInput.props.onChangeText("Build on win-box"); await flush(); });
+  await press(view, "Send dispatch");
+  await act(async () => { await flush(); });
+
+  assert.equal(dispatchCalls.length, 1);
+  assert.equal(dispatchCalls[0].targetServerId, "srv_win");
+  assert.equal(dispatchCalls[0].project, "agentmesh");
+  assert.equal(dispatchCalls[0].provisionRepo, "bundle");
+  assert.deepEqual(dispatchCalls[0].provisionOptions, { registerAsProject: true });
+});

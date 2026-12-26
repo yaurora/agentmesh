@@ -3,8 +3,13 @@ import { z } from "zod";
 import {
   dispatchRoutingConstraintsSchema,
   projectRefSchema,
+  workspaceModeSchema,
 } from "./dispatch.js";
 import { serverIdSchema } from "./paseo-nodes.js";
+import {
+  repoProvisionModeSchema,
+  repoProvisionOptionsSchema,
+} from "./repo-provision.js";
 
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 function safeId(value: string): boolean {
@@ -100,7 +105,8 @@ export const failoverAttemptSchema = z.strictObject({
 export type FailoverAttempt = z.infer<typeof failoverAttemptSchema>;
 
 export const failoverTaskSpecSchema = z.strictObject({
-  project: projectRefSchema,
+  workspaceMode: workspaceModeSchema.optional(),
+  project: projectRefSchema.optional(),
   prompt: z.string().min(1).max(65_536),
   provider: selectorSchema.optional(),
   model: z.string().regex(/^[\w.:/-]{1,128}$/).optional(),
@@ -109,6 +115,42 @@ export const failoverTaskSpecSchema = z.strictObject({
   role: z.string().min(1).max(64).optional(),
   title: z.string().min(1).max(160).optional(),
   routing: dispatchRoutingConstraintsSchema.optional(),
+  provisionRepo: repoProvisionModeSchema.optional(),
+  provisionOptions: repoProvisionOptionsSchema.optional(),
+}).superRefine((val, ctx) => {
+  const mode = val.workspaceMode ?? "project";
+  const prov = val.provisionRepo ?? "never";
+  if (mode === "ephemeral") {
+    if (val.project !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["project"],
+        message: "project must not be set when workspaceMode is 'ephemeral'.",
+      });
+    }
+    if (prov !== "never") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["provisionRepo"],
+        message: "provisionRepo cannot be combined with workspaceMode: 'ephemeral'.",
+      });
+    }
+    return;
+  }
+  if (!val.project) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["project"],
+      message: "project is required when workspaceMode is 'project'.",
+    });
+  }
+  if (prov === "never" && val.provisionOptions !== undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["provisionOptions"],
+      message: "provisionOptions requires provisionRepo other than 'never'.",
+    });
+  }
 });
 export type FailoverTaskSpec = z.infer<typeof failoverTaskSpecSchema>;
 
@@ -185,14 +227,24 @@ function canonicalJson(value: unknown): string {
   return "{" + keys.map(key => JSON.stringify(key) + ":" + canonicalJson(record[key])).join(",") + "}";
 }
 
+function normalizeSpecForCompare(spec: FailoverTaskSpec): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...spec };
+  if (out.workspaceMode === "project") delete out.workspaceMode;
+  if (!out.provisionRepo || out.provisionRepo === "never") {
+    delete out.provisionRepo;
+    delete out.provisionOptions;
+  }
+  return out;
+}
+
 /** Compare failover submission spec + normalized policy canonically, ignoring object key order and undefined fields. */
 export function areFailoverSubmitInputsEqual(
   existing: Pick<FailoverTask, "spec" | "policy">,
   next: { spec: FailoverTaskSpec; policy?: Partial<FailoverPolicy> },
 ): boolean {
   const normPolicy = failoverPolicySchema.parse({ ...DEFAULT_FAILOVER_POLICY, ...(next.policy ?? {}) });
-  const left = canonicalJson(stripUndefined({ spec: existing.spec, policy: existing.policy }));
-  const right = canonicalJson(stripUndefined({ spec: next.spec, policy: normPolicy }));
+  const left = canonicalJson(stripUndefined({ spec: normalizeSpecForCompare(existing.spec), policy: existing.policy }));
+  const right = canonicalJson(stripUndefined({ spec: normalizeSpecForCompare(next.spec), policy: normPolicy }));
   return left === right;
 }
 

@@ -4,7 +4,12 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Pressable, Text, View } from "react-native";
 import type { PaseoHostIssue, PaseoMeshTopology, PaseoNodeEntry } from "../shared/paseo-nodes";
 import { dispatchRpc, type DiscoveredHostProject } from "../shared/repos";
-import { planRouteRpc, type RoutePlanOutput } from "../shared/routing";
+import {
+  planRouteRpc,
+  type RepoProvisionMode,
+  type RoutePlanOutput,
+  type WorkspaceMode,
+} from "../shared/routing";
 import { toneColor, type Theme } from "./pulse";
 
 function exampleRootForHost(
@@ -192,12 +197,12 @@ function getReadyNodes(nodes: readonly PaseoNodeEntry[]): PaseoNodeEntry[] {
 }
 
 function resolveAvailableProjects(
-  isRecommend: boolean,
+  useFleetProjects: boolean,
   explicitHostId: string,
   readyNodes: readonly PaseoNodeEntry[],
   projects: readonly DiscoveredHostProject[],
 ): DiscoveredHostProject[] {
-  if (!isRecommend) return projects.filter(p => p.serverId === explicitHostId && !p.blocked);
+  if (!useFleetProjects) return projects.filter(p => p.serverId === explicitHostId && !p.blocked);
   const readyIds = new Set(readyNodes.map(n => n.serverId!));
   return Array.from(
     new Map(projects.filter(p => !p.blocked && readyIds.has(p.serverId)).map(p => [p.name, p])).values(),
@@ -241,6 +246,7 @@ function resolveQuickDispatchSelection(params: {
   selectedHost: string;
   selectedProject: string;
   initialProject: string | undefined;
+  allowProvision: boolean;
 }) {
   const readyNodes = getReadyNodes(params.nodes);
   const isRecommend = params.selectedHost === "recommend";
@@ -249,11 +255,18 @@ function resolveQuickDispatchSelection(params: {
     : readyNodes.some(n => n.serverId === params.selectedHost)
       ? params.selectedHost
       : (readyNodes[0]?.serverId ?? "");
-  const availableProjects = resolveAvailableProjects(isRecommend, explicitHostId, readyNodes, params.projects);
-  const selectedProjectItem = resolveSelectedProject(availableProjects, isRecommend, params.selectedProject, params.initialProject);
-  const projectRef = selectedProjectItem ? (isRecommend ? selectedProjectItem.name : selectedProjectItem.projectId) : "";
-  const projectLabel = buildProjectLabeler(isRecommend, availableProjects);
-  return { readyNodes, isRecommend, explicitHostId, availableProjects, selectedProjectItem, projectRef, projectLabel };
+  const useFleetProjects = isRecommend || params.allowProvision;
+  const availableProjects = resolveAvailableProjects(useFleetProjects, explicitHostId, readyNodes, params.projects);
+  const selectedProjectItem = resolveSelectedProject(availableProjects, useFleetProjects, params.selectedProject, params.initialProject);
+  const projectRef = selectedProjectItem ? (useFleetProjects ? selectedProjectItem.name : selectedProjectItem.projectId) : "";
+  const projectLabel = buildProjectLabeler(useFleetProjects, availableProjects);
+  return { readyNodes, isRecommend, useFleetProjects, explicitHostId, availableProjects, selectedProjectItem, projectRef, projectLabel };
+}
+
+function provisionBadgeLabel(mode: RepoProvisionMode): string {
+  if (mode === "clone") return "Will clone repo";
+  if (mode === "auto") return "Will provision repo (auto)";
+  return "Will transfer repo (bundle)";
 }
 
 function formatPlanVerdict(
@@ -261,14 +274,23 @@ function formatPlanVerdict(
   planError: string | undefined,
   plan: RoutePlanOutput | undefined,
   isRecommend: boolean,
+  provisionRepo: RepoProvisionMode,
   nameFor: (id: string) => string,
-): { verdictTone: "neutral" | "success" | "accent" | "danger"; verdictLine: string } {
+): { verdictTone: "neutral" | "success" | "accent" | "danger"; verdictLine: string; provisionBadge?: string } {
   if (planLoading) return { verdictTone: "neutral", verdictLine: "Planning route…" };
   if (planError) return { verdictTone: "neutral", verdictLine: planError };
   if (!plan) return { verdictTone: "neutral", verdictLine: "" };
   if (plan.action === "dispatch") {
     const prefix = isRecommend ? "Recommended" : "Target";
-    return { verdictTone: "success", verdictLine: `${prefix}: ${nameFor(plan.selectedServerId)} · ${plan.matchedRules.join(" · ")}` };
+    const winner = plan.candidates.find(c => c.serverId === plan.selectedServerId);
+    const provisionBadge = winner?.requiresRepoProvision && provisionRepo !== "never"
+      ? provisionBadgeLabel(provisionRepo)
+      : undefined;
+    return {
+      verdictTone: "success",
+      verdictLine: `${prefix}: ${nameFor(plan.selectedServerId)} · ${plan.matchedRules.join(" · ")}`,
+      ...(provisionBadge ? { provisionBadge } : {}),
+    };
   }
   if (plan.action === "stay_in_session") {
     return { verdictTone: "accent", verdictLine: `Stay in session · ${plan.reason}` };
@@ -439,6 +461,7 @@ function RouteVerdictCard({
   theme,
   verdictTone,
   verdictLine,
+  provisionBadge,
   plan,
   showWhy,
   nameFor,
@@ -447,6 +470,7 @@ function RouteVerdictCard({
   theme: Theme;
   verdictTone: "neutral" | "success" | "accent" | "danger";
   verdictLine: string;
+  provisionBadge?: string;
   plan: RoutePlanOutput | undefined;
   showWhy: boolean;
   nameFor: (id: string) => string;
@@ -460,9 +484,16 @@ function RouteVerdictCard({
   return (
     <View style={{ borderWidth: 1, borderColor: toneHex, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, backgroundColor: colors.surface0, gap: 6 }}>
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-        <Text numberOfLines={2} style={{ color: textHex, fontSize: xs, fontWeight: "600", flex: 1 }}>
-          {verdictLine}
-        </Text>
+        <View style={{ flex: 1, gap: 3 }}>
+          <Text numberOfLines={2} style={{ color: textHex, fontSize: xs, fontWeight: "600" }}>
+            {verdictLine}
+          </Text>
+          {provisionBadge && (
+            <Text style={{ color: colors.accent, fontSize: xs, fontWeight: "700" }}>
+              {provisionBadge}
+            </Text>
+          )}
+        </View>
         {plan && plan.candidates.length > 0 && (
           <Pressable
             accessibilityRole="button"
@@ -497,24 +528,167 @@ function RouteVerdictCard({
   );
 }
 
+function WorkspaceModeToggle({
+  theme,
+  workspaceMode,
+  onSelect,
+}: {
+  theme: Theme;
+  workspaceMode: WorkspaceMode;
+  onSelect: (mode: WorkspaceMode) => void;
+}) {
+  const { colors, fontSize } = theme;
+  const xs = Math.max(10, (fontSize?.sm ?? 12) - 1);
+  const options: { value: WorkspaceMode; label: string }[] = [
+    { value: "project", label: "Project" },
+    { value: "ephemeral", label: "Ephemeral (no project)" },
+  ];
+  return (
+    <View style={{ gap: 6 }}>
+      <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontWeight: "600" }}>Workspace mode</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {options.map(opt => {
+          const active = workspaceMode === opt.value;
+          return (
+            <Pressable
+              key={opt.value}
+              accessibilityRole="button"
+              accessibilityLabel={`Workspace mode ${opt.label}`}
+              accessibilityState={{ selected: active }}
+              onPress={() => onSelect(opt.value)}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: active ? colors.accent : colors.border,
+                backgroundColor: active ? colors.surface2 : colors.surface0,
+              }}
+            >
+              <Text style={{ fontSize: xs, fontWeight: "600", color: active ? colors.accent : colors.foreground }}>
+                {opt.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
+function RepoProvisionPicker({
+  theme,
+  provisionRepo,
+  registerAsProject,
+  onSelectMode,
+  onToggleRegister,
+}: {
+  theme: Theme;
+  provisionRepo: RepoProvisionMode;
+  registerAsProject: boolean;
+  onSelectMode: (mode: RepoProvisionMode) => void;
+  onToggleRegister: () => void;
+}) {
+  const { colors, fontSize } = theme;
+  const xs = Math.max(10, (fontSize?.sm ?? 12) - 1);
+  const options: { value: RepoProvisionMode; label: string }[] = [
+    { value: "never", label: "Off" },
+    { value: "bundle", label: "Bundle (E2EE)" },
+    { value: "clone", label: "Clone" },
+    { value: "auto", label: "Auto" },
+  ];
+  return (
+    <View style={{ gap: 6 }}>
+      <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontWeight: "600" }}>Provision missing repo</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {options.map(opt => {
+          const active = provisionRepo === opt.value;
+          return (
+            <Pressable
+              key={opt.value}
+              accessibilityRole="button"
+              accessibilityLabel={`Provision repo ${opt.label}`}
+              accessibilityState={{ selected: active }}
+              onPress={() => onSelectMode(opt.value)}
+              style={{
+                paddingHorizontal: 9,
+                paddingVertical: 5,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: active ? colors.accent : colors.border,
+                backgroundColor: active ? colors.surface2 : colors.surface0,
+              }}
+            >
+              <Text style={{ fontSize: xs, fontWeight: "600", color: active ? colors.accent : colors.foreground }}>
+                {opt.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      {provisionRepo !== "never" && (
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: xs, flex: 1 }}>
+            Register as permanent project (default uses isolated managed directory)
+          </Text>
+          <Pressable
+            accessibilityRole="switch"
+            accessibilityLabel="Register as permanent project"
+            accessibilityState={{ checked: registerAsProject }}
+            onPress={onToggleRegister}
+            style={{
+              paddingHorizontal: 9,
+              paddingVertical: 4,
+              borderRadius: 999,
+              borderWidth: 1,
+              borderColor: registerAsProject ? colors.accent : colors.border,
+              backgroundColor: registerAsProject ? colors.surface2 : colors.surface0,
+            }}
+          >
+            <Text style={{ fontSize: xs, fontWeight: "700", color: registerAsProject ? colors.accent : colors.foregroundMuted }}>
+              {registerAsProject ? "On" : "Off"}
+            </Text>
+          </Pressable>
+        </View>
+      )}
+    </View>
+  );
+}
+
 function useRoutePlanPreview(
   open: boolean,
+  workspaceMode: WorkspaceMode,
+  provisionRepo: RepoProvisionMode,
+  registerAsProject: boolean,
   projectRef: string,
   isRecommend: boolean,
   explicitHostId: string,
-  planRouteCall: (input: { project: string; targetServerId?: string }) => Promise<RoutePlanOutput>,
+  planRouteCall: (input: {
+    workspaceMode?: WorkspaceMode;
+    project?: string;
+    targetServerId?: string;
+    provisionRepo?: RepoProvisionMode;
+    provisionOptions?: { registerAsProject?: boolean };
+  }) => Promise<RoutePlanOutput>,
 ) {
   const planRouteRef = useRef(planRouteCall);
   useEffect(() => { planRouteRef.current = planRouteCall; });
   const [planState, setPlanState] = useState<{ key: string; result?: RoutePlanOutput; error?: string }>({ key: "" });
-  const requestKey = open && projectRef ? `${isRecommend ? "auto" : explicitHostId}\0${projectRef}` : "";
+  const isEphemeral = workspaceMode === "ephemeral";
+  const effectiveProv = isEphemeral ? "never" : provisionRepo;
+  const ready = open && (isEphemeral || Boolean(projectRef));
+  const requestKey = ready
+    ? `${workspaceMode}\0${effectiveProv}\0${registerAsProject ? "1" : "0"}\0${isRecommend ? "auto" : explicitHostId}\0${isEphemeral ? "" : projectRef}`
+    : "";
 
   useEffect(() => {
     if (!requestKey) return;
     let cancelled = false;
     void planRouteRef.current({
-      project: projectRef,
+      ...(isEphemeral ? { workspaceMode: "ephemeral" } : { project: projectRef }),
       ...(!isRecommend && explicitHostId ? { targetServerId: explicitHostId } : {}),
+      ...(effectiveProv !== "never" ? { provisionRepo: effectiveProv } : {}),
+      ...(effectiveProv !== "never" && registerAsProject ? { provisionOptions: { registerAsProject: true } } : {}),
     })
       .then(result => {
         if (!cancelled) setPlanState({ key: requestKey, result });
@@ -523,7 +697,7 @@ function useRoutePlanPreview(
         if (!cancelled) setPlanState({ key: requestKey, error: "Route preview unavailable." });
       });
     return () => { cancelled = true; };
-  }, [requestKey, projectRef, isRecommend, explicitHostId]);
+  }, [requestKey, isEphemeral, effectiveProv, registerAsProject, projectRef, isRecommend, explicitHostId]);
 
   const currentMatch = Boolean(requestKey) && planState.key === requestKey;
   return {
@@ -535,6 +709,8 @@ function useRoutePlanPreview(
 
 function deriveDispatchViewState(params: {
   isRecommend: boolean;
+  isEphemeral: boolean;
+  provisionRepo: RepoProvisionMode;
   explicitHostId: string;
   projectRef: string;
   prompt: string;
@@ -544,17 +720,17 @@ function deriveDispatchViewState(params: {
   plan: RoutePlanOutput | undefined;
   nameFor: (id: string) => string;
 }) {
-  const { isRecommend, explicitHostId, projectRef, prompt, submitting, planLoading, planError, plan, nameFor } = params;
+  const { isRecommend, isEphemeral, provisionRepo, explicitHostId, projectRef, prompt, submitting, planLoading, planError, plan, nameFor } = params;
   const recommendedId = plan?.action === "dispatch" ? plan.selectedServerId : "";
   const effectiveHostId = isRecommend ? recommendedId : explicitHostId;
   const planBlocked = planLoading || Boolean(planError) || plan?.action !== "dispatch";
-  const submitDisabled = submitting || !effectiveHostId || !projectRef || !prompt.trim() || planBlocked;
+  const submitDisabled = submitting || !effectiveHostId || (!isEphemeral && !projectRef) || !prompt.trim() || planBlocked;
   const idleLabel = effectiveHostId ? `Dispatch to ${nameFor(effectiveHostId)}` : "Dispatch";
   return {
     effectiveHostId,
     submitDisabled,
     buttonLabel: submitting ? "Dispatching…" : idleLabel,
-    ...formatPlanVerdict(planLoading, planError, plan, isRecommend, nameFor),
+    ...formatPlanVerdict(planLoading, planError, plan, isRecommend, isEphemeral ? "never" : provisionRepo, nameFor),
   };
 }
 
@@ -634,6 +810,9 @@ export function QuickDispatchModal({
 }) {
   const dispatch = useRpc(dispatchRpc);
   const planRouteCall = useRpc(planRouteRpc);
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("project");
+  const [provisionRepo, setProvisionRepo] = useState<RepoProvisionMode>("never");
+  const [registerAsProject, setRegisterAsProject] = useState(false);
   const [selectedHost, setSelectedHost] = useState(initialServerId ?? "recommend");
   const [selectedProject, setSelectedProject] = useState(initialProject ?? "");
   const [showAllProjects, setShowAllProjects] = useState(false);
@@ -643,10 +822,19 @@ export function QuickDispatchModal({
   const [resultMsg, setResultMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [showWhy, setShowWhy] = useState(false);
 
-  const selection = resolveQuickDispatchSelection({ nodes, projects, selectedHost, selectedProject, initialProject });
-  const { isRecommend, explicitHostId, projectRef } = selection;
-  const preview = useRoutePlanPreview(open, projectRef, isRecommend, explicitHostId, planRouteCall);
-  const vm = deriveDispatchViewState({ isRecommend, explicitHostId, projectRef, prompt, submitting, ...preview, nameFor });
+  const isEphemeral = workspaceMode === "ephemeral";
+  const effectiveProvision: RepoProvisionMode = isEphemeral ? "never" : provisionRepo;
+  const selection = resolveQuickDispatchSelection({
+    nodes,
+    projects,
+    selectedHost,
+    selectedProject,
+    initialProject,
+    allowProvision: effectiveProvision !== "never",
+  });
+  const { isRecommend, useFleetProjects, explicitHostId, projectRef } = selection;
+  const preview = useRoutePlanPreview(open, workspaceMode, effectiveProvision, registerAsProject, projectRef, isRecommend, explicitHostId, planRouteCall);
+  const vm = deriveDispatchViewState({ isRecommend, isEphemeral, provisionRepo: effectiveProvision, explicitHostId, projectRef, prompt, submitting, ...preview, nameFor });
   const { colors, fontSize } = theme;
   const sm = fontSize?.sm ?? 12;
   const xs = Math.max(10, sm - 1);
@@ -657,11 +845,18 @@ export function QuickDispatchModal({
     setResultMsg(null);
     const trimmedPrompt = prompt.trim();
     const targetServerId = isRecommend ? "auto" : vm.effectiveHostId;
-    const signature = JSON.stringify([targetServerId, projectRef, trimmedPrompt]);
+    const signature = JSON.stringify([workspaceMode, effectiveProvision, registerAsProject, targetServerId, isEphemeral ? "" : projectRef, trimmedPrompt]);
     const idempotencyKey = pendingAttempt?.signature === signature ? pendingAttempt.idempotencyKey : makeUiIdempotencyKey();
     setPendingAttempt({ signature, idempotencyKey });
     try {
-      const res = await dispatch({ targetServerId, project: projectRef, prompt: trimmedPrompt, idempotencyKey });
+      const res = await dispatch({
+        targetServerId,
+        ...(isEphemeral ? { workspaceMode: "ephemeral" } : { project: projectRef }),
+        ...(effectiveProvision !== "never" ? { provisionRepo: effectiveProvision } : {}),
+        ...(effectiveProvision !== "never" && registerAsProject ? { provisionOptions: { registerAsProject: true } } : {}),
+        prompt: trimmedPrompt,
+        idempotencyKey,
+      });
       if (res.ok) {
         setResultMsg({ ok: true, text: `Dispatched to ${nameFor(res.receipt.targetServerId)} (${res.receipt.idempotencyKey}) · ${res.receipt.status}` });
         setPrompt("");
@@ -682,6 +877,11 @@ export function QuickDispatchModal({
     <Modal title="Quick Dispatch" open={open} onOpenChange={onOpenChange}>
       <Modal.Content>
         <View style={{ gap: 12 }}>
+          <WorkspaceModeToggle
+            theme={theme}
+            workspaceMode={workspaceMode}
+            onSelect={mode => { setWorkspaceMode(mode); setResultMsg(null); }}
+          />
           <TargetMachinePicker
             theme={theme}
             readyNodes={selection.readyNodes}
@@ -690,20 +890,36 @@ export function QuickDispatchModal({
             nameFor={nameFor}
             onSelect={hostId => { setSelectedHost(hostId); setResultMsg(null); }}
           />
-          <ProjectChipsPicker
-            theme={theme}
-            isRecommend={isRecommend}
-            availableProjects={selection.availableProjects}
-            selectedProjectItem={selection.selectedProjectItem}
-            showAllProjects={showAllProjects}
-            projectLabel={selection.projectLabel}
-            onSelectProject={setSelectedProject}
-            onToggleShowAll={() => setShowAllProjects(!showAllProjects)}
-          />
+          {isEphemeral ? (
+            <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>
+              Runs in an isolated Paseo managed directory (no project registered).
+            </Text>
+          ) : (
+            <>
+              <ProjectChipsPicker
+                theme={theme}
+                isRecommend={useFleetProjects}
+                availableProjects={selection.availableProjects}
+                selectedProjectItem={selection.selectedProjectItem}
+                showAllProjects={showAllProjects}
+                projectLabel={selection.projectLabel}
+                onSelectProject={setSelectedProject}
+                onToggleShowAll={() => setShowAllProjects(!showAllProjects)}
+              />
+              <RepoProvisionPicker
+                theme={theme}
+                provisionRepo={provisionRepo}
+                registerAsProject={registerAsProject}
+                onSelectMode={mode => { setProvisionRepo(mode); setResultMsg(null); }}
+                onToggleRegister={() => setRegisterAsProject(!registerAsProject)}
+              />
+            </>
+          )}
           <RouteVerdictCard
             theme={theme}
             verdictTone={vm.verdictTone}
             verdictLine={vm.verdictLine}
+            provisionBadge={vm.provisionBadge}
             plan={preview.plan}
             showWhy={showWhy}
             nameFor={nameFor}

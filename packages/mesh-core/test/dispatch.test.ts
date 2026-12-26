@@ -13,14 +13,14 @@ import {
   type PaseoProjectSummary,
 } from "../src/index.js";
 
-const baseIntent: DispatchIntent = {
+const baseIntent = {
   targetServerId: "mac-a",
   project: "agentmesh",
   taskId: "t1",
   attemptId: "a1",
   idempotencyKey: "k1",
   prompt: "Fix test",
-};
+} satisfies DispatchIntent;
 
 const sampleProjects: PaseoProjectSummary[] = [
   { projectId: "prj_1", name: "agentmesh", rootPath: "/Users/dev/repos/agentmesh", kind: "git" },
@@ -101,7 +101,7 @@ test("0.5.1 auto-dispatch constraints, digest stability, reuse, hold, and mode c
   const confirmedAuto = {
     targetServerId: "srv_maca",
     selectionMode: "auto" as const,
-    project: autoIntent.project,
+    project: autoIntent.project!,
     taskId: autoIntent.taskId,
     attemptId: autoIntent.attemptId,
     idempotencyKey: autoIntent.idempotencyKey,
@@ -260,4 +260,130 @@ test("Ticket 06: mapPaseoAgentCreateOptions picks the first ready provider suppo
     assert.equal(mapped.options.config.provider, "claude/claude-opus-4");
     assert.equal(mapped.options.config.modeId, "plan");
   }
+});
+
+test("EP-2/EP-5: ephemeral workspaceMode validates mutual exclusion, computes distinct digests, and maps options without cwd", () => {
+  // Reject project, cwd, or missing project in project mode
+  const badWithProject = validateDispatchIntentConstraints({
+    targetServerId: "auto",
+    workspaceMode: "ephemeral",
+    project: "agentmesh",
+    taskId: "t-eph",
+    attemptId: "a1",
+    idempotencyKey: "k-eph",
+    prompt: "Check host uptime",
+  });
+  assert.equal(badWithProject.ok, false);
+  if (!badWithProject.ok) assert.equal(badWithProject.errorCode, "DISPATCH_CONFIG_INVALID");
+
+  const badWithCwd = validateDispatchIntentConstraints({
+    targetServerId: "mac-a",
+    workspaceMode: "ephemeral",
+    cwd: "/tmp",
+    taskId: "t-eph",
+    attemptId: "a1",
+    idempotencyKey: "k-eph",
+    prompt: "Check host uptime",
+  });
+  assert.equal(badWithCwd.ok, false);
+  if (!badWithCwd.ok) assert.equal(badWithCwd.errorCode, "DISPATCH_CONFIG_INVALID");
+
+  const missingProjectInProjectMode = validateDispatchIntentConstraints({
+    targetServerId: "auto",
+    taskId: "t-proj",
+    attemptId: "a1",
+    idempotencyKey: "k-proj",
+    prompt: "Run tests",
+  });
+  assert.equal(missingProjectInProjectMode.ok, false);
+
+  const ephIntent = {
+    targetServerId: "auto" as const,
+    workspaceMode: "ephemeral" as const,
+    taskId: "t-eph",
+    attemptId: "a1",
+    idempotencyKey: "k-eph",
+    prompt: "Check host uptime",
+  };
+  assert.equal(validateDispatchIntentConstraints(ephIntent).ok, true);
+
+  // Backward compatibility: project-mode digest matches when workspaceMode is omitted vs "project"
+  assert.equal(
+    computeDispatchDigest(baseIntent),
+    computeDispatchDigest({ ...baseIntent, workspaceMode: "project" }),
+  );
+
+  // Flipping workspaceMode on the same idempotencyKey rejects with DISPATCH_CONFLICT
+  const ephDigest = computeDispatchDigest(ephIntent);
+  const storedEph = {
+    targetServerId: "mac-a",
+    selectionMode: "auto" as const,
+    workspaceMode: "ephemeral" as const,
+    project: "__ephemeral__",
+    taskId: "t-eph",
+    attemptId: "a1",
+    idempotencyKey: "k-eph",
+    normalizedConfigDigest: ephDigest,
+    status: "confirmed" as const,
+    workspaceId: "wks_eph1",
+    agentId: "ag_eph1",
+    createdAt: 1,
+    updatedAt: 2,
+  };
+  assert.equal(resolveDispatchReceipt(ephIntent, storedEph).action, "reuse");
+  assert.equal(
+    resolveDispatchReceipt({ ...ephIntent, workspaceMode: "project", project: "__ephemeral__" }, storedEph).action,
+    "reject",
+  );
+
+  // mapPaseoAgentCreateOptions permits omitted cwd in ephemeral mode
+  const mapped = mapPaseoAgentCreateOptions({
+    intent: ephIntent,
+    agentLabel: "worker#AA11",
+    capabilities: {
+      providers: [{ id: "codex", ready: true, models: ["gpt-5"], defaultModel: "gpt-5", modes: [] }],
+      projectCount: 0,
+      observedAt: 1,
+    },
+  });
+  assert.equal(mapped.ok, true);
+  if (mapped.ok) {
+    assert.equal(mapped.options.cwd, undefined);
+    assert.equal(mapped.options.config.provider, "codex/gpt-5");
+  }
+});
+
+test("RP-1 core: provisionRepo digest preserves backward compatibility for never/omitted and validates mutual exclusion", () => {
+  const base = {
+    targetServerId: "auto" as const,
+    project: "agentmesh",
+    prompt: "Run tests",
+    taskId: "t-rp",
+    attemptId: "a1",
+    idempotencyKey: "k-rp",
+  };
+  assert.equal(
+    computeDispatchDigest(base),
+    computeDispatchDigest({ ...base, provisionRepo: "never" }),
+  );
+  assert.notEqual(
+    computeDispatchDigest(base),
+    computeDispatchDigest({ ...base, provisionRepo: "bundle" }),
+  );
+  assert.equal(
+    validateDispatchIntentConstraints({ ...base, provisionRepo: "never", provisionOptions: { registerAsProject: true } }).ok,
+    false,
+  );
+  assert.equal(
+    validateDispatchIntentConstraints({ ...base, workspaceMode: "ephemeral", project: undefined, provisionRepo: "bundle" }).ok,
+    false,
+  );
+  assert.equal(
+    validateDispatchIntentConstraints({ ...base, targetServerId: "srv_win", cwd: "/repo", provisionRepo: "bundle" }).ok,
+    false,
+  );
+  assert.equal(
+    validateDispatchIntentConstraints({ ...base, provisionRepo: "bundle", provisionOptions: { ref: "main", registerAsProject: false } }).ok,
+    true,
+  );
 });

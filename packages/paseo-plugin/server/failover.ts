@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
+  EPHEMERAL_PROJECT_SENTINEL,
   SERVER_ID_RE,
   applyFailoverDispatch,
   areFailoverSubmitInputsEqual,
@@ -11,6 +12,7 @@ import {
   emptyFailoverStoreSnapshot,
   evaluateLeaseTick,
   failoverStoreSnapshotSchema,
+  failoverTaskSpecSchema,
   isTerminalFailoverState,
   recordLateFencedAttempt,
   resolveWaitingExclusions,
@@ -90,6 +92,8 @@ const NON_RETRYABLE_DISPATCH_ERRORS = new Set([
   "DISPATCH_CONFIG_INVALID",
   "PROJECT_BLOCKED",
   "DISPATCH_CONFLICT",
+  "REPO_SOURCE_NOT_FOUND",
+  "REPO_BUNDLE_TOO_LARGE",
 ]);
 
 function isNonRetryableDispatchFailure(
@@ -109,7 +113,11 @@ function addMismatchedExclusion(
   task: FailoverTask,
   res: Extract<Awaited<ReturnType<Dispatcher["dispatch"]>>, { ok: false }>,
 ): FailoverTask {
-  const badId = res.errorCode === "NODE_IDENTITY_MISMATCH" ? res.routeSummary?.selectedServerId : undefined;
+  const shouldExclude =
+    res.errorCode === "NODE_IDENTITY_MISMATCH" ||
+    res.errorCode === "PROJECTLESS_UNSUPPORTED" ||
+    res.errorCode === "REPO_PATH_CONFLICT";
+  const badId = shouldExclude ? (res.routeSummary?.selectedServerId ?? res.receipt?.targetServerId) : undefined;
   if (!badId) return task;
   const excludedServerIds = task.excludedServerIds.includes(badId)
     ? task.excludedServerIds
@@ -150,7 +158,8 @@ function pruneFailoverTasks(
 function toTaskView(task: FailoverTask): FailoverTaskView {
   return {
     taskId: task.taskId,
-    project: task.spec.project,
+    ...(task.spec.workspaceMode ? { workspaceMode: task.spec.workspaceMode } : {}),
+    project: task.spec.project ?? EPHEMERAL_PROJECT_SENTINEL,
     policy: { ...task.policy },
     state: task.state,
     epoch: task.epoch,
@@ -360,7 +369,8 @@ export function registerFailover(
     const hasRouting = Object.keys(mergedRouting).length > 0;
     return dispatcher.dispatch({
       targetServerId: "auto",
-      project: task.spec.project,
+      ...(task.spec.workspaceMode ? { workspaceMode: task.spec.workspaceMode } : {}),
+      ...(task.spec.project ? { project: task.spec.project } : {}),
       prompt: task.spec.prompt,
       taskId: task.taskId,
       attemptId,
@@ -372,12 +382,15 @@ export function registerFailover(
       ...(task.spec.role ? { role: task.spec.role } : {}),
       ...(task.spec.title ? { title: task.spec.title } : {}),
       ...(hasRouting ? { routing: mergedRouting } : {}),
+      ...(task.spec.provisionRepo ? { provisionRepo: task.spec.provisionRepo } : {}),
+      ...(task.spec.provisionOptions ? { provisionOptions: task.spec.provisionOptions } : {}),
     }, paseo);
   }
 
   function buildFailoverSpec(input: Parameters<FailoverController["submit"]>[0]): FailoverTaskSpec {
     return {
-      project: input.project,
+      ...(input.workspaceMode ? { workspaceMode: input.workspaceMode } : {}),
+      ...(input.project ? { project: input.project } : {}),
       prompt: input.prompt,
       ...(input.provider ? { provider: input.provider } : {}),
       ...(input.model ? { model: input.model } : {}),
@@ -386,6 +399,8 @@ export function registerFailover(
       ...(input.role ? { role: input.role } : {}),
       ...(input.title ? { title: input.title } : {}),
       ...(input.routing ? { routing: input.routing } : {}),
+      ...(input.provisionRepo ? { provisionRepo: input.provisionRepo } : {}),
+      ...(input.provisionOptions ? { provisionOptions: input.provisionOptions } : {}),
     };
   }
 
@@ -432,7 +447,16 @@ export function registerFailover(
   const submit: FailoverController["submit"] = (input, paseo) => serializeSubmit(async () => {
     ensureWatchdog(paseo);
     const taskId = input.taskId ?? `fo-${randomUUID().slice(0, 12)}`;
-    const spec = buildFailoverSpec(input);
+    const parsedSpec = failoverTaskSpecSchema.safeParse(buildFailoverSpec(input));
+    if (!parsedSpec.success) {
+      return {
+        ok: false as const,
+        errorCode: "DISPATCH_CONFIG_INVALID" as const,
+        reason: parsedSpec.error.issues[0]?.message ?? "Invalid failover task specification.",
+        storeMode: store.mode,
+      };
+    }
+    const spec = parsedSpec.data;
 
     let snap: FailoverStoreSnapshot;
     try {
@@ -464,7 +488,7 @@ export function registerFailover(
     if (!initialRes.ok && isNonRetryableDispatchFailure(initialRes)) {
       return {
         ok: false as const,
-        errorCode: initialRes.errorCode as "ROUTE_STAY_IN_SESSION" | "DISPATCH_CONFIG_INVALID" | "PROJECT_BLOCKED" | "DISPATCH_CONFLICT" | "ROUTE_BLOCKED",
+        errorCode: initialRes.errorCode as "ROUTE_STAY_IN_SESSION" | "DISPATCH_CONFIG_INVALID" | "PROJECT_BLOCKED" | "DISPATCH_CONFLICT" | "ROUTE_BLOCKED" | "REPO_SOURCE_NOT_FOUND" | "REPO_BUNDLE_TOO_LARGE",
         reason: initialRes.reason,
         storeMode: store.mode,
       };

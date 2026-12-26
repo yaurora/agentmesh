@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
+  EPHEMERAL_PROJECT_SENTINEL,
   SERVER_ID_RE,
   checkTargetRoute,
   dispatchReceiptSchema,
   formatAgentLabel,
   mapPaseoAgentCreateOptions,
   matchProjectsByCwd,
+  matchesProviderCapability,
   resolveDispatchReceipt,
   resolveTargetProject,
   sanitizeDispatchErrorText,
@@ -15,8 +17,10 @@ import {
   type DispatchIntent,
   type DispatchReceipt,
   type DispatchSelectionMode,
+  type HostRoutingPolicy,
+  type WorkspaceMode,
 } from "@agentmesh/core";
-import type { PaseoApi, PaseoWorkspaceAgentCreateOptions, PaseoWorkspaceHandle } from "@getpaseo/client";
+import type { PaseoApi, PaseoWorkspaceAgentCreateOptions, PaseoWorkspaceCreateOptions, PaseoWorkspaceHandle } from "@getpaseo/client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { CAPABILITY_TIMEOUT_MS } from "../shared/paseo-capabilities";
@@ -28,7 +32,9 @@ import {
 } from "../shared/repos";
 import { STORE_PRUNE_TARGET_BYTES, agentMeshV2Dir, readJsonStore, writeJsonStore, type BlockStore } from "./blocks";
 import { readCapabilities, readLocalPaseoDirectory } from "./paseo-nodes";
+import { createRepoProvisioner, type RepoProvisionPrepareResult } from "./repo-provision";
 import { HostDirectoryUnavailableError, getEffectiveHostCapacity, readHostLoadFromHandle, type RoutingStore } from "./routing";
+import type { TransferService } from "./transfer";
 
 const DEFAULT_CREATE_TIMEOUT_MS = 30_000;
 const MAX_STORED_RECEIPTS = 1_000;
@@ -130,6 +136,24 @@ function fail(
   };
 }
 
+function isProjectlessUnsupportedError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /managed_directory|projectless|Update the host/i.test(msg);
+}
+
+function buildWorkspaceCreateSource(
+  workspaceKind: "worktree" | "directory" | "managed_directory",
+  targetCwd: string | undefined,
+): PaseoWorkspaceCreateOptions["source"] {
+  if (workspaceKind === "managed_directory") {
+    // Paseo 0.22+ supports `{ kind: "managed_directory" }`; @getpaseo/client 0.21.3 types lag behind runtime.
+    return { kind: "managed_directory" } as unknown as PaseoWorkspaceCreateOptions["source"];
+  }
+  return workspaceKind === "worktree"
+    ? { kind: "worktree", cwd: targetCwd! }
+    : { kind: "directory", path: targetCwd! };
+}
+
 function makeReceipt(
   intent: DispatchIntent,
   resolvedTargetServerId: string,
@@ -140,10 +164,12 @@ function makeReceipt(
   updatedAt: number,
   extra: Partial<Pick<DispatchReceipt, "workspaceId" | "agentId" | "agentLabel" | "errorCode">> = {},
 ): DispatchReceipt {
+  const isEphemeral = intent.workspaceMode === "ephemeral";
   return dispatchReceiptSchema.parse({
     targetServerId: resolvedTargetServerId,
     ...(selectionMode === "auto" ? { selectionMode } : {}),
-    project: intent.project,
+    ...(isEphemeral ? { workspaceMode: "ephemeral" as const } : {}),
+    project: isEphemeral ? EPHEMERAL_PROJECT_SENTINEL : intent.project!,
     taskId: intent.taskId,
     attemptId: intent.attemptId,
     idempotencyKey: intent.idempotencyKey,
@@ -200,6 +226,9 @@ export function registerDispatch(
     now?: () => number;
     remoteTimeoutMs?: number;
     createTimeoutMs?: number;
+    transfer?: TransferService;
+    allowFileRemoteForTests?: boolean;
+    workerPollIntervalMs?: number;
   },
 ): Dispatcher {
   // Separate filename from 0.2.x repoId-keyed receipts so upgrades never fail schema validation.
@@ -207,6 +236,12 @@ export function registerDispatch(
   const now = options?.now ?? Date.now;
   const remoteTimeoutMs = options?.remoteTimeoutMs ?? CAPABILITY_TIMEOUT_MS;
   const createTimeoutMs = options?.createTimeoutMs ?? DEFAULT_CREATE_TIMEOUT_MS;
+  const repoProvisioner = createRepoProvisioner({
+    blocks,
+    transfer: options?.transfer,
+    allowFileRemoteForTests: options?.allowFileRemoteForTests,
+    workerPollIntervalMs: options?.workerPollIntervalMs,
+  });
   let dispatchQueue: Promise<unknown> = Promise.resolve();
   let storeQueue: Promise<unknown> = Promise.resolve();
 
@@ -237,12 +272,22 @@ export function registerDispatch(
     });
   }
 
+  function deleteReceipt(idempotencyKey: string): Promise<void> {
+    return serializeStore(async () => {
+      const store = (await readJsonStore(storePath, receiptStoreSchema)) ?? { version: 1, receipts: {} };
+      if (!Object.hasOwn(store.receipts, idempotencyKey)) return;
+      delete store.receipts[idempotencyKey];
+      await writeJsonStore(storePath, store, { compact: true });
+    });
+  }
+
   type DispatchResult = Awaited<ReturnType<Dispatcher["dispatch"]>>;
   type StatusResult = Awaited<ReturnType<Dispatcher["status"]>>;
   type StatusBase = {
     ok: true;
     idempotencyKey: string;
     targetServerId: string;
+    workspaceMode?: WorkspaceMode;
     project: string;
     taskId: string;
     attemptId: string;
@@ -266,6 +311,7 @@ export function registerDispatch(
       ok: true as const,
       idempotencyKey: receipt.idempotencyKey,
       targetServerId: receipt.targetServerId,
+      ...(receipt.workspaceMode ? { workspaceMode: receipt.workspaceMode } : {}),
       project: receipt.project,
       taskId: receipt.taskId,
       attemptId: receipt.attemptId,
@@ -321,19 +367,21 @@ export function registerDispatch(
       };
     }
     if (resolution.action === "reuse") {
-      try {
-        if (await blocks.isBlocked(resolution.receipt.targetServerId, [resolution.receipt.project, intent.cwd])) {
-          return {
-            done: true,
-            result: fail(
-              "PROJECT_BLOCKED",
-              "This project is blocked for plugin-initiated dispatch on the target host (host-level-guardrail).",
-              resolution.receipt,
-            ),
-          };
+      if (resolution.receipt.workspaceMode !== "ephemeral") {
+        try {
+          if (await blocks.isBlocked(resolution.receipt.targetServerId, [resolution.receipt.project, intent.cwd])) {
+            return {
+              done: true,
+              result: fail(
+                "PROJECT_BLOCKED",
+                "This project is blocked for plugin-initiated dispatch on the target host (host-level-guardrail).",
+                resolution.receipt,
+              ),
+            };
+          }
+        } catch {
+          return { done: true, result: fail("DISPATCH_CONFIG_INVALID", "Local blocklist configuration is invalid or unreadable.") };
         }
-      } catch {
-        return { done: true, result: fail("DISPATCH_CONFIG_INVALID", "Local blocklist configuration is invalid or unreadable.") };
       }
       return {
         done: true,
@@ -363,7 +411,10 @@ export function registerDispatch(
     let plan;
     try {
       plan = await routing!.plan({
-        project: intent.project,
+        ...(intent.workspaceMode ? { workspaceMode: intent.workspaceMode } : {}),
+        ...(intent.project ? { project: intent.project } : {}),
+        ...(intent.provisionRepo ? { provisionRepo: intent.provisionRepo } : {}),
+        ...(intent.provisionOptions ? { provisionOptions: intent.provisionOptions } : {}),
         ...(intent.routing ?? {}),
         ...(intent.provider ? { provider: intent.provider } : {}),
         ...(intent.model ? { model: intent.model } : {}),
@@ -412,15 +463,17 @@ export function registerDispatch(
     intent: DispatchIntent,
     paseo: PaseoApi,
   ): Promise<{ ok: true; targetServerId: string; isSelf: boolean; routeSummary: undefined } | { ok: false; result: DispatchResult }> {
-    try {
-      if (await blocks.isBlocked(intent.targetServerId, [intent.project, intent.cwd])) {
-        return {
-          ok: false,
-          result: fail("PROJECT_BLOCKED", "This project is blocked for plugin-initiated dispatch on the target host (host-level-guardrail)."),
-        };
+    if (intent.workspaceMode !== "ephemeral") {
+      try {
+        if (await blocks.isBlocked(intent.targetServerId, [intent.project, intent.cwd])) {
+          return {
+            ok: false,
+            result: fail("PROJECT_BLOCKED", "This project is blocked for plugin-initiated dispatch on the target host (host-level-guardrail)."),
+          };
+        }
+      } catch {
+        return { ok: false, result: fail("DISPATCH_CONFIG_INVALID", "Local blocklist configuration is invalid or unreadable.") };
       }
-    } catch {
-      return { ok: false, result: fail("DISPATCH_CONFIG_INVALID", "Local blocklist configuration is invalid or unreadable.") };
     }
     let directory;
     try {
@@ -471,7 +524,7 @@ export function registerDispatch(
     let freshPolicy;
     try {
       freshPolicy = await routing!.getPolicy();
-      if (await blocks.isBlocked(targetServerId, [intent.project])) {
+      if (intent.workspaceMode !== "ephemeral" && await blocks.isBlocked(targetServerId, [intent.project])) {
         return fail("PROJECT_BLOCKED", "This project is blocked for plugin-initiated dispatch on the selected host (host-level-guardrail).", undefined, routeSummary);
       }
     } catch {
@@ -511,10 +564,13 @@ export function registerDispatch(
     targetServerId: string,
     capabilities: Awaited<ReturnType<typeof readCapabilities>>,
     routeSummary: DispatchRouteSummary | undefined,
-  ): Promise<{ ok: true; cwd: string; workspaceKind: "worktree" | "directory" } | { ok: false; result: DispatchResult }> {
+  ): Promise<{ ok: true; cwd?: string; workspaceKind: "worktree" | "directory" | "managed_directory" } | { ok: false; result: DispatchResult }> {
+    if (intent.workspaceMode === "ephemeral") {
+      return { ok: true, workspaceKind: "managed_directory" };
+    }
     const liveProjects = capabilities.projects ?? [];
     if (!intent.cwd) {
-      const resolved = resolveTargetProject(intent.project, liveProjects);
+      const resolved = resolveTargetProject(intent.project!, liveProjects);
       if (!resolved.ok) return { ok: false, result: fail(resolved.errorCode, resolved.reason, undefined, routeSummary) };
       const blocked = await checkProjectBlockedFailClosed(
         targetServerId,
@@ -525,7 +581,7 @@ export function registerDispatch(
       return { ok: true, cwd: resolved.project.rootPath, workspaceKind: resolved.project.kind === "git" ? "worktree" : "directory" };
     }
     const matchedByCwd = matchProjectsByCwd(intent.cwd, liveProjects);
-    const resolvedByRef = resolveTargetProject(intent.project, liveProjects);
+    const resolvedByRef = resolveTargetProject(intent.project!, liveProjects);
     const allMatched = resolvedByRef.ok ? [...matchedByCwd, resolvedByRef.project] : matchedByCwd;
     const blockRefs = [intent.project, intent.cwd, ...allMatched.flatMap(p => [p.projectId, p.name, p.rootPath])];
     const blocked = await checkProjectBlockedFailClosed(targetServerId, blockRefs, routeSummary);
@@ -548,22 +604,56 @@ export function registerDispatch(
     return fail("DISPATCH_OUTCOME_UNKNOWN", message, unknown, ctx.routeSummary);
   }
 
+  async function archiveWorkspaceBestEffort(target: PaseoApi, workspace: PaseoWorkspaceHandle, workspaceId: string): Promise<void> {
+    try {
+      if (typeof workspace.archive === "function") {
+        await withRemoteTimeout(() => (workspace.archive as (opts?: unknown) => Promise<unknown>)({ force: true }), remoteTimeoutMs);
+        return;
+      }
+      if (typeof target.workspaces?.archive === "function") {
+        await withRemoteTimeout(() => target.workspaces.archive(workspaceId), remoteTimeoutMs);
+      }
+    } catch {
+      // Best-effort cleanup of unobservable projectless workspace.
+    }
+  }
+
+  async function verifyProjectlessAgentVisible(target: PaseoApi, agentId: string): Promise<boolean> {
+    if (typeof target.agents?.ref !== "function") return true;
+    try {
+      const handle = target.agents.ref(agentId);
+      if (typeof handle?.refresh !== "function") return true;
+      const refreshed = await withRemoteTimeout(() => handle.refresh(), remoteTimeoutMs);
+      return Boolean(refreshed?.agent ?? handle.current?.());
+    } catch {
+      return false;
+    }
+  }
+
   async function createRemoteWorkspace(
     target: PaseoApi,
     ctx: LaunchCtx,
-    targetCwd: string,
-    workspaceKind: "worktree" | "directory",
+    targetCwd: string | undefined,
+    workspaceKind: "worktree" | "directory" | "managed_directory",
   ): Promise<{ ok: true; workspace: PaseoWorkspaceHandle; workspaceId: string } | { ok: false; result: DispatchResult }> {
     let workspace: PaseoWorkspaceHandle;
     try {
       workspace = await withRemoteTimeout(
         () => target.workspaces.create({
-          source: workspaceKind === "worktree" ? { kind: "worktree", cwd: targetCwd } : { kind: "directory", path: targetCwd },
+          source: buildWorkspaceCreateSource(workspaceKind, targetCwd),
           idempotencyKey: ctx.intent.idempotencyKey,
+          ...(workspaceKind === "managed_directory" ? { title: ctx.intent.title ?? ctx.agentLabel } : {}),
         }),
         createTimeoutMs,
       );
-    } catch {
+    } catch (err) {
+      if (workspaceKind === "managed_directory" && isProjectlessUnsupportedError(err)) {
+        await deleteReceipt(ctx.intent.idempotencyKey).catch(() => {});
+        return {
+          ok: false,
+          result: fail("PROJECTLESS_UNSUPPORTED", "Target Paseo host does not support projectless managed_directory workspaces.", undefined, ctx.routeSummary),
+        };
+      }
       return { ok: false, result: await saveUnknownReceipt(ctx, "Workspace creation outcome could not be confirmed.") };
     }
     const workspaceId = validId(workspace?.id) ? workspace.id : undefined;
@@ -603,8 +693,8 @@ export function registerDispatch(
   async function launchWorkspaceAndAgent(
     target: PaseoApi,
     ctx: LaunchCtx,
-    targetCwd: string,
-    workspaceKind: "worktree" | "directory",
+    targetCwd: string | undefined,
+    workspaceKind: "worktree" | "directory" | "managed_directory",
     agentOptions: Extract<ReturnType<typeof mapPaseoAgentCreateOptions>, { ok: true }>["options"],
     state: { pendingSaved: boolean },
   ): Promise<DispatchResult> {
@@ -622,6 +712,12 @@ export function registerDispatch(
     const agentRes = await createRemoteAgent(target, wsRes.workspace, agentOptions, ctx, pending.workspaceId!);
     if (!agentRes.ok) return agentRes.result;
 
+    if (workspaceKind === "managed_directory" && !(await verifyProjectlessAgentVisible(target, agentRes.agentId))) {
+      await archiveWorkspaceBestEffort(target, wsRes.workspace, wsRes.workspaceId);
+      await deleteReceipt(ctx.intent.idempotencyKey).catch(() => {});
+      return fail("PROJECTLESS_UNSUPPORTED", "Target Paseo runtime hides projectless workspaces from plugins; update Paseo to enable projectless_workspaces.", undefined, ctx.routeSummary);
+    }
+
     const confirmed = await saveReceipt(makeReceipt(ctx.intent, ctx.targetServerId, ctx.selectionMode, ctx.digest, "confirmed", ctx.createdAt, now(), { workspaceId: wsRes.workspaceId, agentId: agentRes.agentId, agentLabel: ctx.agentLabel }));
     return {
       ok: true as const,
@@ -632,7 +728,138 @@ export function registerDispatch(
     };
   }
 
+  function annotateProvisionSummary(
+    base: DispatchRouteSummary | undefined,
+    selectionMode: DispatchSelectionMode,
+    targetServerId: string,
+    prep: Extract<RepoProvisionPrepareResult, { ok: true }>,
+  ): DispatchRouteSummary {
+    return {
+      ...(base ?? {
+        selectionMode,
+        selectedServerId: targetServerId,
+        candidatesCount: 1,
+        eligibleCount: 1,
+      }),
+      provisioned: true,
+      provisionStrategy: prep.strategy,
+      registeredAsProject: prep.registeredAsProject,
+    };
+  }
+
+  async function readTargetHostPolicySafe(targetServerId: string): Promise<HostRoutingPolicy | undefined> {
+    if (!routing) return undefined;
+    try {
+      const policy = await routing.getPolicy();
+      return Object.hasOwn(policy.hostsByServerId, targetServerId) ? policy.hostsByServerId[targetServerId] : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async function launchProvisionedManagedWorkspace(
+    target: PaseoApi,
+    targetIsSelf: boolean,
+    ctx: LaunchCtx,
+    prep: Extract<RepoProvisionPrepareResult, { ok: true; mode: "managed_cache" }>,
+    capabilities: Awaited<ReturnType<typeof readCapabilities>>,
+    state: { pendingSaved: boolean },
+  ): Promise<DispatchResult> {
+    try {
+      await saveReceipt(makeReceipt(ctx.intent, ctx.targetServerId, ctx.selectionMode, ctx.digest, "pending", ctx.createdAt, now(), { agentLabel: ctx.agentLabel }));
+      state.pendingSaved = true;
+    } catch {
+      return fail("DISPATCH_CONFIG_INVALID", "Local dispatch receipt store could not be updated.", undefined, ctx.routeSummary);
+    }
+
+    const wsRes = await createRemoteWorkspace(target, ctx, undefined, "managed_directory");
+    if (!wsRes.ok) return wsRes.result;
+    const wsDir = wsRes.workspace.directory ?? wsRes.workspace.current?.()?.workspaceDirectory;
+    if (!wsDir) {
+      await archiveWorkspaceBestEffort(target, wsRes.workspace, wsRes.workspaceId);
+      await deleteReceipt(ctx.intent.idempotencyKey).catch(() => {});
+      return fail("REPO_PROVISION_FAILED", "Managed directory workspace missing filesystem path.", undefined, ctx.routeSummary);
+    }
+
+    const checkout = await repoProvisioner.checkoutManagedWorkspace({
+      target,
+      targetIsSelf,
+      repoKey: prep.repoKey,
+      workspaceDir: wsDir,
+      targetSha: prep.targetSha,
+      attemptSlug: ctx.intent.attemptId,
+      originUrl: prep.originUrl,
+    });
+    if (!checkout.ok) {
+      await archiveWorkspaceBestEffort(target, wsRes.workspace, wsRes.workspaceId);
+      await deleteReceipt(ctx.intent.idempotencyKey).catch(() => {});
+      return fail(checkout.errorCode, checkout.reason, undefined, ctx.routeSummary);
+    }
+
+    const mapped = mapPaseoAgentCreateOptions({ cwd: wsDir, intent: ctx.intent, capabilities, agentLabel: ctx.agentLabel });
+    if (!mapped.ok) {
+      await archiveWorkspaceBestEffort(target, wsRes.workspace, wsRes.workspaceId);
+      await deleteReceipt(ctx.intent.idempotencyKey).catch(() => {});
+      return fail(mapped.errorCode, mapped.reason, undefined, ctx.routeSummary);
+    }
+
+    const pending = await saveReceipt(makeReceipt(ctx.intent, ctx.targetServerId, ctx.selectionMode, ctx.digest, "pending", ctx.createdAt, now(), { workspaceId: wsRes.workspaceId, agentLabel: ctx.agentLabel }));
+    const agentRes = await createRemoteAgent(target, wsRes.workspace, mapped.options, ctx, pending.workspaceId!);
+    if (!agentRes.ok) return agentRes.result;
+
+    if (!(await verifyProjectlessAgentVisible(target, agentRes.agentId))) {
+      await archiveWorkspaceBestEffort(target, wsRes.workspace, wsRes.workspaceId);
+      await deleteReceipt(ctx.intent.idempotencyKey).catch(() => {});
+      return fail("PROJECTLESS_UNSUPPORTED", "Target Paseo runtime hides projectless workspaces from plugins; update Paseo to enable projectless_workspaces.", undefined, ctx.routeSummary);
+    }
+
+    const confirmed = await saveReceipt(makeReceipt(ctx.intent, ctx.targetServerId, ctx.selectionMode, ctx.digest, "confirmed", ctx.createdAt, now(), { workspaceId: wsRes.workspaceId, agentId: agentRes.agentId, agentLabel: ctx.agentLabel }));
+    return {
+      ok: true as const,
+      reused: false,
+      trustBoundary: "host-level-guardrail" as const,
+      receipt: confirmed,
+      ...(ctx.routeSummary ? { routeSummary: ctx.routeSummary } : {}),
+    };
+  }
+
+  async function executeProvisionedDispatch(
+    paseo: PaseoApi,
+    target: PaseoApi,
+    isSelf: boolean,
+    ctx: LaunchCtx,
+    capabilities: Awaited<ReturnType<typeof readCapabilities>>,
+    launchState: { pendingSaved: boolean },
+  ): Promise<DispatchResult> {
+    if (!matchesProviderCapability(capabilities, ctx.intent)) {
+      return fail("CAPABILITY_UNAVAILABLE", "Target host lacks a ready provider/model/mode matching this dispatch.", undefined, ctx.routeSummary);
+    }
+    const targetHostPolicy = await readTargetHostPolicySafe(ctx.targetServerId);
+    const prep = await repoProvisioner.prepareTarget({
+      paseo,
+      target,
+      targetServerId: ctx.targetServerId,
+      targetIsSelf: isSelf,
+      project: ctx.intent.project!,
+      provisionRepo: ctx.intent.provisionRepo as Exclude<typeof ctx.intent.provisionRepo, undefined | "never">,
+      provisionOptions: ctx.intent.provisionOptions,
+      targetHostPolicy,
+    });
+    if (!prep.ok) return fail(prep.errorCode, prep.reason, undefined, ctx.routeSummary);
+    const provCtx: LaunchCtx = {
+      ...ctx,
+      routeSummary: annotateProvisionSummary(ctx.routeSummary, ctx.selectionMode, ctx.targetServerId, prep),
+    };
+    if (prep.mode === "managed_cache") {
+      return launchProvisionedManagedWorkspace(target, isSelf, provCtx, prep, capabilities, launchState);
+    }
+    const mapped = mapPaseoAgentCreateOptions({ cwd: prep.targetPath, intent: provCtx.intent, capabilities, agentLabel: provCtx.agentLabel });
+    if (!mapped.ok) return fail(mapped.errorCode, mapped.reason, undefined, provCtx.routeSummary);
+    return launchWorkspaceAndAgent(target, provCtx, prep.targetPath, "worktree", mapped.options, launchState);
+  }
+
   async function executeDispatchOnHandle(
+    paseo: PaseoApi,
     target: PaseoApi,
     isSelf: boolean,
     isAuto: boolean,
@@ -648,7 +875,17 @@ export function registerDispatch(
     }
     const capabilities = await withRemoteTimeout(isCancelled => readCapabilities(target, isSelf, isCancelled), remoteTimeoutMs);
     const cwdRes = await resolveTargetCwdAndKind(ctx.intent, ctx.targetServerId, capabilities, ctx.routeSummary);
-    if (!cwdRes.ok) return cwdRes.result;
+    if (!cwdRes.ok) {
+      const shouldProvision =
+        cwdRes.result.ok === false &&
+        cwdRes.result.errorCode === "PROJECT_NOT_FOUND" &&
+        ctx.intent.provisionRepo !== undefined &&
+        ctx.intent.provisionRepo !== "never";
+      if (shouldProvision) {
+        return executeProvisionedDispatch(paseo, target, isSelf, ctx, capabilities, launchState);
+      }
+      return cwdRes.result;
+    }
     const mapped = mapPaseoAgentCreateOptions({ cwd: cwdRes.cwd, intent: ctx.intent, capabilities, agentLabel: ctx.agentLabel });
     if (!mapped.ok) return fail(mapped.errorCode, mapped.reason, undefined, ctx.routeSummary);
     return launchWorkspaceAndAgent(target, ctx, cwdRes.cwd, cwdRes.workspaceKind, mapped.options, launchState);
@@ -693,7 +930,7 @@ export function registerDispatch(
 
     try {
       const target = targetRes.isSelf ? paseo : (remote = await openRemoteClient(paseo, targetRes.targetServerId, remoteTimeoutMs));
-      return await executeDispatchOnHandle(target, targetRes.isSelf, isAuto, ctx, launchState);
+      return await executeDispatchOnHandle(paseo, target, targetRes.isSelf, isAuto, ctx, launchState);
     } catch {
       const errorCode = launchState.pendingSaved ? "DISPATCH_OUTCOME_UNKNOWN" : "NODE_OFFLINE";
       const message = launchState.pendingSaved

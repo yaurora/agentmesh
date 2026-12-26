@@ -9,6 +9,34 @@ import {
 
 const projectRefSchema = z.string().trim().min(1).max(256);
 const selectorSchema = z.string().regex(/^[\w.-]{1,64}$/);
+const CONTROLS_RE = /\p{Cc}/u;
+const TRAVERSAL_RE = /(?:^|[\\/])\.\.(?:$|[\\/])/;
+
+export const reposRootSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(512)
+  .refine(v => !CONTROLS_RE.test(v) && !v.startsWith("-") && !TRAVERSAL_RE.test(v), "Invalid reposRoot path.");
+
+export const repoProvisionModeSchema = z.enum(["never", "bundle", "clone", "auto"]);
+export type RepoProvisionMode = z.infer<typeof repoProvisionModeSchema>;
+
+export const repoProvisionStrategySchema = z.enum(["bundle", "bundle-incremental", "clone"]);
+export type RepoProvisionStrategy = z.infer<typeof repoProvisionStrategySchema>;
+
+export const gitRefSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9._/@^~-]{1,128}$/)
+  .refine(v => !v.startsWith("-") && !v.includes("..") && !v.includes("@{"), "Invalid git ref.");
+
+export const repoProvisionOptionsSchema = z.strictObject({
+  ref: gitRefSchema.optional(),
+  registerAsProject: z.boolean().optional(),
+  sourceServerId: serverIdSchema.optional(),
+  maxBundleBytes: z.number().int().min(1024 * 1024).max(2_147_483_648).optional(),
+});
+export type RepoProvisionOptions = z.infer<typeof repoProvisionOptionsSchema>;
 
 export const hostRoleSchema = z.enum(["coordinator", "worker", "reserved"]);
 export const hostOsSchema = z.enum(["darwin", "win32", "linux"]);
@@ -25,6 +53,8 @@ export const hostRoutingPolicySchema = z.strictObject({
   maxConcurrent: z.number().int().min(0).max(32).optional(),
   drain: z.boolean().optional(),
   tags: z.array(nodeTagSchema).max(12).optional(),
+  reposRoot: reposRootSchema.optional(),
+  registerProvisionedRepos: z.boolean().optional(),
 });
 export type HostRoutingPolicy = z.infer<typeof hostRoutingPolicySchema>;
 
@@ -50,6 +80,8 @@ export const hostRoutingPatchSchema = z.strictObject({
   maxConcurrent: z.number().int().min(0).max(32).nullable().optional(),
   drain: z.boolean().nullable().optional(),
   tags: z.array(nodeTagSchema).max(12).optional(),
+  reposRoot: reposRootSchema.nullable().optional(),
+  registerProvisionedRepos: z.boolean().nullable().optional(),
 });
 export type HostRoutingPatch = z.infer<typeof hostRoutingPatchSchema>;
 
@@ -87,7 +119,11 @@ export const routingPolicyRpc = defineRpc({
 export const routeExecutionHintSchema = z.enum(["local", "offload", "any"]);
 export type RouteExecutionHint = z.infer<typeof routeExecutionHintSchema>;
 
+export const workspaceModeSchema = z.enum(["project", "ephemeral"]);
+export type WorkspaceMode = z.infer<typeof workspaceModeSchema>;
+
 export const routePlanInputSchema = z.strictObject({
+  workspaceMode: workspaceModeSchema.optional(),
   project: projectRefSchema.optional(),
   executionHint: routeExecutionHintSchema.optional(),
   requiresLocalState: z.boolean().optional(),
@@ -101,6 +137,19 @@ export const routePlanInputSchema = z.strictObject({
   modeId: selectorSchema.optional(),
   allowSelfDispatch: z.boolean().optional(),
   excludeServerIds: z.array(serverIdSchema).max(32).optional(),
+  provisionRepo: repoProvisionModeSchema.optional(),
+  provisionOptions: repoProvisionOptionsSchema.optional(),
+}).superRefine((val, ctx) => {
+  if (val.workspaceMode === "ephemeral" && val.project !== undefined) {
+    ctx.addIssue({ code: "custom", path: ["project"], message: "project must be omitted when workspaceMode is 'ephemeral'." });
+  }
+  const prov = val.provisionRepo ?? "never";
+  if (val.workspaceMode === "ephemeral" && prov !== "never") {
+    ctx.addIssue({ code: "custom", path: ["provisionRepo"], message: "provisionRepo cannot be combined with workspaceMode: 'ephemeral'." });
+  }
+  if (prov === "never" && val.provisionOptions !== undefined) {
+    ctx.addIssue({ code: "custom", path: ["provisionOptions"], message: "provisionOptions requires provisionRepo other than 'never'." });
+  }
 });
 export type RoutePlanInput = z.infer<typeof routePlanInputSchema>;
 
@@ -122,6 +171,7 @@ export const routeDisqualificationCodeSchema = z.enum([
   "AT_CAPACITY",
   "SELF_DISPATCH_DISABLED",
   "HOST_EXCLUDED",
+  "PROJECTLESS_UNSUPPORTED",
 ]);
 export type RouteDisqualificationCode = z.infer<typeof routeDisqualificationCodeSchema>;
 
@@ -129,7 +179,7 @@ export const routeCandidateEvaluationSchema = z.strictObject({
   serverId: serverIdSchema,
   hostName: z.string().min(1).max(80),
   eligible: z.boolean(),
-  disqualifications: z.array(routeDisqualificationCodeSchema).max(17),
+  disqualifications: z.array(routeDisqualificationCodeSchema).max(20),
   effectiveRole: hostRoleSchema,
   effectiveOs: hostOsSchema.optional(),
   effectiveArch: hostArchSchema.optional(),
@@ -140,6 +190,7 @@ export const routeCandidateEvaluationSchema = z.strictObject({
   projectAffinityRank: z.number().int().nonnegative().optional(),
   preferredTagMatches: z.number().int().nonnegative(),
   resolvedProject: paseoProjectSummarySchema.optional(),
+  requiresRepoProvision: z.boolean().optional(),
 });
 export type RouteCandidateEvaluation = z.infer<typeof routeCandidateEvaluationSchema>;
 
@@ -156,7 +207,7 @@ export const routePlanOutputSchema = z.discriminatedUnion("action", [
     selectedServerId: serverIdSchema,
     selectedHostName: z.string().min(1).max(80),
     isSelf: z.boolean(),
-    resolvedProject: paseoProjectSummarySchema,
+    resolvedProject: paseoProjectSummarySchema.optional(),
     matchedRules: z.array(z.string().min(1).max(160)).max(16),
     trustBoundary: z.literal("coordinator-local-policy"),
     candidates: z.array(routeCandidateEvaluationSchema).max(256),

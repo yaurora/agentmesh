@@ -405,3 +405,139 @@ test("Ticket 06: executionHint local with explicit targetServerId evaluates Stag
     assert.equal(pinnedSelfDrain.reasonCode, "EXPLICIT_TARGET_UNAVAILABLE");
   }
 });
+
+test("EP-2: workspaceMode ephemeral plans without project, skips project blocklist, and enforces host capacity/drain/OS constraints", () => {
+  const { nodes, policy, load } = baseFleet();
+  // Remove all projects from srv_win so it would normally fail PROJECT_NOT_FOUND
+  const projectlessNodes = nodes.map(n =>
+    n.serverId === "srv_win"
+      ? { ...n, capabilities: { ...n.capabilities!, projectCount: 0, projects: [] } }
+      : n,
+  );
+  const res = planRoute({
+    request: { workspaceMode: "ephemeral", requiredOs: "win32" },
+    selfServerId: "srv_mbp",
+    nodes: projectlessNodes,
+    policy,
+    loadByServerId: load,
+    blockedProjects: [{ serverId: "srv_win", project: "agentmesh" }],
+  });
+  assert.equal(res.action, "dispatch");
+  if (res.action === "dispatch") {
+    assert.equal(res.selectedServerId, "srv_win");
+    assert.equal(res.resolvedProject, undefined);
+    assert.ok(res.matchedRules.some(r => /ephemeral/i.test(r)));
+  }
+
+  // Reject combining workspaceMode: "ephemeral" with a project reference
+  assert.throws(() =>
+    planRoute({
+      request: { workspaceMode: "ephemeral", project: "agentmesh" },
+      selfServerId: "srv_mbp",
+      nodes: projectlessNodes,
+      policy,
+      loadByServerId: load,
+    }),
+  );
+});
+
+test("RP-1/RP-2: provisionRepo never keeps PROJECT_NOT_FOUND; bundle keeps missing-project hosts eligible but strictly prefers existing project hosts", () => {
+  const { nodes, policy, load } = baseFleet();
+  // Remove agentmesh from srv_win only; srv_maca and srv_mbp still have it.
+  const winMissing = nodes.map(n =>
+    n.serverId === "srv_win"
+      ? { ...n, capabilities: { ...n.capabilities!, projectCount: 0, projects: [] } }
+      : n,
+  );
+
+  // RP-1: default ("never") disqualifies srv_win with PROJECT_NOT_FOUND.
+  const neverWin = planRoute({
+    request: { project: "agentmesh", requiredOs: "win32" },
+    selfServerId: "srv_mbp",
+    nodes: winMissing,
+    policy,
+    loadByServerId: load,
+  });
+  assert.equal(neverWin.action, "blocked");
+  const winCandNever = neverWin.candidates.find(c => c.serverId === "srv_win");
+  assert.ok(winCandNever?.disqualifications.includes("PROJECT_NOT_FOUND"));
+
+  // RP-2a: provisionRepo: "bundle" with requiredOs: "win32" selects srv_win with requiresRepoProvision: true.
+  const bundleWin = planRoute({
+    request: { project: "agentmesh", requiredOs: "win32", provisionRepo: "bundle" },
+    selfServerId: "srv_mbp",
+    nodes: winMissing,
+    policy,
+    loadByServerId: load,
+  });
+  assert.equal(bundleWin.action, "dispatch");
+  if (bundleWin.action === "dispatch") {
+    assert.equal(bundleWin.selectedServerId, "srv_win");
+    assert.equal(bundleWin.resolvedProject, undefined);
+    assert.ok(bundleWin.matchedRules.some(r => /Provision repo \(bundle\)/i.test(r)));
+    const winCand = bundleWin.candidates.find(c => c.serverId === "srv_win");
+    assert.equal(winCand?.requiresRepoProvision, true);
+  }
+
+  // RP-2b: Even if srv_win has higher project affinity or lower load, a host that ALREADY has the project ranks strictly ahead.
+  const policyWithAff = {
+    ...policy,
+    projectAffinity: { agentmesh: ["srv_win", "srv_maca"] },
+    hostsByServerId: {
+      ...policy.hostsByServerId,
+      srv_win: { ...policy.hostsByServerId.srv_win, reposRoot: "C:\\repo", registerProvisionedRepos: true },
+    },
+  };
+  const preferExisting = planRoute({
+    request: { project: "agentmesh", provisionRepo: "bundle" },
+    selfServerId: "srv_mbp",
+    nodes: winMissing,
+    policy: policyWithAff,
+    loadByServerId: new Map([...load.entries(), ["srv_maca", { serverId: "srv_maca", activeCount: 2, runningCount: 2, waitingPermissionCount: 0, hasMore: false, unavailable: false }]]),
+  });
+  assert.equal(preferExisting.action, "dispatch");
+  if (preferExisting.action === "dispatch") {
+    assert.equal(preferExisting.selectedServerId, "srv_maca");
+    const winCand = preferExisting.candidates.find(c => c.serverId === "srv_win");
+    assert.equal(winCand?.eligible, true);
+    assert.equal(winCand?.requiresRepoProvision, true);
+  }
+
+  // RP-7: blocks.json (matched via project or sourceProjectRefs) blocks provisioning on target host.
+  const blockedWin = planRoute({
+    request: { project: "prj_am", requiredOs: "win32", provisionRepo: "bundle" },
+    selfServerId: "srv_mbp",
+    nodes: winMissing,
+    policy,
+    loadByServerId: load,
+    blockedProjects: [{ serverId: "srv_win", project: "agentmesh" }],
+    sourceProjectRefs: ["prj_am", "agentmesh"],
+  });
+  assert.equal(blockedWin.action, "blocked");
+  assert.ok(blockedWin.candidates.find(c => c.serverId === "srv_win")?.disqualifications.includes("PROJECT_BLOCKED"));
+
+  // Reject invalid combinations.
+  assert.throws(() =>
+    planRoute({
+      request: { workspaceMode: "ephemeral", provisionRepo: "bundle" },
+      selfServerId: "srv_mbp",
+      nodes: winMissing,
+      policy,
+      loadByServerId: load,
+    }),
+  );
+  assert.throws(() =>
+    planRoute({
+      request: { project: "agentmesh", provisionRepo: "never", provisionOptions: { registerAsProject: true } },
+      selfServerId: "srv_mbp",
+      nodes: winMissing,
+      policy,
+      loadByServerId: load,
+    }),
+  );
+
+  // Host policy round-trips reposRoot and registerProvisionedRepos.
+  const normalized = normalizeRoutingPolicyStore(policyWithAff);
+  assert.equal(normalized.hostsByServerId.srv_win?.reposRoot, "C:\\repo");
+  assert.equal(normalized.hostsByServerId.srv_win?.registerProvisionedRepos, true);
+});

@@ -372,3 +372,34 @@ test("Ticket 08: long taskIds stay collision-free, canonical spec+policy compari
     ["srv_user"],
   );
 });
+
+test("EP-5 core: failoverTaskSpecSchema enforces ephemeral vs project mutual exclusion and canonical equality", () => {
+  const t0 = 1_000_000;
+  const ep = createFailoverTask(
+    { taskId: "t-ep-1", spec: { workspaceMode: "ephemeral", prompt: "Inspect host" } },
+    t0,
+  );
+  assert.equal(ep.spec.workspaceMode, "ephemeral");
+  assert.equal(ep.spec.project, undefined);
+  assert.equal(
+    areFailoverSubmitInputsEqual(ep, { spec: { workspaceMode: "ephemeral", prompt: "Inspect host" } }),
+    true,
+  );
+  assert.throws(() => createFailoverTask({
+    taskId: "t-ep-bad",
+    spec: { workspaceMode: "ephemeral", project: "agentmesh", prompt: "Bad" },
+  }, t0));
+  assert.throws(() => createFailoverTask({
+    taskId: "t-proj-bad",
+    spec: { prompt: "Missing project" },
+  }, t0));
+
+  const proj = createFailoverTask(
+    { taskId: "t-proj-1", spec: { project: "agentmesh", prompt: "Build" } },
+    t0,
+  );
+  assert.equal(
+    areFailoverSubmitInputsEqual(proj, { spec: { workspaceMode: "project", project: "agentmesh", prompt: "Build" } }),
+    true,
+  );
+});

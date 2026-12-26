@@ -43,6 +43,7 @@ export {
 } from "./paseo-nodes.js";
 export { analyzeMeshTopology } from "./topology.js";
 export {
+  EPHEMERAL_PROJECT_SENTINEL,
   checkTargetRoute,
   computeDispatchDigest,
   dispatchErrorCodeSchema,
@@ -60,12 +61,33 @@ export {
   resolveTargetProject,
   sanitizeDispatchErrorText,
   validateDispatchIntentConstraints,
+  workspaceModeSchema,
   type DispatchErrorCode,
   type DispatchIntent,
   type DispatchReceipt,
   type DispatchRoutingConstraints,
   type DispatchSelectionMode,
+  type WorkspaceMode,
 } from "./dispatch.js";
+export {
+  DEFAULT_MAX_BUNDLE_BYTES,
+  DEFAULT_REPO_CACHE_MAX_BYTES,
+  MAX_BUNDLE_BYTES_LIMIT,
+  MIN_BUNDLE_BYTES_LIMIT,
+  computeRepoKey,
+  gitRefSchema,
+  repoProvisionModeSchema,
+  repoProvisionOptionsSchema,
+  repoProvisionStrategySchema,
+  reposRootSchema,
+  sanitizeGitRemoteUrl,
+  sanitizeRepoFolderName,
+  sanitizeRepoSlug,
+  validateReposRoot,
+  type RepoProvisionMode,
+  type RepoProvisionOptions,
+  type RepoProvisionStrategy,
+} from "./repo-provision.js";
 export {
   DEFAULT_ROUTING_POLICY_DEFAULTS,
   emptyRoutingPolicyStore,

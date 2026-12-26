@@ -8,6 +8,10 @@ import {
   type PaseoNodeEntry,
   type PaseoProjectSummary,
 } from "./paseo-nodes.js";
+import {
+  repoProvisionModeSchema,
+  repoProvisionOptionsSchema,
+} from "./repo-provision.js";
 
 export const dispatchErrorCodeSchema = z.enum([
   "NODE_OFFLINE",
@@ -25,8 +29,17 @@ export const dispatchErrorCodeSchema = z.enum([
   "ROUTE_BLOCKED",
   "ROUTE_LOAD_UNAVAILABLE",
   "ROUTE_CAPACITY_CHANGED",
+  "PROJECTLESS_UNSUPPORTED",
+  "REPO_SOURCE_NOT_FOUND",
+  "REPO_BUNDLE_TOO_LARGE",
+  "REPO_PROVISION_FAILED",
+  "REPO_PATH_CONFLICT",
 ]);
 export type DispatchErrorCode = z.infer<typeof dispatchErrorCodeSchema>;
+
+export const workspaceModeSchema = z.enum(["project", "ephemeral"]);
+export type WorkspaceMode = z.infer<typeof workspaceModeSchema>;
+export const EPHEMERAL_PROJECT_SENTINEL = "__ephemeral__" as const;
 
 export const dispatchSelectionModeSchema = z.enum(["explicit", "auto"]);
 export type DispatchSelectionMode = z.infer<typeof dispatchSelectionModeSchema>;
@@ -90,7 +103,8 @@ const receiptIdentityShape = {
 
 const intentIdentityShape = {
   targetServerId: dispatchTargetServerIdSchema,
-  project: projectRefSchema,
+  workspaceMode: workspaceModeSchema.optional(),
+  project: projectRefSchema.optional(),
   taskId: idSchema,
   attemptId: idSchema,
   idempotencyKey: idSchema,
@@ -107,12 +121,68 @@ export const dispatchIntentSchema = z.strictObject({
   title: z.string().min(1).max(160).optional(),
   cwd: z.string().min(1).max(1024).refine(p => p === p.trim() && !CONTROLS_RE.test(p)).optional(),
   routing: dispatchRoutingConstraintsSchema.optional(),
+  provisionRepo: repoProvisionModeSchema.optional(),
+  provisionOptions: repoProvisionOptionsSchema.optional(),
 });
 export type DispatchIntent = z.infer<typeof dispatchIntentSchema>;
+
+function validateWorkspaceModeConstraints(intent: DispatchIntent):
+  | { ok: true }
+  | { ok: false; errorCode: "DISPATCH_CONFIG_INVALID"; reason: string } {
+  const mode: WorkspaceMode = intent.workspaceMode ?? "project";
+  if (mode === "ephemeral") {
+    if (intent.project !== undefined) {
+      return { ok: false, errorCode: "DISPATCH_CONFIG_INVALID", reason: "Project must be omitted when workspaceMode is 'ephemeral'." };
+    }
+    if (intent.cwd !== undefined) {
+      return { ok: false, errorCode: "DISPATCH_CONFIG_INVALID", reason: "Explicit cwd must be omitted when workspaceMode is 'ephemeral'." };
+    }
+    return { ok: true };
+  }
+  if (!intent.project) {
+    return { ok: false, errorCode: "DISPATCH_CONFIG_INVALID", reason: "A project reference is required when workspaceMode is 'project'." };
+  }
+  return { ok: true };
+}
+
+function validateProvisionConstraints(intent: DispatchIntent):
+  | { ok: true }
+  | { ok: false; errorCode: "DISPATCH_CONFIG_INVALID"; reason: string } {
+  const mode = intent.provisionRepo ?? "never";
+  if (mode === "never") {
+    if (intent.provisionOptions !== undefined) {
+      return {
+        ok: false,
+        errorCode: "DISPATCH_CONFIG_INVALID",
+        reason: "provisionOptions requires provisionRepo to be 'bundle', 'clone', or 'auto'.",
+      };
+    }
+    return { ok: true };
+  }
+  if ((intent.workspaceMode ?? "project") === "ephemeral") {
+    return {
+      ok: false,
+      errorCode: "DISPATCH_CONFIG_INVALID",
+      reason: "provisionRepo cannot be combined with workspaceMode: 'ephemeral'.",
+    };
+  }
+  if (intent.cwd !== undefined) {
+    return {
+      ok: false,
+      errorCode: "DISPATCH_CONFIG_INVALID",
+      reason: "provisionRepo cannot be combined with explicit cwd.",
+    };
+  }
+  return { ok: true };
+}
 
 export function validateDispatchIntentConstraints(intent: DispatchIntent):
   | { ok: true }
   | { ok: false; errorCode: "DISPATCH_CONFIG_INVALID"; reason: string } {
+  const modeCheck = validateWorkspaceModeConstraints(intent);
+  if (!modeCheck.ok) return modeCheck;
+  const provCheck = validateProvisionConstraints(intent);
+  if (!provCheck.ok) return provCheck;
   if (intent.targetServerId === "auto" && intent.cwd !== undefined) {
     return {
       ok: false,
@@ -132,7 +202,14 @@ export function validateDispatchIntentConstraints(intent: DispatchIntent):
 
 export function computeDispatchDigest(intent: DispatchIntent): string {
   const parsed = dispatchIntentSchema.parse(intent);
-  return sha256Hex(parsed);
+  const { workspaceMode, provisionRepo, provisionOptions, ...rest } = parsed;
+  const normalized: Record<string, unknown> = { ...rest };
+  if (workspaceMode === "ephemeral") normalized.workspaceMode = workspaceMode;
+  if (provisionRepo && provisionRepo !== "never") {
+    normalized.provisionRepo = provisionRepo;
+    if (provisionOptions !== undefined) normalized.provisionOptions = provisionOptions;
+  }
+  return sha256Hex(normalized);
 }
 
 export function formatAgentLabel(role: string | undefined, hex4 = randomBytes(2).toString("hex")): string {
@@ -162,6 +239,7 @@ export const dispatchReceiptStatusSchema = z.enum(["pending", "confirmed", "unkn
 const storedReceiptSchema = z.strictObject({
   ...receiptIdentityShape,
   selectionMode: dispatchSelectionModeSchema.optional(),
+  workspaceMode: workspaceModeSchema.optional(),
   normalizedConfigDigest: z.string().regex(/^[a-f0-9]{64}$/),
   status: dispatchReceiptStatusSchema,
   workspaceId: idSchema.optional(),
@@ -177,22 +255,36 @@ export const dispatchReceiptSchema = storedReceiptSchema.refine(
 );
 export type DispatchReceipt = z.infer<typeof dispatchReceiptSchema>;
 
+function isReceiptIdentityMatch(
+  intent: DispatchIntent,
+  existing: DispatchReceipt,
+  digest: string,
+): boolean {
+  const existingMode: DispatchSelectionMode = existing.selectionMode ?? "explicit";
+  const intentMode: DispatchSelectionMode = intent.targetServerId === "auto" ? "auto" : "explicit";
+  const existingWorkspaceMode: WorkspaceMode = existing.workspaceMode ?? "project";
+  const intentWorkspaceMode: WorkspaceMode = intent.workspaceMode ?? "project";
+  const expectedProject = intentWorkspaceMode === "ephemeral" ? EPHEMERAL_PROJECT_SENTINEL : intent.project;
+  return (
+    existingMode === intentMode &&
+    existingWorkspaceMode === intentWorkspaceMode &&
+    existing.normalizedConfigDigest === digest &&
+    existing.project === expectedProject &&
+    existing.taskId === intent.taskId &&
+    existing.attemptId === intent.attemptId &&
+    existing.idempotencyKey === intent.idempotencyKey &&
+    (existingMode !== "explicit" || existing.targetServerId === intent.targetServerId)
+  );
+}
+
 /** Resolve a retry against a stored receipt before creating any remote workspace or agent. */
 export function resolveDispatchReceipt(intent: DispatchIntent, existing: DispatchReceipt | undefined) {
   const digest = computeDispatchDigest(intent);
   if (existing === undefined) return { action: "create", digest } as const;
   storedReceiptSchema.parse(existing);
-  const existingMode: DispatchSelectionMode = existing.selectionMode ?? "explicit";
-  const intentMode: DispatchSelectionMode = intent.targetServerId === "auto" ? "auto" : "explicit";
-  const mismatch =
-    existingMode !== intentMode ||
-    existing.normalizedConfigDigest !== digest ||
-    existing.project !== intent.project ||
-    existing.taskId !== intent.taskId ||
-    existing.attemptId !== intent.attemptId ||
-    existing.idempotencyKey !== intent.idempotencyKey ||
-    (existingMode === "explicit" && existing.targetServerId !== intent.targetServerId);
-  if (mismatch) return { action: "reject", digest, errorCode: "DISPATCH_CONFLICT" as const } as const;
+  if (!isReceiptIdentityMatch(intent, existing, digest)) {
+    return { action: "reject", digest, errorCode: "DISPATCH_CONFLICT" as const } as const;
+  }
   if (existing.status !== "confirmed" || !existing.workspaceId || !existing.agentId) {
     return { action: "hold", digest, errorCode: "DISPATCH_OUTCOME_UNKNOWN" as const, receipt: existing } as const;
   }
@@ -331,18 +423,19 @@ function selectProviderForDispatch(
 }
 
 export function mapPaseoAgentCreateOptions(input: {
-  cwd: string;
+  cwd?: string;
   intent: DispatchIntent;
   capabilities: PaseoNodeCapabilities;
   agentLabel: string;
 }) {
   const { cwd, capabilities, agentLabel } = input;
-  if (typeof cwd !== "string" || !cwd.trim() || CONTROLS_RE.test(cwd)) {
-    return { ok: false, errorCode: "REPO_PATH_REQUIRED" as const, reason: "A valid target checkout path is required." } as const;
-  }
   const parsed = dispatchIntentSchema.safeParse(input.intent);
   if (!parsed.success) {
     return { ok: false, errorCode: "DISPATCH_CONFIG_INVALID" as const, reason: "Invalid dispatch options." } as const;
+  }
+  const isEphemeral = parsed.data.workspaceMode === "ephemeral";
+  if (!isEphemeral && (typeof cwd !== "string" || !cwd.trim() || CONTROLS_RE.test(cwd))) {
+    return { ok: false, errorCode: "REPO_PATH_REQUIRED" as const, reason: "A valid target checkout path is required." } as const;
   }
   const { provider: requestedProvider, model: requestedModel, modeId, effort, idempotencyKey, prompt, title } = parsed.data;
   const picked = selectProviderForDispatch(capabilities, requestedProvider, requestedModel, modeId);
@@ -357,7 +450,7 @@ export function mapPaseoAgentCreateOptions(input: {
   return {
     ok: true,
     options: {
-      cwd,
+      ...(cwd !== undefined ? { cwd } : {}),
       idempotencyKey,
       config,
       prompt,

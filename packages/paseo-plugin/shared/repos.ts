@@ -1,7 +1,15 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import { nodeTagSchema, paseoProjectKindSchema, serverIdSchema } from "./paseo-nodes";
-import { hostArchSchema, hostOsSchema, routeExecutionHintSchema } from "./routing";
+import {
+  hostArchSchema,
+  hostOsSchema,
+  repoProvisionModeSchema,
+  repoProvisionOptionsSchema,
+  repoProvisionStrategySchema,
+  routeExecutionHintSchema,
+  workspaceModeSchema,
+} from "./routing";
 
 const projectRefSchema = z.string().trim().min(1).max(256);
 
@@ -65,6 +73,11 @@ export const dispatchErrorCodeSchema = z.enum([
   "ROUTE_BLOCKED",
   "ROUTE_LOAD_UNAVAILABLE",
   "ROUTE_CAPACITY_CHANGED",
+  "PROJECTLESS_UNSUPPORTED",
+  "REPO_SOURCE_NOT_FOUND",
+  "REPO_BUNDLE_TOO_LARGE",
+  "REPO_PROVISION_FAILED",
+  "REPO_PATH_CONFLICT",
 ]);
 
 export const dispatchSelectionModeSchema = z.enum(["explicit", "auto"]);
@@ -81,18 +94,22 @@ export const dispatchRoutingConstraintsSchema = z.strictObject({
 });
 
 export const dispatchRouteSummarySchema = z.strictObject({
-  selectionMode: z.literal("auto"),
+  selectionMode: dispatchSelectionModeSchema,
   selectedServerId: serverIdSchema.optional(),
   matchedRules: z.array(z.string().min(1).max(160)).max(16).optional(),
   reasonCode: z.string().min(1).max(64).optional(),
   candidatesCount: z.number().int().nonnegative(),
   eligibleCount: z.number().int().nonnegative(),
+  provisioned: z.boolean().optional(),
+  provisionStrategy: repoProvisionStrategySchema.optional(),
+  registeredAsProject: z.boolean().optional(),
 });
 export type DispatchRouteSummary = z.infer<typeof dispatchRouteSummarySchema>;
 
 export const dispatchReceiptViewSchema = z.strictObject({
   targetServerId: serverIdSchema,
   selectionMode: dispatchSelectionModeSchema.optional(),
+  workspaceMode: workspaceModeSchema.optional(),
   project: projectRefSchema,
   taskId: z.string().min(1).max(128),
   attemptId: z.string().min(1).max(128),
@@ -112,7 +129,8 @@ export const dispatchRpc = defineRpc({
   name: "mesh.dispatch",
   input: z.strictObject({
     targetServerId: z.union([z.literal("auto"), serverIdSchema]),
-    project: projectRefSchema,
+    workspaceMode: workspaceModeSchema.optional(),
+    project: projectRefSchema.optional(),
     prompt: z.string().min(1).max(65_536),
     taskId: z.string().min(1).max(128).optional(),
     attemptId: z.string().min(1).max(128).optional(),
@@ -125,6 +143,8 @@ export const dispatchRpc = defineRpc({
     title: z.string().min(1).max(160).optional(),
     cwd: z.string().min(1).max(1024).optional(),
     routing: dispatchRoutingConstraintsSchema.optional(),
+    provisionRepo: repoProvisionModeSchema.optional(),
+    provisionOptions: repoProvisionOptionsSchema.optional(),
   }),
   output: z.union([
     z.strictObject({
@@ -179,6 +199,7 @@ export const taskStatusRpc = defineRpc({
       ok: z.literal(true),
       idempotencyKey: z.string().min(1).max(128),
       targetServerId: serverIdSchema,
+      workspaceMode: workspaceModeSchema.optional(),
       project: projectRefSchema,
       taskId: z.string().min(1).max(128),
       attemptId: z.string().min(1).max(128),

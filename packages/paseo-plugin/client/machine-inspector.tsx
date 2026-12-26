@@ -17,13 +17,14 @@ import {
   type PaseoNodeStatus,
   type TimelineEventEntry,
 } from "../shared/paseo-nodes";
-import type {
-  HostArch,
-  HostOs,
-  HostRole,
-  HostRoutingPatch,
-  HostRoutingPolicy,
-  RoutingPolicyDefaults,
+import {
+  reposRootSchema,
+  type HostArch,
+  type HostOs,
+  type HostRole,
+  type HostRoutingPatch,
+  type HostRoutingPolicy,
+  type RoutingPolicyDefaults,
 } from "../shared/routing";
 import { RenameMachine, type usePaseoNames } from "./names";
 import { StatusPill, toneColor, type Theme, type Tone } from "./pulse";
@@ -248,6 +249,121 @@ function AgentStreamCard({
           </View>
         </View>
       )}
+    </View>
+  );
+}
+
+function RepoProvisionPolicyControls({
+  theme,
+  routingPolicy,
+  savingPolicy,
+  onSavePatch,
+}: {
+  theme: Theme;
+  routingPolicy?: HostRoutingPolicy;
+  savingPolicy: boolean;
+  onSavePatch: (patch: HostRoutingPatch) => Promise<void>;
+}) {
+  const [draftRoot, setDraftRoot] = useState(routingPolicy?.reposRoot ?? "");
+  const [rootErr, setRootErr] = useState("");
+  const { colors, fontSize } = theme;
+  const xs = Math.max(10, (fontSize?.sm ?? 12) - 1);
+  const autoRegister = routingPolicy?.registerProvisionedRepos === true;
+
+  async function saveRoot() {
+    const trimmed = draftRoot.trim();
+    if (!trimmed) {
+      setRootErr("");
+      await onSavePatch({ reposRoot: null });
+      return;
+    }
+    const parsed = reposRootSchema.safeParse(trimmed);
+    if (!parsed.success) {
+      setRootErr("Invalid path (no '..' traversal, leading '-', or control chars).");
+      return;
+    }
+    setRootErr("");
+    await onSavePatch({ reposRoot: parsed.data });
+  }
+
+  return (
+    <View style={{ gap: 8 }}>
+      <View style={{ gap: 5 }}>
+        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontWeight: "600" }}>Repos root</Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontFamily: "monospace" }}>
+            {routingPolicy?.reposRoot ? "custom" : "OS default"}
+          </Text>
+        </View>
+        <View style={{ flexDirection: "row", gap: 6 }}>
+          <TextInput
+            accessibilityLabel="Repos root path"
+            placeholder="~/repos or C:\\repo"
+            placeholderTextColor={colors.foregroundMuted}
+            value={draftRoot}
+            onChangeText={v => { setDraftRoot(v); setRootErr(""); }}
+            style={{
+              flex: 1,
+              color: colors.foreground,
+              fontSize: xs,
+              fontFamily: "monospace",
+              paddingHorizontal: 9,
+              paddingVertical: 6,
+              borderRadius: 8,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: colors.surface0,
+            }}
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Save repos root"
+            disabled={savingPolicy}
+            onPress={() => void saveRoot()}
+            style={{
+              paddingHorizontal: 10,
+              borderRadius: 8,
+              justifyContent: "center",
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: colors.surface2,
+              opacity: savingPolicy ? 0.5 : 1,
+            }}
+          >
+            <Text style={{ color: colors.foreground, fontSize: xs, fontWeight: "600" }}>Save</Text>
+          </Pressable>
+        </View>
+        {rootErr ? <Text style={{ fontSize: xs, color: colors.statusDanger }}>{rootErr}</Text> : null}
+      </View>
+
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <View style={{ flexShrink: 1 }}>
+          <Text style={{ color: colors.foreground, fontSize: xs, fontWeight: "600" }}>Auto-register provisioned repos</Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>
+            Off keeps provisioned clones in isolated managed directories
+          </Text>
+        </View>
+        <Pressable
+          accessibilityRole="switch"
+          accessibilityLabel="Auto-register provisioned repos"
+          accessibilityState={{ checked: autoRegister }}
+          disabled={savingPolicy}
+          onPress={() => void onSavePatch({ registerProvisionedRepos: !autoRegister })}
+          style={{
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+            borderRadius: 999,
+            borderWidth: 1,
+            borderColor: autoRegister ? colors.accent : colors.border,
+            backgroundColor: autoRegister ? colors.surface2 : colors.surface0,
+            opacity: savingPolicy ? 0.6 : 1,
+          }}
+        >
+          <Text style={{ fontSize: xs, fontWeight: "700", color: autoRegister ? colors.accent : colors.foregroundMuted }}>
+            {autoRegister ? "On" : "Off"}
+          </Text>
+        </Pressable>
+      </View>
     </View>
   );
 }
@@ -1015,6 +1131,14 @@ function MachineDetailPanel({
                       </Text>
                     </Pressable>
                   </View>
+
+                  <RepoProvisionPolicyControls
+                    key={node.serverId}
+                    theme={theme}
+                    routingPolicy={routingPolicy}
+                    savingPolicy={savingPolicy}
+                    onSavePatch={saveRoutingPatch}
+                  />
 
                   {policyError ? <Text style={{ fontSize: xs, color: colors.statusDanger }}>{policyError}</Text> : null}
                 </View>

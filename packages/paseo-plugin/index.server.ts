@@ -18,9 +18,9 @@ export default function contribute(server: PluginServerContext) {
   const routing = registerRouting(server, blocks);
   registerPaseoNodes(server, routing.getAllTags);
   registerLive(server);
-  const dispatcher = registerDispatch(server, blocks, routing);
-  const failover = registerFailover(server, dispatcher);
   const transfer = registerTransfer(server, blocks);
+  const dispatcher = registerDispatch(server, blocks, routing, { transfer });
+  const failover = registerFailover(server, dispatcher);
 
   async function discoverLiveProjects(paseo: Parameters<typeof nativeDiscovery>[0]) {
     const [directory, blocked] = await Promise.all([
@@ -96,7 +96,7 @@ export default function contribute(server: PluginServerContext) {
 
   const dispatchTool = defineAgentTool({
     name: "mesh_dispatch_task",
-    description: "Dispatch a single task to a concrete daemon-linked Paseo host (or self), OR pass targetServerId: 'auto' (with optional routing constraints) for atomic deterministic host selection + serialized live load re-check before workspace creation. Fails closed on stay_in_session, blocked, load unavailable/hasMore, or capacity change. Default-allow with optional per-project Block denylist (host-level-guardrail).",
+    description: "Dispatch a single task to a concrete daemon-linked Paseo host (or self), OR pass targetServerId: 'auto' (with optional routing constraints) for atomic deterministic host selection + serialized live load re-check before workspace creation. Supports workspaceMode: 'ephemeral' (projectless Paseo managed_directory, omit project) for temporary workspace-free tasks, and explicit opt-in provisionRepo: 'bundle' | 'clone' | 'auto' (default 'never') to transfer/clone a missing Git repo onto the target host (bare cache + managed_directory by default, or reposRoot + worktree with registerAsProject: true). Fails closed on stay_in_session, blocked, load unavailable/hasMore, capacity change, PROJECTLESS_UNSUPPORTED, or repo provisioning errors. Default-allow with optional per-project Block denylist (host-level-guardrail).",
     input: dispatchRpc.input,
     async execute(input, { paseo }) {
       const result = await dispatcher.dispatch(input, paseo);
@@ -124,7 +124,7 @@ export default function contribute(server: PluginServerContext) {
 
   const planTaskTool = defineAgentTool({
     name: "mesh_plan_task",
-    description: "Deterministically plan where a task should run (read-only: creates no workspaces or agents). Returns stay_in_session, dispatch (with selectedServerId, matchedRules, and resolvedProject), or blocked (with exact per-host disqualification codes) using live capabilities, active load (running + initializing + waiting_permission), blocks.json, and coordinator-local routing.json.",
+    description: "Deterministically plan where a task should run (read-only: creates no workspaces or agents). Supports workspaceMode: 'ephemeral' (no project required) and explicit opt-in provisionRepo: 'bundle' | 'clone' | 'auto' (keeps missing-project hosts eligible with requiresRepoProvision: true while strictly preferring hosts that already have the project). Returns stay_in_session, dispatch (with selectedServerId, matchedRules, and optional resolvedProject), or blocked (with exact per-host disqualification codes).",
     input: planRouteRpc.input,
     async execute(input, { paseo }) {
       const result = await routing.plan(input, paseo);
@@ -138,7 +138,7 @@ export default function contribute(server: PluginServerContext) {
 
   const failoverDispatchTool = defineAgentTool({
     name: "mesh_failover_dispatch",
-    description: "Opt-in task-level lease & epoch failover dispatch. Automatically re-dispatches class_a tasks from base commit onto another healthy Paseo host if the assigned worker disconnects past leaseTtlMs + gracePeriodMs. Class B tasks never auto-re-dispatch (fail closed to needs_review). Default storeMode is coordinator-local-cas (covers worker loss; coordinator loss pauses watchdog).",
+    description: "Opt-in task-level lease & epoch failover dispatch. Automatically re-dispatches class_a tasks from base commit onto another healthy Paseo host if the assigned worker disconnects past leaseTtlMs + gracePeriodMs (supports workspaceMode: 'ephemeral' and explicit opt-in provisionRepo: 'bundle' | 'clone' | 'auto'). Class B tasks never auto-re-dispatch (fail closed to needs_review). Default storeMode is coordinator-local-cas (covers worker loss; coordinator loss pauses watchdog).",
     input: failoverDispatchRpc.input,
     async execute(input, { paseo }) {
       const result = await failover.submit(input, paseo);
@@ -247,8 +247,10 @@ export default function contribute(server: PluginServerContext) {
       launch.appendSystemPrompt = [
         ...(request.appendSystemPrompt ?? []),
         "Paseo Native full-mesh workflow: stay local for small edits or unpushed local state. " +
-        "Before remote work, ensure needed commits are pushed, then: " +
-        "(1) call mesh_plan_task(...) to preview stay_in_session vs dispatch vs blocked, OR call mesh_dispatch_task({ targetServerId: 'auto', project, prompt, routing }) directly for atomic deterministic selection + serialized live load re-check (never override ROUTE_STAY_IN_SESSION, ROUTE_BLOCKED, ROUTE_LOAD_UNAVAILABLE, or ROUTE_CAPACITY_CHANGED by guessing another host); " +
+        "For temporary tasks that do not need a repository/workspace, pass workspaceMode: 'ephemeral' (omitting project) to avoid polluting existing projects. " +
+        "For repo-bound tasks on a host missing the repo, explicitly opt in via provisionRepo: 'bundle' (commit-only E2EE transfer, works with unpushed commits and private repos; lands in isolated bare cache + managed_directory by default, or reposRoot + worktree with provisionOptions.registerAsProject: true), 'clone', or 'auto' (default is 'never'). " +
+        "Before remote work without bundle provisioning, ensure needed commits are pushed, then: " +
+        "(1) call mesh_plan_task(...) to preview stay_in_session vs dispatch vs blocked, OR call mesh_dispatch_task({ targetServerId: 'auto', ... }) directly for atomic deterministic selection + serialized live load re-check (never override ROUTE_STAY_IN_SESSION, ROUTE_BLOCKED, ROUTE_LOAD_UNAVAILABLE, or ROUTE_CAPACITY_CHANGED by guessing another host); " +
         "(2) optionally call mesh_discover_peers({ includeCapabilities: true }) or mesh_list_repos({}) to inspect topology or blocked projects; " +
         "(3) pass a stable idempotencyKey when retrying mesh_dispatch_task; " +
         "(4) call mesh_task_status({ idempotencyKey }) to monitor status, outcomeExcerpt, and safeToRedistribute. " +

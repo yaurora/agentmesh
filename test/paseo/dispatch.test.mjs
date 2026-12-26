@@ -825,3 +825,118 @@ test("Ticket 10: explicit dispatch enforces coordinator-local drain, reserved, a
   assert.equal(bad.ok, false);
   assert.equal(bad.errorCode, "DISPATCH_CONFIG_INVALID");
 });
+
+test("EP-3/EP-4/EP-5: ephemeral workspaceMode dispatches to managed_directory without projects, tracks status, and fails closed with PROJECTLESS_UNSUPPORTED", async t => {
+  const home = await mkdtemp(join(tmpdir(), "agentmesh-ep-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+
+  const harness = makeDirectDispatchHarness(home);
+  const createdSources = [];
+  let archivedCount = 0;
+  let visibleOnRefresh = true;
+  let rejectManagedDirectory = false;
+
+  const paseo = {
+    hosts: {
+      list: async () => ({
+        self: { serverId: "mbp", label: "MBP" },
+        hosts: [{ serverId: "mac-a", registrationId: "h1", label: "mac-a", status: "online", enabled: true }],
+      }),
+      client: async () => ({
+        hosts: { list: async () => ({ self: { serverId: "mac-a", label: "mac-a" }, hosts: [] }) },
+        providers: { snapshot: async () => ({ entries: [{ provider: "codex", enabled: true, status: "ready", models: [{ id: "gpt-5", isDefault: true }], modes: [] }] }) },
+        projects: { list: async () => ({ projects: [] }) },
+        workspaces: {
+          create: async opts => {
+            createdSources.push(opts.source);
+            if (rejectManagedDirectory) throw new Error("Update the host to use projectless workspaces.");
+            return {
+              id: "wks_eph_1",
+              projectId: null,
+              directory: "/paseo/workspaces/wks_eph_1",
+              agents: { create: async () => ({ id: "ag_eph_1" }) },
+              archive: async () => { archivedCount++; return { archivedAt: "2026-12-26T00:00:00Z" }; },
+            };
+          },
+          archive: async () => { archivedCount++; return { archivedAt: "2026-12-26T00:00:00Z" }; },
+        },
+        agents: {
+          list: async () => ({ entries: [], pageInfo: { hasMore: false } }),
+          ref: id => ({
+            id,
+            current: () => (visibleOnRefresh ? { id, status: "idle", pendingPermissions: [], activeTurn: null } : null),
+            refresh: async () => ({ agent: visibleOnRefresh ? { id, status: "idle", pendingPermissions: [], activeTurn: null } : null }),
+            timeline: { refetch: async () => ({ entries: [{ item: { type: "assistant_message", text: "ephemeral ok" } }] }) },
+          }),
+        },
+        dispose: async () => {},
+      }),
+    },
+  };
+
+  // 1. Happy path: auto-dispatch ephemeral onto host with 0 projects -> managed_directory + confirmed + status completed
+  const res = await harness.call("mesh.dispatch", {
+    targetServerId: "auto",
+    workspaceMode: "ephemeral",
+    idempotencyKey: "k-ep-1",
+    prompt: "Check uptime without touching any repo",
+  }, paseo);
+  assert.equal(res.ok, true);
+  assert.equal(res.reused, false);
+  assert.equal(res.receipt.workspaceMode, "ephemeral");
+  assert.equal(res.receipt.project, "__ephemeral__");
+  assert.deepEqual(createdSources[0], { kind: "managed_directory" });
+
+  // Exact replay reuses receipt
+  const replay = await harness.call("mesh.dispatch", {
+    targetServerId: "auto",
+    workspaceMode: "ephemeral",
+    idempotencyKey: "k-ep-1",
+    prompt: "Check uptime without touching any repo",
+  }, paseo);
+  assert.equal(replay.ok, true);
+  assert.equal(replay.reused, true);
+  assert.equal(createdSources.length, 1);
+
+  // Flipping workspaceMode on same key rejects DISPATCH_CONFLICT
+  const conflict = await harness.call("mesh.dispatch", {
+    targetServerId: "auto",
+    workspaceMode: "project",
+    project: "__ephemeral__",
+    idempotencyKey: "k-ep-1",
+    prompt: "Check uptime without touching any repo",
+  }, paseo);
+  assert.equal(conflict.ok, false);
+  assert.equal(conflict.errorCode, "DISPATCH_CONFLICT");
+
+  // Status tracks completed cleanly
+  const st = await harness.call("mesh.task-status", { idempotencyKey: "k-ep-1" }, paseo);
+  assert.equal(st.ok, true);
+  assert.equal(st.state, "completed");
+  assert.equal(st.workspaceMode, "ephemeral");
+  assert.equal(st.outcomeExcerpt, "ephemeral ok");
+
+  // 2. EP-4a: older daemon rejects managed_directory -> PROJECTLESS_UNSUPPORTED
+  rejectManagedDirectory = true;
+  const unsupportedCreate = await harness.call("mesh.dispatch", {
+    targetServerId: "mac-a",
+    workspaceMode: "ephemeral",
+    idempotencyKey: "k-ep-old",
+    prompt: "Old daemon probe",
+  }, paseo);
+  assert.equal(unsupportedCreate.ok, false);
+  assert.equal(unsupportedCreate.errorCode, "PROJECTLESS_UNSUPPORTED");
+
+  // 3. EP-4b: daemon/bridge hides created projectless agent on refresh() -> best-effort archive + PROJECTLESS_UNSUPPORTED
+  rejectManagedDirectory = false;
+  visibleOnRefresh = false;
+  const invisible = await harness.call("mesh.dispatch", {
+    targetServerId: "mac-a",
+    workspaceMode: "ephemeral",
+    idempotencyKey: "k-ep-hidden",
+    prompt: "Hidden bridge probe",
+  }, paseo);
+  assert.equal(invisible.ok, false);
+  assert.equal(invisible.errorCode, "PROJECTLESS_UNSUPPORTED");
+  assert.ok(archivedCount >= 1);
+});

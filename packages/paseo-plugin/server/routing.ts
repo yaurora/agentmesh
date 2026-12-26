@@ -3,12 +3,14 @@ import {
   DEFAULT_ROUTING_POLICY_DEFAULTS,
   normalizeRoutingPolicyStore,
   planRoute,
+  resolveTargetProject,
   routingPolicyStoreAnySchema,
   summarizeHostLoadEntries,
   unavailableHostLoad,
   type HostLoadObservation,
   type HostRole,
   type HostRoutingPolicy,
+  type PaseoNodeEntry,
   type RoutingPolicyStoreV2,
 } from "@agentmesh/core";
 import type { PaseoApi } from "@getpaseo/client";
@@ -37,31 +39,31 @@ function isEmptyHostPolicy(cfg: HostRoutingPolicy): boolean {
     cfg.arch === undefined &&
     cfg.maxConcurrent === undefined &&
     cfg.drain === undefined &&
+    cfg.reposRoot === undefined &&
+    cfg.registerProvisionedRepos === undefined &&
     (!cfg.tags || cfg.tags.length === 0);
+}
+
+function applyNullableField<K extends keyof Omit<HostRoutingPolicy, "tags">>(
+  target: HostRoutingPolicy,
+  patch: HostRoutingPatch,
+  key: K,
+): void {
+  const val = patch[key];
+  if (val === undefined) return;
+  if (val === null) delete target[key];
+  else target[key] = val as HostRoutingPolicy[K];
 }
 
 function applyHostPatch(existing: HostRoutingPolicy | undefined, patch: HostRoutingPatch): HostRoutingPolicy {
   const next: HostRoutingPolicy = { ...(existing ?? {}) };
-  if (patch.role !== undefined) {
-    if (patch.role === null) delete next.role;
-    else next.role = patch.role;
-  }
-  if (patch.os !== undefined) {
-    if (patch.os === null) delete next.os;
-    else next.os = patch.os;
-  }
-  if (patch.arch !== undefined) {
-    if (patch.arch === null) delete next.arch;
-    else next.arch = patch.arch;
-  }
-  if (patch.maxConcurrent !== undefined) {
-    if (patch.maxConcurrent === null) delete next.maxConcurrent;
-    else next.maxConcurrent = patch.maxConcurrent;
-  }
-  if (patch.drain !== undefined) {
-    if (patch.drain === null) delete next.drain;
-    else next.drain = patch.drain;
-  }
+  applyNullableField(next, patch, "role");
+  applyNullableField(next, patch, "os");
+  applyNullableField(next, patch, "arch");
+  applyNullableField(next, patch, "maxConcurrent");
+  applyNullableField(next, patch, "drain");
+  applyNullableField(next, patch, "reposRoot");
+  applyNullableField(next, patch, "registerProvisionedRepos");
   if (patch.tags !== undefined) {
     const unique = [...new Set(patch.tags)].slice(0, 12);
     if (unique.length === 0) delete next.tags;
@@ -136,6 +138,19 @@ export interface RoutingStore {
   getAllTags(): Promise<Map<string, string[]>>;
   getPolicy(): Promise<RoutingPolicyStoreV2>;
   plan(input: RoutePlanInput, paseo: PaseoApi, options?: { throwOnDirectoryError?: boolean }): Promise<RoutePlanOutput>;
+}
+
+function resolveSourceProjectRefsForPlan(
+  input: RoutePlanInput,
+  selfServerId: string | null,
+  nodes: readonly PaseoNodeEntry[],
+): string[] | undefined {
+  if (!input.provisionRepo || input.provisionRepo === "never" || !input.project) return undefined;
+  const sourceServerId = input.provisionOptions?.sourceServerId ?? selfServerId;
+  const sourceNode = nodes.find(n => n.serverId === sourceServerId);
+  const resolvedSource = resolveTargetProject(input.project, sourceNode?.capabilities?.projects ?? []);
+  if (!resolvedSource.ok) return undefined;
+  return [resolvedSource.project.projectId, resolvedSource.project.name, resolvedSource.project.rootPath];
 }
 
 export function registerRouting(
@@ -250,6 +265,7 @@ export function registerRouting(
     }
 
     const { directory, loadByServerId, identityMismatchedServerIds } = scan;
+    const sourceProjectRefs = resolveSourceProjectRefsForPlan(input, directory.self.serverId, directory.nodes);
 
     const result = planRoute({
       request: input,
@@ -259,6 +275,7 @@ export function registerRouting(
       loadByServerId,
       blockedProjects: blocked,
       identityMismatchedServerIds,
+      ...(sourceProjectRefs ? { sourceProjectRefs } : {}),
     });
     return planRouteRpc.output.parse(result);
   };

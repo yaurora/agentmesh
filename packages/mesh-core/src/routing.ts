@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { checkTargetRoute, projectRefSchema, resolveTargetProject } from "./dispatch.js";
+import { checkTargetRoute, projectRefSchema, resolveTargetProject, workspaceModeSchema } from "./dispatch.js";
 import {
   paseoProjectSummarySchema,
   paseoRouteKindSchema,
@@ -9,6 +9,11 @@ import {
   type PaseoProjectSummary,
   type PaseoRouteKind,
 } from "./paseo-nodes.js";
+import {
+  repoProvisionModeSchema,
+  repoProvisionOptionsSchema,
+  reposRootSchema,
+} from "./repo-provision.js";
 
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 function safeKey(value: string): boolean {
@@ -33,6 +38,8 @@ export const hostRoutingPolicySchema = z.strictObject({
   maxConcurrent: z.number().int().min(0).max(32).optional(),
   drain: z.boolean().optional(),
   tags: z.array(nodeTagSchema).max(12).optional(),
+  reposRoot: reposRootSchema.optional(),
+  registerProvisionedRepos: z.boolean().optional(),
 });
 export type HostRoutingPolicy = z.infer<typeof hostRoutingPolicySchema>;
 
@@ -118,6 +125,7 @@ export const routeExecutionHintSchema = z.enum(["local", "offload", "any"]);
 export type RouteExecutionHint = z.infer<typeof routeExecutionHintSchema>;
 
 export const routePlanRequestSchema = z.strictObject({
+  workspaceMode: workspaceModeSchema.optional(),
   project: projectRefSchema.optional(),
   executionHint: routeExecutionHintSchema.optional(),
   requiresLocalState: z.boolean().optional(),
@@ -131,6 +139,19 @@ export const routePlanRequestSchema = z.strictObject({
   modeId: selectorSchema.optional(),
   allowSelfDispatch: z.boolean().optional(),
   excludeServerIds: z.array(serverIdSchema.refine(safeKey, "Reserved identifier.")).max(32).optional(),
+  provisionRepo: repoProvisionModeSchema.optional(),
+  provisionOptions: repoProvisionOptionsSchema.optional(),
+}).superRefine((val, ctx) => {
+  if (val.workspaceMode === "ephemeral" && val.project !== undefined) {
+    ctx.addIssue({ code: "custom", path: ["project"], message: "project must be omitted when workspaceMode is 'ephemeral'." });
+  }
+  const prov = val.provisionRepo ?? "never";
+  if (val.workspaceMode === "ephemeral" && prov !== "never") {
+    ctx.addIssue({ code: "custom", path: ["provisionRepo"], message: "provisionRepo cannot be combined with workspaceMode: 'ephemeral'." });
+  }
+  if (prov === "never" && val.provisionOptions !== undefined) {
+    ctx.addIssue({ code: "custom", path: ["provisionOptions"], message: "provisionOptions requires provisionRepo other than 'never'." });
+  }
 });
 export type RoutePlanRequest = z.infer<typeof routePlanRequestSchema>;
 
@@ -202,6 +223,7 @@ export const routeDisqualificationCodeSchema = z.enum([
   "AT_CAPACITY",
   "SELF_DISPATCH_DISABLED",
   "HOST_EXCLUDED",
+  "PROJECTLESS_UNSUPPORTED",
 ]);
 export type RouteDisqualificationCode = z.infer<typeof routeDisqualificationCodeSchema>;
 
@@ -209,7 +231,7 @@ export const routeCandidateEvaluationSchema = z.strictObject({
   serverId: serverIdSchema,
   hostName: z.string().min(1).max(80),
   eligible: z.boolean(),
-  disqualifications: z.array(routeDisqualificationCodeSchema).max(17),
+  disqualifications: z.array(routeDisqualificationCodeSchema).max(20),
   effectiveRole: hostRoleSchema,
   effectiveOs: hostOsSchema.optional(),
   effectiveArch: hostArchSchema.optional(),
@@ -220,6 +242,7 @@ export const routeCandidateEvaluationSchema = z.strictObject({
   projectAffinityRank: z.number().int().nonnegative().optional(),
   preferredTagMatches: z.number().int().nonnegative(),
   resolvedProject: paseoProjectSummarySchema.optional(),
+  requiresRepoProvision: z.boolean().optional(),
 });
 export type RouteCandidateEvaluation = z.infer<typeof routeCandidateEvaluationSchema>;
 
@@ -236,7 +259,7 @@ export const routePlanResultSchema = z.discriminatedUnion("action", [
     selectedServerId: serverIdSchema,
     selectedHostName: z.string().min(1).max(80),
     isSelf: z.boolean(),
-    resolvedProject: paseoProjectSummarySchema,
+    resolvedProject: paseoProjectSummarySchema.optional(),
     matchedRules: z.array(z.string().min(1).max(160)).max(16),
     trustBoundary: z.literal("coordinator-local-policy"),
     candidates: z.array(routeCandidateEvaluationSchema).max(256),
@@ -269,6 +292,7 @@ export interface PlanRouteInput {
   loadByServerId: ReadonlyMap<string, HostLoadObservation>;
   blockedProjects?: readonly BlockedProjectEntry[];
   identityMismatchedServerIds?: ReadonlySet<string>;
+  sourceProjectRefs?: readonly string[];
 }
 
 function parseHostOs(value: string | undefined): HostOs | undefined {
@@ -490,18 +514,24 @@ function evaluateProjectEligibility(
   req: RoutePlanRequest,
   node: PaseoNodeEntry,
   blockedProjects: readonly BlockedProjectEntry[] | undefined,
+  sourceProjectRefs: readonly string[] | undefined,
   addDisq: (code: RouteDisqualificationCode) => void,
-): PaseoProjectSummary | undefined {
-  if (!req.project) return undefined;
+): { resolvedProject?: PaseoProjectSummary; requiresRepoProvision?: boolean } {
+  if (req.workspaceMode === "ephemeral" || !req.project) return {};
   const resolved = resolveTargetProject(req.project, node.capabilities?.projects ?? []);
   if (resolved.ok) {
     const refs = [req.project, resolved.project.projectId, resolved.project.name, resolved.project.rootPath];
     if (isProjectBlocked(serverId, refs, blockedProjects)) addDisq("PROJECT_BLOCKED");
-    return resolved.project;
+    return { resolvedProject: resolved.project };
+  }
+  const blockRefs = [req.project, ...(sourceProjectRefs ?? [])];
+  if (isProjectBlocked(serverId, blockRefs, blockedProjects)) addDisq("PROJECT_BLOCKED");
+  const canProvision = req.provisionRepo !== undefined && req.provisionRepo !== "never";
+  if (resolved.errorCode === "PROJECT_NOT_FOUND" && canProvision) {
+    return { requiresRepoProvision: true };
   }
   addDisq(resolved.errorCode);
-  if (isProjectBlocked(serverId, [req.project], blockedProjects)) addDisq("PROJECT_BLOCKED");
-  return undefined;
+  return {};
 }
 
 function collectCapabilityAndPlatformDisqualifications(
@@ -540,7 +570,14 @@ function evaluateSingleCandidate(ctx: CandidateEvalContext, node: PaseoNodeEntry
   };
 
   collectHostAccessDisqualifications(ctx, node, meta, addDisq);
-  const resolvedProject = evaluateProjectEligibility(meta.serverId, req, node, input.blockedProjects, addDisq);
+  const { resolvedProject, requiresRepoProvision } = evaluateProjectEligibility(
+    meta.serverId,
+    req,
+    node,
+    input.blockedProjects,
+    input.sourceProjectRefs,
+    addDisq,
+  );
   collectCapabilityAndPlatformDisqualifications(req, node, meta, requiredTags, addDisq);
   const load = input.loadByServerId.get(meta.serverId);
   const loadKnown = collectLoadDisqualification(load, meta.maxConcurrent, addDisq);
@@ -568,6 +605,7 @@ function evaluateSingleCandidate(ctx: CandidateEvalContext, node: PaseoNodeEntry
       ...(projectAffinityRank !== undefined ? { projectAffinityRank } : {}),
       preferredTagMatches,
       ...(resolvedProject ? { resolvedProject } : {}),
+      ...(requiresRepoProvision ? { requiresRepoProvision: true } : {}),
     },
   };
 }
@@ -621,27 +659,23 @@ function evaluateCandidates(input: PlanRouteInput, req: RoutePlanRequest): Inter
   return results;
 }
 
-function compareEligible(a: InternalCandidate, b: InternalCandidate, preferOffload: boolean): number {
-  // 1. Project affinity
+function comparePreferenceSignals(a: InternalCandidate, b: InternalCandidate, preferOffload: boolean): number {
+  const provDiff = Number(Boolean(a.eval.requiresRepoProvision)) - Number(Boolean(b.eval.requiresRepoProvision));
+  if (provDiff !== 0) return provDiff;
+
   const aAff = a.eval.projectAffinityRank ?? Number.POSITIVE_INFINITY;
   const bAff = b.eval.projectAffinityRank ?? Number.POSITIVE_INFINITY;
   if (aAff !== bAff) return aAff - bAff;
 
-  // 2. Offload vs local coordinator bias
-  if (preferOffload) {
-    const aSelf = a.isSelf ? 1 : 0;
-    const bSelf = b.isSelf ? 1 : 0;
-    if (aSelf !== bSelf) return aSelf - bSelf;
-  } else {
-    const aSelf = a.isSelf ? 0 : 1;
-    const bSelf = b.isSelf ? 0 : 1;
-    if (aSelf !== bSelf) return aSelf - bSelf;
-  }
+  const selfDiff = Number(a.isSelf) - Number(b.isSelf);
+  if (selfDiff !== 0) return preferOffload ? selfDiff : -selfDiff;
 
-  // 3. Preferred tag matches (more is better)
-  if (a.eval.preferredTagMatches !== b.eval.preferredTagMatches) {
-    return b.eval.preferredTagMatches - a.eval.preferredTagMatches;
-  }
+  return b.eval.preferredTagMatches - a.eval.preferredTagMatches;
+}
+
+function compareEligible(a: InternalCandidate, b: InternalCandidate, preferOffload: boolean): number {
+  const prefDiff = comparePreferenceSignals(a, b, preferOffload);
+  if (prefDiff !== 0) return prefDiff;
 
   // 4. Lowest utilization ratio via exact integer cross-multiplication
   const ratioDiff = a.activeCount * b.eval.maxConcurrent - b.activeCount * a.eval.maxConcurrent;
@@ -663,6 +697,9 @@ function explainPrimaryBias(
   runnerUp: InternalCandidate,
   preferOffload: boolean,
 ): string | undefined {
+  if (!winner.eval.requiresRepoProvision && runnerUp.eval.requiresRepoProvision) {
+    return "Project already present (zero transfer)";
+  }
   const wAff = winner.eval.projectAffinityRank ?? Number.POSITIVE_INFINITY;
   const rAff = runnerUp.eval.projectAffinityRank ?? Number.POSITIVE_INFINITY;
   if (wAff < rAff) return `Project affinity (#${wAff + 1})`;
@@ -702,6 +739,10 @@ function explainWinner(
     rules.push("Only eligible host");
   } else {
     rules.push(explainPrimaryBias(winner, runnerUp, preferOffload) ?? explainTiebreakRule(winner, runnerUp));
+  }
+  if (req.workspaceMode === "ephemeral") rules.push("Ephemeral (no project)");
+  if (winner.eval.requiresRepoProvision && req.provisionRepo && req.provisionRepo !== "never") {
+    rules.push(`Provision repo (${req.provisionRepo})`);
   }
   if (req.requiredOs) rules.push(`OS=${req.requiredOs}`);
   if (req.requiredArch) rules.push(`Arch=${req.requiredArch}`);
@@ -774,9 +815,10 @@ function resolveNoEligibleHostPlan(req: RoutePlanRequest, evaluated: InternalCan
       candidates,
     );
   }
+  const subject = req.workspaceMode === "ephemeral" ? "ephemeral task" : `project "${req.project}"`;
   return buildBlockedPlan(
     "NO_ELIGIBLE_HOST",
-    `No host satisfies all routing constraints for project "${req.project}".`,
+    `No host satisfies all routing constraints for ${subject}.`,
     candidates,
   );
 }
@@ -822,7 +864,7 @@ function resolveStageZeroPlan(
       candidates: evaluateCandidates(normalizedInput, req).map(c => c.eval),
     });
   }
-  if (!req.project) {
+  if (req.workspaceMode !== "ephemeral" && !req.project) {
     return buildBlockedPlan(
       "PROJECT_REQUIRED",
       "A project reference is required to route a dispatchable task.",
@@ -864,7 +906,7 @@ export function planRoute(input: PlanRouteInput): RoutePlanResult {
     selectedServerId: winner.eval.serverId,
     selectedHostName: winner.eval.hostName,
     isSelf: winner.isSelf,
-    resolvedProject: winner.eval.resolvedProject!,
+    ...(winner.eval.resolvedProject ? { resolvedProject: winner.eval.resolvedProject } : {}),
     matchedRules,
     trustBoundary: "coordinator-local-policy",
     candidates: [...eligible, ...disqualified].map(c => c.eval),

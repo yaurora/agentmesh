@@ -759,3 +759,57 @@ test("Ticket 08: MCP tools wake watchdog, non-retryable conflicts fail closed, m
   assert.equal(woke.ok, true);
   assert.equal(woke.task.state, "leased");
 });
+
+test("EP-5: ephemeral workspaceMode fails over across workers without requiring projects", async t => {
+  const home = await mkdtemp(join(tmpdir(), "agentmesh-fo-ep-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  let now = 1_700_000_000_000;
+  const stack = createStack(home, () => now);
+  t.after(() => stack.failover.dispose());
+  const fleet = makeFleetFixture();
+
+  // Strip all projects from mac-a and mac-b so project-mode would fail, and ensure managed_directory succeeds.
+  const origClient = fleet.paseo.hosts.client;
+  fleet.paseo.hosts.client = async serverId => {
+    const r = await origClient(serverId);
+    return {
+      ...r,
+      projects: { list: async () => ({ projects: [] }) },
+    };
+  };
+
+  const submitted = await stack.call("mesh.failover-dispatch", {
+    taskId: "fo-ep-1",
+    workspaceMode: "ephemeral",
+    prompt: "Check uptime on any worker",
+    routing: { allowSelfDispatch: false },
+    policy: { effectClass: "class_a", leaseTtlMs: 30_000, gracePeriodMs: 15_000, maxAttempts: 3 },
+  }, fleet.paseo);
+  assert.equal(submitted.ok, true);
+  assert.equal(submitted.task.workspaceMode, "ephemeral");
+  assert.equal(submitted.task.project, "__ephemeral__");
+  assert.equal(submitted.task.state, "leased");
+  const firstHost = submitted.task.currentAttempt.serverId;
+
+  // Also reject invalid ephemeral + project combo cleanly with DISPATCH_CONFIG_INVALID.
+  const invalid = await stack.call("mesh.failover-dispatch", {
+    taskId: "fo-ep-bad",
+    workspaceMode: "ephemeral",
+    project: "agentmesh",
+    prompt: "Should fail",
+  }, fleet.paseo);
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.errorCode, "DISPATCH_CONFIG_INVALID");
+
+  // Take firstHost offline past lease + grace -> fails over to second host with 0 projects.
+  fleet.hosts[firstHost].online = false;
+  now += 50_000;
+  await stack.failover.tick(fleet.paseo);
+
+  const after = await stack.call("mesh.failover-status", { taskId: "fo-ep-1" }, fleet.paseo);
+  assert.equal(after.ok, true);
+  assert.equal(after.task.state, "leased");
+  assert.equal(after.task.epoch, 2);
+  assert.notEqual(after.task.currentAttempt.serverId, firstHost);
+  assert.equal(after.task.workspaceMode, "ephemeral");
+});
