@@ -410,6 +410,12 @@ interface InternalCandidate {
   activeCount: number;
 }
 
+interface ProvisionSourceCheck {
+  available: boolean;
+  refs: readonly string[];
+  missingReason?: string;
+}
+
 interface CandidateEvalContext {
   input: PlanRouteInput;
   req: RoutePlanRequest;
@@ -417,6 +423,7 @@ interface CandidateEvalContext {
   requiredTags: string[];
   preferredTags: string[];
   excludedServerIds: Set<string>;
+  provisionSource: ProvisionSourceCheck;
 }
 
 interface CandidateHostMeta {
@@ -509,12 +516,50 @@ function collectNodeLivenessDisqualification(
   if (!route.ok) addDisq(route.errorCode);
 }
 
+function findReachableProvisionSourceNode(
+  input: PlanRouteInput,
+  req: RoutePlanRequest,
+): { node: PaseoNodeEntry } | { missingReason: string } {
+  const sourceServerId = req.provisionOptions?.sourceServerId ?? input.selfServerId;
+  const sourceNode = sourceServerId ? input.nodes.find(n => n.serverId === sourceServerId) : undefined;
+  if (!sourceServerId || !sourceNode) {
+    return { missingReason: "Source host is offline or unavailable for repo provisioning." };
+  }
+  if (sourceServerId !== input.selfServerId) {
+    const route = checkTargetRoute({ selfServerId: input.selfServerId, targetServerId: sourceServerId, node: sourceNode });
+    if (!route.ok || input.identityMismatchedServerIds?.has(sourceServerId)) {
+      return { missingReason: `Source host "${sourceNode.name}" is unreachable for repo provisioning.` };
+    }
+  }
+  return { node: sourceNode };
+}
+
+function resolveProvisionSource(
+  input: PlanRouteInput,
+  req: RoutePlanRequest,
+): ProvisionSourceCheck {
+  const baseRefs = input.sourceProjectRefs ?? [];
+  const enabled = req.provisionRepo !== undefined && req.provisionRepo !== "never" && Boolean(req.project) && req.workspaceMode !== "ephemeral";
+  if (!enabled) return { available: false, refs: baseRefs };
+  const found = findReachableProvisionSourceNode(input, req);
+  if ("missingReason" in found) return { available: false, refs: baseRefs, missingReason: found.missingReason };
+  const resolved = resolveTargetProject(req.project!, found.node.capabilities?.projects ?? []);
+  if (!resolved.ok) {
+    return { available: false, refs: baseRefs, missingReason: `Source host "${found.node.name}" lacks a matching git project for provisioning.` };
+  }
+  if (resolved.project.kind !== "git") {
+    return { available: false, refs: baseRefs, missingReason: `Source project "${resolved.project.name}" is non-git; repo provisioning supports git repositories only.` };
+  }
+  const refs = [...new Set([...baseRefs, resolved.project.projectId, resolved.project.name, resolved.project.rootPath])];
+  return { available: true, refs };
+}
+
 function evaluateProjectEligibility(
   serverId: string,
   req: RoutePlanRequest,
   node: PaseoNodeEntry,
   blockedProjects: readonly BlockedProjectEntry[] | undefined,
-  sourceProjectRefs: readonly string[] | undefined,
+  provisionSource: ProvisionSourceCheck,
   addDisq: (code: RouteDisqualificationCode) => void,
 ): { resolvedProject?: PaseoProjectSummary; requiresRepoProvision?: boolean } {
   if (req.workspaceMode === "ephemeral" || !req.project) return {};
@@ -524,9 +569,9 @@ function evaluateProjectEligibility(
     if (isProjectBlocked(serverId, refs, blockedProjects)) addDisq("PROJECT_BLOCKED");
     return { resolvedProject: resolved.project };
   }
-  const blockRefs = [req.project, ...(sourceProjectRefs ?? [])];
+  const blockRefs = [req.project, ...provisionSource.refs];
   if (isProjectBlocked(serverId, blockRefs, blockedProjects)) addDisq("PROJECT_BLOCKED");
-  const canProvision = req.provisionRepo !== undefined && req.provisionRepo !== "never";
+  const canProvision = req.provisionRepo !== undefined && req.provisionRepo !== "never" && provisionSource.available;
   if (resolved.errorCode === "PROJECT_NOT_FOUND" && canProvision) {
     return { requiresRepoProvision: true };
   }
@@ -575,7 +620,7 @@ function evaluateSingleCandidate(ctx: CandidateEvalContext, node: PaseoNodeEntry
     req,
     node,
     input.blockedProjects,
-    input.sourceProjectRefs,
+    ctx.provisionSource,
     addDisq,
   );
   collectCapabilityAndPlatformDisqualifications(req, node, meta, requiredTags, addDisq);
@@ -638,7 +683,11 @@ function synthesizeMissingPinnedCandidate(
   };
 }
 
-function evaluateCandidates(input: PlanRouteInput, req: RoutePlanRequest): InternalCandidate[] {
+function evaluateCandidates(
+  input: PlanRouteInput,
+  req: RoutePlanRequest,
+  provisionSource: ProvisionSourceCheck = resolveProvisionSource(input, req),
+): InternalCandidate[] {
   const ctx: CandidateEvalContext = {
     input,
     req,
@@ -646,6 +695,7 @@ function evaluateCandidates(input: PlanRouteInput, req: RoutePlanRequest): Inter
     requiredTags: req.requiredTags ? [...new Set(req.requiredTags)] : [],
     preferredTags: req.preferredTags ? [...new Set(req.preferredTags)] : [],
     excludedServerIds: new Set(req.excludeServerIds ?? []),
+    provisionSource,
   };
   // Deduplicate and deterministically sort nodes by serverId so input order never affects output.
   const { byServerId, sortedNodes } = dedupeAndSortNodes(input.nodes);
@@ -804,21 +854,29 @@ function buildBlockedPlan(
   });
 }
 
-function resolveNoEligibleHostPlan(req: RoutePlanRequest, evaluated: InternalCandidate[]): RoutePlanResult {
+function resolveNoEligibleHostPlan(
+  req: RoutePlanRequest,
+  evaluated: InternalCandidate[],
+  provisionSource: ProvisionSourceCheck,
+): RoutePlanResult {
   const candidates = evaluated.map(c => c.eval);
+  const relevantMissing = req.targetServerId
+    ? Boolean(evaluated.find(c => c.eval.serverId === req.targetServerId)?.eval.disqualifications.includes("PROJECT_NOT_FOUND"))
+    : evaluated.some(c => c.eval.disqualifications.includes("PROJECT_NOT_FOUND"));
+  const provNote = relevantMissing && provisionSource.missingReason ? ` ${provisionSource.missingReason}` : "";
   if (req.targetServerId) {
     const targetEval = evaluated.find(c => c.eval.serverId === req.targetServerId)?.eval;
     const codes = targetEval?.disqualifications.join(", ") || "NODE_OFFLINE";
     return buildBlockedPlan(
       "EXPLICIT_TARGET_UNAVAILABLE",
-      `Explicit target host "${targetEval?.hostName ?? req.targetServerId}" is ineligible (${codes}). Never silently substituting another host.`,
+      `Explicit target host "${targetEval?.hostName ?? req.targetServerId}" is ineligible (${codes}).${provNote} Never silently substituting another host.`,
       candidates,
     );
   }
   const subject = req.workspaceMode === "ephemeral" ? "ephemeral task" : `project "${req.project}"`;
   return buildBlockedPlan(
     "NO_ELIGIBLE_HOST",
-    `No host satisfies all routing constraints for ${subject}.`,
+    `No host satisfies all routing constraints for ${subject}.${provNote}`,
     candidates,
   );
 }
@@ -883,11 +941,12 @@ export function planRoute(input: PlanRouteInput): RoutePlanResult {
   if (stageZero) return stageZero;
 
   // Stage 1 — Hard eligibility filters
-  const evaluated = evaluateCandidates(normalizedInput, req);
+  const provisionSource = resolveProvisionSource(normalizedInput, req);
+  const evaluated = evaluateCandidates(normalizedInput, req, provisionSource);
   const eligible = evaluated.filter(c => c.eval.eligible);
   const disqualified = evaluated.filter(c => !c.eval.eligible);
 
-  if (eligible.length === 0) return resolveNoEligibleHostPlan(req, evaluated);
+  if (eligible.length === 0) return resolveNoEligibleHostPlan(req, evaluated, provisionSource);
 
   // Stage 2 — Deterministic 7-step soft ranking
   const preferOffload = req.executionHint === "offload"

@@ -125,6 +125,27 @@ function repoIdentitiesConflict(
   return true;
 }
 
+function checkExistingRegisteredTargetConflict(
+  targetTips: RepoWorkerResult,
+  sourceOriginIdentity: string | undefined,
+  sourceRootCommitSha: string | undefined,
+): Extract<RepoProvisionPrepareResult, { ok: false }> | null {
+  if (!targetTips.exists) return null;
+  if (targetTips.isSymlink) {
+    return failProv("REPO_PATH_CONFLICT", "Target reposRoot path is a symbolic link and cannot be overwritten.");
+  }
+  if (!targetTips.isGit) {
+    return failProv("REPO_PATH_CONFLICT", "Target reposRoot path already exists and is not a git repository.");
+  }
+  if (targetTips.isDirty) {
+    return failProv("REPO_PATH_CONFLICT", "Target reposRoot repository has uncommitted local changes.");
+  }
+  if (repoIdentitiesConflict(targetTips, sourceOriginIdentity, sourceRootCommitSha)) {
+    return failProv("REPO_PATH_CONFLICT", "Target reposRoot path already exists and belongs to a different repository.");
+  }
+  return null;
+}
+
 async function openVerifiedSourceRemote(
   paseo: PaseoApi,
   directory: Awaited<ReturnType<typeof readLocalPaseoDirectory>>,
@@ -413,8 +434,9 @@ export function createRepoProvisioner(deps: {
       allowFileRemote: allowFile,
     }, workerOpts);
     if (!tipsRes.ok) return failProv(asProvisionErrorCode(tipsRes.code), tipsRes.reason ?? "Failed to query target host repository state.");
-    if (registerAsProject && repoIdentitiesConflict(tipsRes, meta.inspected.originIdentity, meta.inspected.rootCommitSha)) {
-      return failProv("REPO_PATH_CONFLICT", "Target reposRoot path already exists and belongs to a different repository.");
+    if (registerAsProject) {
+      const conflict = checkExistingRegisteredTargetConflict(tipsRes, meta.inspected.originIdentity, meta.inspected.rootCommitSha);
+      if (conflict) return conflict;
     }
 
     return {

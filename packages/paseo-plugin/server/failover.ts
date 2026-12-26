@@ -96,10 +96,15 @@ const NON_RETRYABLE_DISPATCH_ERRORS = new Set([
   "REPO_BUNDLE_TOO_LARGE",
 ]);
 
+function isDeterministicSourceProvisionFailure(reason: string): boolean {
+  return /no usable remote origin URL|transfer service unavailable|create git bundle on source host/i.test(reason);
+}
+
 function isNonRetryableDispatchFailure(
   res: Extract<Awaited<ReturnType<Dispatcher["dispatch"]>>, { ok: false }>,
 ): boolean {
   if (NON_RETRYABLE_DISPATCH_ERRORS.has(res.errorCode)) return true;
+  if (res.errorCode === "REPO_PROVISION_FAILED" && isDeterministicSourceProvisionFailure(res.reason)) return true;
   if (
     res.errorCode === "ROUTE_BLOCKED" &&
     (res.routeSummary?.reasonCode === "LOCAL_STATE_CONFLICT" || res.routeSummary?.reasonCode === "PROJECT_REQUIRED")
@@ -116,7 +121,8 @@ function addMismatchedExclusion(
   const shouldExclude =
     res.errorCode === "NODE_IDENTITY_MISMATCH" ||
     res.errorCode === "PROJECTLESS_UNSUPPORTED" ||
-    res.errorCode === "REPO_PATH_CONFLICT";
+    res.errorCode === "REPO_PATH_CONFLICT" ||
+    res.errorCode === "REPO_PROVISION_FAILED";
   const badId = shouldExclude ? (res.routeSummary?.selectedServerId ?? res.receipt?.targetServerId) : undefined;
   if (!badId) return task;
   const excludedServerIds = task.excludedServerIds.includes(badId)
@@ -488,7 +494,7 @@ export function registerFailover(
     if (!initialRes.ok && isNonRetryableDispatchFailure(initialRes)) {
       return {
         ok: false as const,
-        errorCode: initialRes.errorCode as "ROUTE_STAY_IN_SESSION" | "DISPATCH_CONFIG_INVALID" | "PROJECT_BLOCKED" | "DISPATCH_CONFLICT" | "ROUTE_BLOCKED" | "REPO_SOURCE_NOT_FOUND" | "REPO_BUNDLE_TOO_LARGE",
+        errorCode: initialRes.errorCode as "ROUTE_STAY_IN_SESSION" | "DISPATCH_CONFIG_INVALID" | "PROJECT_BLOCKED" | "DISPATCH_CONFLICT" | "ROUTE_BLOCKED" | "REPO_SOURCE_NOT_FOUND" | "REPO_BUNDLE_TOO_LARGE" | "REPO_PROVISION_FAILED",
         reason: initialRes.reason,
         storeMode: store.mode,
       };

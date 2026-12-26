@@ -1332,3 +1332,125 @@ test("RP-8 UI: QuickDispatchModal supports Provision missing repo selector, Regi
   assert.equal(dispatchCalls[0].provisionRepo, "bundle");
   assert.deepEqual(dispatchCalls[0].provisionOptions, { registerAsProject: true });
 });
+
+test("Ticket 04 (M1 & M2): mesh.plan-route blocks non_git/missing sources for repo provisioning, and Machine Inspector syncs asynchronously loaded reposRoot without clearing it", async t => {
+  const home = await mkdtemp(join(tmpdir(), "agentmesh-t04-route-"));
+  const prevHome = process.env.PASEO_HOME;
+  process.env.PASEO_HOME = home;
+  t.after(async () => {
+    if (prevHome === undefined) delete process.env.PASEO_HOME;
+    else process.env.PASEO_HOME = prevHome;
+    await rm(home, { recursive: true, force: true });
+  });
+
+  const srv = makeServerHarness();
+  t.after(() => srv.cleanup?.());
+
+  const paseo = {
+    hosts: {
+      list: async () => ({
+        self: { serverId: "srv_mbp", label: "MBP" },
+        hosts: [{ serverId: "srv_win", label: "win-box", status: "online", enabled: true }],
+      }),
+      client: async () => ({
+        hosts: { list: async () => ({ self: { serverId: "srv_win", label: "win-box" }, hosts: [] }) },
+        providers: { snapshot: async () => ({ entries: [{ provider: "codex", enabled: true, status: "ready", models: [{ id: "gpt-5", isDefault: true }], modes: [] }] }) },
+        projects: { list: async () => ({ projects: [] }) },
+        agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }) },
+        dispose: async () => {},
+      }),
+    },
+    providers: { snapshot: async () => ({ entries: [{ provider: "codex", enabled: true, status: "ready", models: [{ id: "gpt-5", isDefault: true }], modes: [] }] }) },
+    projects: {
+      list: async () => ({
+        projects: [
+          { projectId: "prj_notes", projectDisplayName: "notes", projectRootPath: "/Users/dev/notes", projectKind: "non_git" },
+        ],
+      }),
+    },
+    agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }) },
+  };
+
+  await srv.call("mesh.routing-policy", { action: "setHost", serverId: "srv_win", patch: { os: "win32" } }, paseo);
+
+  // M2: non_git source on coordinator must block mesh.plan-route instead of falsely reporting requiresRepoProvision: true.
+  const nonGitPlan = await srv.call("mesh.plan-route", { project: "notes", requiredOs: "win32", provisionRepo: "bundle" }, paseo);
+  assert.equal(nonGitPlan.action, "blocked");
+  assert.equal(nonGitPlan.candidates.find(c => c.serverId === "srv_win")?.requiresRepoProvision, undefined);
+
+  // M1: Machine Inspector Config tab mounted BEFORE routingPolicy resolves asynchronously must sync reposRoot once loaded.
+  const patches = [];
+  let resolvePolicy;
+  let policyCallCount = 0;
+  const deferredPolicy = new Promise(resolve => { resolvePolicy = resolve; });
+
+  const host = clientHost(t, async (name, input) => {
+    if (name === "mesh.paseo-nodes") {
+      return {
+        observedAt: Date.now(),
+        total: 1,
+        self: { serverId: "srv_mbp", name: "MBP", status: "online", enabled: true, linkKind: "self", capabilities: { os: "darwin", arch: "arm64", providers: [], projectCount: 0, projects: [], observedAt: 1 } },
+        nodes: [
+          { serverId: "srv_mbp", name: "MBP", status: "online", enabled: true, linkKind: "self", capabilities: { os: "darwin", arch: "arm64", providers: [], projectCount: 0, projects: [], observedAt: 1 } },
+          { serverId: "srv_win", name: "win-box", status: "online", enabled: true, linkKind: "daemon-linked", routeKind: "tailscale", capabilities: { providers: [], projectCount: 0, projects: [], observedAt: 1 } },
+        ],
+        observations: [],
+        edges: [],
+        topology: { verdict: "two-node-link", vertices: ["srv_mbp", "srv_win"], fullMesh: true, survivesAnySingleLoss: true, singlePointsOfFailure: [], missingLinks: [], asymmetricLinks: [], inactiveLinks: [], unverifiedSources: [], appOnlyNodes: [], relayEdgeCount: 0 },
+      };
+    }
+    if (name === "mesh.repos") return { trustBoundary: "host-level-guardrail", mode: "default-allow-denylist", projects: [], blocked: [] };
+    if (name === "mesh.routing-policy") {
+      policyCallCount++;
+      if (input.action === "setHost") {
+        patches.push(input.patch);
+        return {
+          trustBoundary: "coordinator-local-policy",
+          policy: { version: 2, defaults: { coordinatorMaxConcurrent: 2, workerMaxConcurrent: 3, preferOffload: true }, hostsByServerId: { srv_win: { os: "win32", reposRoot: input.patch.reposRoot ?? undefined } }, projectAffinity: {} },
+        };
+      }
+      if (policyCallCount === 1) return deferredPolicy;
+      return {
+        trustBoundary: "coordinator-local-policy",
+        policy: { version: 2, defaults: { coordinatorMaxConcurrent: 2, workerMaxConcurrent: 3, preferOffload: true }, hostsByServerId: { srv_win: { os: "win32", reposRoot: "C:\\repo" } }, projectAffinity: {} },
+      };
+    }
+    if (name === "mesh.inspect-host") return { ok: true, serverId: input.serverId, observedAt: Date.now(), agents: [], agentsTotal: 0, agentsHasMore: false, workspaces: [], workspacesTotal: 0, workspacesHasMore: false };
+    if (name === "mesh.dispatch-receipts") return { receipts: [] };
+    throw new Error(`unexpected rpc ${name}`);
+  });
+
+  const view = await host.render(host.screens.get("mesh").Component, props(false));
+  await act(async () => { await flush(); await flush(); });
+  // Open win-box Config tab BEFORE routingPolicy has resolved!
+  await press(view, "Mesh node win-box");
+  await act(async () => { await flush(); });
+  await press(view, "Inspector tab Config");
+  await act(async () => { await flush(); });
+
+  const inputBefore = view.root.find(node => node.props?.accessibilityLabel === "Repos root path");
+  assert.equal(inputBefore.props.value, "");
+
+  // Now resolve routingPolicy asynchronously with reposRoot: "C:\\repo".
+  await act(async () => {
+    resolvePolicy({
+      trustBoundary: "coordinator-local-policy",
+      policy: {
+        version: 2,
+        defaults: { coordinatorMaxConcurrent: 2, workerMaxConcurrent: 3, preferOffload: true },
+        hostsByServerId: { srv_win: { os: "win32", reposRoot: "C:\\repo" } },
+        projectAffinity: {},
+      },
+    });
+    await flush();
+    await flush();
+  });
+
+  const inputAfter = view.root.find(node => node.props?.accessibilityLabel === "Repos root path");
+  assert.equal(inputAfter.props.value, "C:\\repo", "Repos root input must sync when routingPolicy loads asynchronously");
+
+  // Clicking Save without editing must preserve C:\\repo instead of clearing it to null!
+  await press(view, "Save repos root");
+  await act(async () => { await flush(); });
+  assert.deepEqual(patches[0], { reposRoot: "C:\\repo" });
+});

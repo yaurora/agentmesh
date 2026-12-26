@@ -940,3 +940,122 @@ test("EP-3/EP-4/EP-5: ephemeral workspaceMode dispatches to managed_directory wi
   assert.equal(invisible.errorCode, "PROJECTLESS_UNSUPPORTED");
   assert.ok(archivedCount >= 1);
 });
+
+test("Ticket 03 (H4 & M3): older-host Zod managed_directory rejections return PROJECTLESS_UNSUPPORTED without locking receipt, timeouts stay UNKNOWN, and corrupt routing.json fails closed during provisioning", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "agentmesh-t03-disp-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const blocksMod = loadServerModule("server/blocks.ts");
+  const dispatchMod = loadServerModule("server/dispatch.ts");
+
+  const rpcs = new Map();
+  const serverCtx = {
+    handle: (contract, fn) => rpcs.set(contract.name, { contract, fn }),
+    addHook: () => () => {},
+  };
+  const blocks = blocksMod.registerBlocks(serverCtx, { storePath: join(dir, "blocks.json") });
+
+  let failPolicyReadOnProvision = false;
+  let policyCalls = 0;
+  const routing = {
+    getAllTags: async () => new Map(),
+    getPolicy: async () => {
+      policyCalls++;
+      // Succeed on initial checkExplicitHostPolicy (call 1), then simulate unreadable routing.json on provisioning lookup (call 2+).
+      if (failPolicyReadOnProvision && policyCalls >= 2) {
+        throw new Error("corrupt routing.json");
+      }
+      return { version: 2, defaults: { maxConcurrent: 2 }, hostsByServerId: {} };
+    },
+    plan: async () => { throw new Error("not used"); },
+  };
+  dispatchMod.registerDispatch(serverCtx, blocks, routing, {
+    storePath: join(dir, "receipts.json"),
+  });
+
+  const call = async (name, input, paseo) => {
+    const rpc = rpcs.get(name);
+    return rpc.contract.output.parse(await rpc.fn(rpc.contract.input.parse(input), { paseo }));
+  };
+
+  let createErr = null;
+  const remoteApi = {
+    hosts: { list: async () => ({ self: { serverId: "srv_old", label: "Old" }, hosts: [] }) },
+    providers: {
+      snapshot: async () => ({
+        entries: [{ provider: "codex", enabled: true, status: "ready", models: [{ id: "gpt-5", isDefault: true }], modes: [{ id: "edit" }] }],
+      }),
+    },
+    projects: { list: async () => ({ projects: [] }) },
+    workspaces: {
+      create: async () => {
+        if (createErr) throw createErr;
+        throw new Error("unexpected");
+      },
+    },
+    agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }) },
+    dispose: async () => {},
+  };
+
+  const paseo = {
+    hosts: {
+      list: async () => ({
+        self: { serverId: "srv_mbp", label: "MBP" },
+        hosts: [{ serverId: "srv_old", label: "Old", status: "online", enabled: true }],
+      }),
+      client: async () => remoteApi,
+    },
+    providers: { snapshot: async () => ({ entries: [] }) },
+    projects: { list: async () => ({ projects: [] }) },
+    agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }) },
+  };
+
+  // 1. Zod v3 discriminated-union error (no "managed_directory" keyword) must return PROJECTLESS_UNSUPPORTED & delete pending receipt.
+  createErr = new Error("Invalid discriminator value. Expected 'worktree' | 'directory'");
+  const z3 = await call("mesh.dispatch", {
+    targetServerId: "srv_old",
+    workspaceMode: "ephemeral",
+    idempotencyKey: "k-t03-z3",
+    prompt: "Check Zod v3 rejection",
+  }, paseo);
+  assert.equal(z3.ok, false);
+  assert.equal(z3.errorCode, "PROJECTLESS_UNSUPPORTED");
+  const z3Status = await call("mesh.task-status", { idempotencyKey: "k-t03-z3" }, paseo);
+  assert.equal(z3Status.ok, false);
+  assert.equal(z3Status.errorCode, "RECEIPT_NOT_FOUND");
+
+  // 2. Zod v4 enum/option error must also return PROJECTLESS_UNSUPPORTED & delete pending receipt.
+  createErr = new Error('Invalid option: expected one of "worktree"|"directory" at source.kind');
+  const z4 = await call("mesh.dispatch", {
+    targetServerId: "srv_old",
+    workspaceMode: "ephemeral",
+    idempotencyKey: "k-t03-z4",
+    prompt: "Check Zod v4 rejection",
+  }, paseo);
+  assert.equal(z4.ok, false);
+  assert.equal(z4.errorCode, "PROJECTLESS_UNSUPPORTED");
+
+  // 3. Transient timeout error must NOT be misclassified as PROJECTLESS_UNSUPPORTED (remains DISPATCH_OUTCOME_UNKNOWN).
+  createErr = new Error("Remote call timed out");
+  const timeoutRes = await call("mesh.dispatch", {
+    targetServerId: "srv_old",
+    workspaceMode: "ephemeral",
+    idempotencyKey: "k-t03-timeout",
+    prompt: "Timeout stays unknown",
+  }, paseo);
+  assert.equal(timeoutRes.ok, false);
+  assert.equal(timeoutRes.errorCode, "DISPATCH_OUTCOME_UNKNOWN");
+
+  // 4. Corrupt/unreadable routing.json during provisioned dispatch must fail closed with DISPATCH_CONFIG_INVALID.
+  failPolicyReadOnProvision = true;
+  policyCalls = 0;
+  const corruptRes = await call("mesh.dispatch", {
+    targetServerId: "srv_old",
+    project: "demo-app",
+    provisionRepo: "bundle",
+    idempotencyKey: "k-t03-corrupt",
+    prompt: "Must fail closed on corrupt routing policy",
+  }, paseo);
+  assert.equal(corruptRes.ok, false);
+  assert.equal(corruptRes.errorCode, "DISPATCH_CONFIG_INVALID");
+});

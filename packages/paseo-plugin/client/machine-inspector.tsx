@@ -281,6 +281,59 @@ function AgentStreamCard({
   );
 }
 
+function parseReposRootDraft(draft: string): { ok: true; value: string | null } | { ok: false; error: string } {
+  const trimmed = draft.trim();
+  if (!trimmed) return { ok: true, value: null };
+  const parsed = reposRootSchema.safeParse(trimmed);
+  if (!parsed.success) return { ok: false, error: "Invalid path (no '..' traversal, leading '-', or control chars)." };
+  return { ok: true, value: parsed.data };
+}
+
+function AutoRegisterProvisionSwitch({
+  theme,
+  autoRegister,
+  savingPolicy,
+  onToggle,
+}: {
+  theme: Theme;
+  autoRegister: boolean;
+  savingPolicy: boolean;
+  onToggle: () => void;
+}) {
+  const { colors, fontSize } = theme;
+  const xs = Math.max(10, (fontSize?.sm ?? 12) - 1);
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+      <View style={{ flexShrink: 1 }}>
+        <Text style={{ color: colors.foreground, fontSize: xs, fontWeight: "600" }}>Auto-register provisioned repos</Text>
+        <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>
+          Off keeps provisioned clones in isolated managed directories
+        </Text>
+      </View>
+      <Pressable
+        accessibilityRole="switch"
+        accessibilityLabel="Auto-register provisioned repos"
+        accessibilityState={{ checked: autoRegister }}
+        disabled={savingPolicy}
+        onPress={onToggle}
+        style={{
+          paddingHorizontal: 10,
+          paddingVertical: 5,
+          borderRadius: 999,
+          borderWidth: 1,
+          borderColor: autoRegister ? colors.accent : colors.border,
+          backgroundColor: autoRegister ? colors.surface2 : colors.surface0,
+          opacity: savingPolicy ? 0.6 : 1,
+        }}
+      >
+        <Text style={{ fontSize: xs, fontWeight: "700", color: autoRegister ? colors.accent : colors.foregroundMuted }}>
+          {autoRegister ? "On" : "Off"}
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
 function RepoProvisionPolicyControls({
   theme,
   routingPolicy,
@@ -292,26 +345,28 @@ function RepoProvisionPolicyControls({
   savingPolicy: boolean;
   onSavePatch: (patch: HostRoutingPatch) => Promise<void>;
 }) {
-  const [draftRoot, setDraftRoot] = useState(routingPolicy?.reposRoot ?? "");
+  const savedRoot = routingPolicy?.reposRoot ?? "";
+  const [draftRoot, setDraftRoot] = useState(savedRoot);
+  const [dirty, setDirty] = useState(false);
+  const [prevSavedRoot, setPrevSavedRoot] = useState(savedRoot);
   const [rootErr, setRootErr] = useState("");
+  if (savedRoot !== prevSavedRoot) {
+    setPrevSavedRoot(savedRoot);
+    if (!dirty) setDraftRoot(savedRoot);
+  }
   const { colors, fontSize } = theme;
   const xs = Math.max(10, (fontSize?.sm ?? 12) - 1);
   const autoRegister = routingPolicy?.registerProvisionedRepos === true;
 
   async function saveRoot() {
-    const trimmed = draftRoot.trim();
-    if (!trimmed) {
-      setRootErr("");
-      await onSavePatch({ reposRoot: null });
-      return;
-    }
-    const parsed = reposRootSchema.safeParse(trimmed);
-    if (!parsed.success) {
-      setRootErr("Invalid path (no '..' traversal, leading '-', or control chars).");
+    const res = parseReposRootDraft(draftRoot);
+    if (!res.ok) {
+      setRootErr(res.error);
       return;
     }
     setRootErr("");
-    await onSavePatch({ reposRoot: parsed.data });
+    await onSavePatch({ reposRoot: res.value });
+    setDirty(false);
   }
 
   return (
@@ -329,7 +384,7 @@ function RepoProvisionPolicyControls({
             placeholder="~/repos or C:\\repo"
             placeholderTextColor={colors.foregroundMuted}
             value={draftRoot}
-            onChangeText={v => { setDraftRoot(v); setRootErr(""); }}
+            onChangeText={v => { setDraftRoot(v); setDirty(true); setRootErr(""); }}
             style={{
               flex: 1,
               color: colors.foreground,
@@ -364,34 +419,12 @@ function RepoProvisionPolicyControls({
         {rootErr ? <Text style={{ fontSize: xs, color: colors.statusDanger }}>{rootErr}</Text> : null}
       </View>
 
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-        <View style={{ flexShrink: 1 }}>
-          <Text style={{ color: colors.foreground, fontSize: xs, fontWeight: "600" }}>Auto-register provisioned repos</Text>
-          <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>
-            Off keeps provisioned clones in isolated managed directories
-          </Text>
-        </View>
-        <Pressable
-          accessibilityRole="switch"
-          accessibilityLabel="Auto-register provisioned repos"
-          accessibilityState={{ checked: autoRegister }}
-          disabled={savingPolicy}
-          onPress={() => void onSavePatch({ registerProvisionedRepos: !autoRegister })}
-          style={{
-            paddingHorizontal: 10,
-            paddingVertical: 5,
-            borderRadius: 999,
-            borderWidth: 1,
-            borderColor: autoRegister ? colors.accent : colors.border,
-            backgroundColor: autoRegister ? colors.surface2 : colors.surface0,
-            opacity: savingPolicy ? 0.6 : 1,
-          }}
-        >
-          <Text style={{ fontSize: xs, fontWeight: "700", color: autoRegister ? colors.accent : colors.foregroundMuted }}>
-            {autoRegister ? "On" : "Off"}
-          </Text>
-        </Pressable>
-      </View>
+      <AutoRegisterProvisionSwitch
+        theme={theme}
+        autoRegister={autoRegister}
+        savingPolicy={savingPolicy}
+        onToggle={() => void onSavePatch({ registerProvisionedRepos: !autoRegister })}
+      />
     </View>
   );
 }

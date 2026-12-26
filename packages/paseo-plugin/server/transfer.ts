@@ -62,6 +62,7 @@ import {
 } from "../shared/transfer";
 import { agentMeshV2Dir, readJsonStore, writeJsonStore, type BlockStore } from "./blocks";
 import { readCapabilities, readPaseoNodes } from "./paseo-nodes";
+import { resolveRemoteWorkerWorkspace } from "./repo-provision-worker";
 import {
   TunnelUnavailableError,
   createCloudflaredSetupManager,
@@ -512,47 +513,16 @@ async function verifyRemoteIdentity(target: PaseoApi, serverId: string): Promise
 
 async function resolveWorkspaceForWorker(
   target: PaseoApi,
-  endpoint: TransferEndpoint,
+  _endpoint: TransferEndpoint,
   resolvedProjectPath: string | undefined,
 ): Promise<{ workspaceId: string; cwd: string; createdWorkspace?: PaseoWorkspaceHandle }> {
-  if (typeof target.workspaces?.list === "function") {
-    try {
-      const listed = await target.workspaces.list({});
-      const entries = Array.isArray(listed?.entries) ? listed.entries : [];
-      const usable = entries.find(w => w && w.archivingAt == null && w.background !== true && w.id);
-      if (usable) {
-        return {
-          workspaceId: usable.id,
-          cwd: resolvedProjectPath ?? usable.workspaceDirectory ?? ".",
-        };
-      }
-    } catch {
-      // Fall through to workspace creation.
-    }
-  }
-  if (typeof target.workspaces?.create !== "function") {
-    throw new TransferError("REMOTE_RUNTIME_UNAVAILABLE", "Remote host does not support workspace creation for transfer workers.");
-  }
-  let cwd = resolvedProjectPath;
-  if (!cwd) {
-    try {
-      const projects = await target.projects.list();
-      cwd = projects.projects?.[0]?.projectRootPath;
-    } catch {
-      // Fall back to /tmp below.
-    }
-  }
-  if (!cwd) cwd = "/tmp";
-  const created = await target.workspaces.create({
-    source: { kind: "directory", path: cwd },
-    background: true,
+  return resolveRemoteWorkerWorkspace(target, {
     title: "agentmesh-xfer",
+    preferredPath: resolvedProjectPath,
+    onMissingCreate: () => {
+      throw new TransferError("REMOTE_RUNTIME_UNAVAILABLE", "Remote host does not support workspace creation for transfer workers.");
+    },
   });
-  return {
-    workspaceId: created.id,
-    cwd: created.current()?.workspaceDirectory ?? cwd,
-    createdWorkspace: created,
-  };
 }
 
 async function waitForWorkerReady(

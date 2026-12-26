@@ -138,7 +138,10 @@ function fail(
 
 function isProjectlessUnsupportedError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err ?? "");
-  return /managed_directory|projectless|Update the host/i.test(msg);
+  if (/managed_directory|projectless|Update the host/i.test(msg)) return true;
+  const mentionsLegacyKinds = /\bworktree\b/i.test(msg) && /\bdirectory\b/i.test(msg);
+  const isSchemaValidation = /invalid[_\s]+(?:discriminator|union|enum|option|input|literal)|expected\b/i.test(msg);
+  return mentionsLegacyKinds && isSchemaValidation;
 }
 
 function buildWorkspaceCreateSource(
@@ -747,13 +750,22 @@ export function registerDispatch(
     };
   }
 
-  async function readTargetHostPolicySafe(targetServerId: string): Promise<HostRoutingPolicy | undefined> {
-    if (!routing) return undefined;
+  async function readTargetHostPolicy(
+    targetServerId: string,
+    routeSummary: DispatchRouteSummary | undefined,
+  ): Promise<{ ok: true; policy: HostRoutingPolicy | undefined } | { ok: false; result: DispatchResult }> {
+    if (!routing) return { ok: true, policy: undefined };
     try {
       const policy = await routing.getPolicy();
-      return Object.hasOwn(policy.hostsByServerId, targetServerId) ? policy.hostsByServerId[targetServerId] : undefined;
+      return {
+        ok: true,
+        policy: Object.hasOwn(policy.hostsByServerId, targetServerId) ? policy.hostsByServerId[targetServerId] : undefined,
+      };
     } catch {
-      return undefined;
+      return {
+        ok: false,
+        result: fail("DISPATCH_CONFIG_INVALID", "Local routing policy configuration is invalid or unreadable.", undefined, routeSummary),
+      };
     }
   }
 
@@ -834,7 +846,9 @@ export function registerDispatch(
     if (!matchesProviderCapability(capabilities, ctx.intent)) {
       return fail("CAPABILITY_UNAVAILABLE", "Target host lacks a ready provider/model/mode matching this dispatch.", undefined, ctx.routeSummary);
     }
-    const targetHostPolicy = await readTargetHostPolicySafe(ctx.targetServerId);
+    const policyRes = await readTargetHostPolicy(ctx.targetServerId, ctx.routeSummary);
+    if (!policyRes.ok) return policyRes.result;
+    const targetHostPolicy = policyRes.policy;
     const prep = await repoProvisioner.prepareTarget({
       paseo,
       target,

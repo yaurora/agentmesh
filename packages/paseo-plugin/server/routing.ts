@@ -149,7 +149,7 @@ function resolveSourceProjectRefsForPlan(
   const sourceServerId = input.provisionOptions?.sourceServerId ?? selfServerId;
   const sourceNode = nodes.find(n => n.serverId === sourceServerId);
   const resolvedSource = resolveTargetProject(input.project, sourceNode?.capabilities?.projects ?? []);
-  if (!resolvedSource.ok) return undefined;
+  if (!resolvedSource.ok || resolvedSource.project.kind !== "git") return undefined;
   return [resolvedSource.project.projectId, resolvedSource.project.name, resolvedSource.project.rootPath];
 }
 

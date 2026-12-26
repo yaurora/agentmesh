@@ -813,3 +813,156 @@ test("EP-5: ephemeral workspaceMode fails over across workers without requiring 
   assert.notEqual(after.task.currentAttempt.serverId, firstHost);
   assert.equal(after.task.workspaceMode, "ephemeral");
 });
+
+test("Ticket 03 (M4): failover terminates deterministic REPO_PROVISION_FAILED instead of looping in waiting_for_host, and excludes failing target host on target-side provision failure", async t => {
+  const home = await mkdtemp(join(tmpdir(), "agentmesh-fo-m4-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  let now = 1_700_000_000_000;
+
+  const failoverMod = loadModule("server/failover.ts");
+  const rpcs = new Map();
+  const serverCtx = { handle: (contract, fn) => rpcs.set(contract.name, { contract, fn }), addHook: () => () => {} };
+
+  let dispatchMode = "clone_no_origin";
+  let dispatchedExclusions = [];
+  const stubDispatcher = {
+    dispatch: async input => {
+      dispatchedExclusions.push([...(input.routing?.excludeServerIds ?? [])]);
+      if (dispatchMode === "clone_no_origin") {
+        return {
+          ok: false,
+          errorCode: "REPO_PROVISION_FAILED",
+          reason: "Source repository has no usable remote origin URL for clone provisioning.",
+          routeSummary: { selectionMode: "auto", candidatesCount: 2, eligibleCount: 2, selectedServerId: "mac-a" },
+        };
+      }
+      if (dispatchMode === "lease_then_source_fail") {
+        if (dispatchedExclusions.length === 1) {
+          return {
+            ok: true,
+            reused: false,
+            trustBoundary: "host-level-guardrail",
+            receipt: {
+              targetServerId: "mac-a",
+              selectionMode: "auto",
+              project: "local-only",
+              attemptId: input.attemptId,
+              idempotencyKey: input.idempotencyKey,
+              digest: "d1",
+              status: "confirmed",
+              workspaceId: "wks_1",
+              agentId: "ag_1",
+              createdAt: now,
+              updatedAt: now,
+            },
+          };
+        }
+        return {
+          ok: false,
+          errorCode: "REPO_PROVISION_FAILED",
+          reason: "Source repository has no usable remote origin URL for clone provisioning.",
+          routeSummary: { selectionMode: "auto", candidatesCount: 1, eligibleCount: 1, selectedServerId: "mac-b" },
+        };
+      }
+      if (dispatchMode === "target_fail_then_recover") {
+        const excluded = input.routing?.excludeServerIds ?? [];
+        if (!excluded.includes("mac-a")) {
+          return {
+            ok: false,
+            errorCode: "REPO_PROVISION_FAILED",
+            reason: "Remote host does not expose terminal execution for repo provisioning.",
+            routeSummary: { selectionMode: "auto", candidatesCount: 2, eligibleCount: 2, selectedServerId: "mac-a" },
+          };
+        }
+        return {
+          ok: true,
+          reused: false,
+          trustBoundary: "host-level-guardrail",
+          receipt: {
+            targetServerId: "mac-b",
+            selectionMode: "auto",
+            project: "demo",
+            attemptId: input.attemptId,
+            idempotencyKey: input.idempotencyKey,
+            digest: "d2",
+            status: "confirmed",
+            workspaceId: "wks_2",
+            agentId: "ag_2",
+            createdAt: now,
+            updatedAt: now,
+          },
+        };
+      }
+      throw new Error("unexpected mode");
+    },
+    status: async () => ({
+      ok: true,
+      state: "unreachable",
+      safeToRedistribute: false,
+      targetServerId: "mac-a",
+      project: "local-only",
+      attemptId: "fo-m4-mid-e1",
+      idempotencyKey: "fo-fo-m4-mid-e1",
+    }),
+  };
+
+  const failover = failoverMod.registerFailover(serverCtx, stubDispatcher, {
+    storePath: join(home, "failover.json"),
+    now: () => now,
+    autoStartWatchdog: false,
+  });
+  t.after(() => failover.dispose());
+  const call = async (name, input) => {
+    const rpc = rpcs.get(name);
+    return rpc.contract.output.parse(await rpc.fn(rpc.contract.input.parse(input), { paseo: {} }));
+  };
+
+  // 1. Source/config deterministic REPO_PROVISION_FAILED on submit fails immediately (not stuck in waiting_for_host).
+  const submitFail = await call("mesh.failover-dispatch", {
+    taskId: "fo-m4-submit",
+    project: "local-only",
+    prompt: "Clone local-only repo",
+    provisionRepo: "clone",
+  });
+  assert.equal(submitFail.ok, false);
+  assert.equal(submitFail.errorCode, "REPO_PROVISION_FAILED");
+
+  // 2. Source/config deterministic REPO_PROVISION_FAILED during failover transitions cleanly to needs_review.
+  dispatchMode = "lease_then_source_fail";
+  dispatchedExclusions = [];
+  const mid = await call("mesh.failover-dispatch", {
+    taskId: "fo-m4-mid",
+    project: "local-only",
+    prompt: "Failover clone local-only",
+    provisionRepo: "clone",
+    policy: { effectClass: "class_a", leaseTtlMs: 30_000, gracePeriodMs: 10_000, maxAttempts: 3 },
+  });
+  assert.equal(mid.ok, true);
+  assert.equal(mid.task.state, "leased");
+  now += 45_000;
+  await failover.tick({});
+  const midAfter = await call("mesh.failover-status", { taskId: "fo-m4-mid" });
+  assert.equal(midAfter.ok, true);
+  assert.equal(midAfter.task.state, "needs_review");
+  assert.equal(midAfter.task.lastReasonCode, "REPO_PROVISION_FAILED");
+
+  // 3. Target-specific REPO_PROVISION_FAILED excludes the failing target host so the next tick recovers on mac-b.
+  dispatchMode = "target_fail_then_recover";
+  dispatchedExclusions = [];
+  const tgt = await call("mesh.failover-dispatch", {
+    taskId: "fo-m4-target",
+    project: "demo",
+    prompt: "Recover onto healthy host",
+    provisionRepo: "bundle",
+  });
+  assert.equal(tgt.ok, true);
+  assert.equal(tgt.task.state, "waiting_for_host");
+  assert.equal(tgt.task.excludedServerIds.includes("mac-a"), true, "failing target host mac-a must be excluded");
+  assert.equal((tgt.task.failedServerIds ?? []).includes("mac-a"), true);
+
+  await failover.tick({});
+  const tgtAfter = await call("mesh.failover-status", { taskId: "fo-m4-target" });
+  assert.equal(tgtAfter.ok, true);
+  assert.equal(tgtAfter.task.state, "leased");
+  assert.equal(tgtAfter.task.currentAttempt?.serverId, "mac-b");
+});

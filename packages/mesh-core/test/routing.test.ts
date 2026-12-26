@@ -541,3 +541,73 @@ test("RP-1/RP-2: provisionRepo never keeps PROJECT_NOT_FOUND; bundle keeps missi
   assert.equal(normalized.hostsByServerId.srv_win?.reposRoot, "C:\\repo");
   assert.equal(normalized.hostsByServerId.srv_win?.registerProvisionedRepos, true);
 });
+
+test("Ticket 04 (M2): planRoute verifies a matching git source project exists before advertising requiresRepoProvision", () => {
+  const { nodes, policy, load } = baseFleet();
+  const nonGitNotes = {
+    projectId: "prj_notes",
+    name: "notes",
+    rootPath: "/Users/dev/notes",
+    kind: "non_git" as const,
+  };
+  const winMissingAll = nodes.map(n => {
+    if (n.serverId === "srv_win") {
+      return { ...n, capabilities: { ...n.capabilities!, projectCount: 0, projects: [] } };
+    }
+    if (n.serverId === "srv_mbp") {
+      return { ...n, capabilities: { ...n.capabilities!, projectCount: 2, projects: [PROJECT_AM, nonGitNotes] } };
+    }
+    return n;
+  });
+
+  // 1. non_git source on coordinator must NOT qualify srv_win for repo provisioning.
+  const nonGitPlan = planRoute({
+    request: { project: "notes", requiredOs: "win32", provisionRepo: "bundle" },
+    selfServerId: "srv_mbp",
+    nodes: winMissingAll,
+    policy,
+    loadByServerId: load,
+  });
+  assert.equal(nonGitPlan.action, "blocked");
+  if (nonGitPlan.action === "blocked") {
+    assert.match(nonGitPlan.reason, /non-git/i);
+  }
+  const winNonGit = nonGitPlan.candidates.find(c => c.serverId === "srv_win");
+  assert.equal(winNonGit?.requiresRepoProvision, undefined);
+  assert.ok(winNonGit?.disqualifications.includes("PROJECT_NOT_FOUND"));
+
+  // 2. Nonexistent source project on coordinator must NOT qualify srv_win for repo provisioning.
+  const missingSrcPlan = planRoute({
+    request: { project: "does-not-exist", requiredOs: "win32", provisionRepo: "bundle" },
+    selfServerId: "srv_mbp",
+    nodes: winMissingAll,
+    policy,
+    loadByServerId: load,
+  });
+  assert.equal(missingSrcPlan.action, "blocked");
+  assert.equal(missingSrcPlan.candidates.find(c => c.serverId === "srv_win")?.requiresRepoProvision, undefined);
+
+  // 3. Explicit remote sourceServerId that is offline blocks provisioning; online remote git source succeeds.
+  const offlineMaca = winMissingAll.map(n => (n.serverId === "srv_maca" ? { ...n, status: "offline" as const } : n));
+  const offlineSrcPlan = planRoute({
+    request: { project: "agentmesh", requiredOs: "win32", provisionRepo: "bundle", provisionOptions: { sourceServerId: "srv_maca" } },
+    selfServerId: "srv_mbp",
+    nodes: offlineMaca,
+    policy,
+    loadByServerId: load,
+  });
+  assert.equal(offlineSrcPlan.action, "blocked");
+
+  const validRemoteSrcPlan = planRoute({
+    request: { project: "agentmesh", requiredOs: "win32", provisionRepo: "bundle", provisionOptions: { sourceServerId: "srv_maca" } },
+    selfServerId: "srv_mbp",
+    nodes: winMissingAll,
+    policy,
+    loadByServerId: load,
+  });
+  assert.equal(validRemoteSrcPlan.action, "dispatch");
+  if (validRemoteSrcPlan.action === "dispatch") {
+    assert.equal(validRemoteSrcPlan.selectedServerId, "srv_win");
+    assert.equal(validRemoteSrcPlan.candidates.find(c => c.serverId === "srv_win")?.requiresRepoProvision, true);
+  }
+});
