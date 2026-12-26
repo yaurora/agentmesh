@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Icon, TextInput, copyText } from "@getpaseo/plugin/client/ui";
 import { useRpc, useSubscription, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
@@ -122,6 +122,73 @@ function LiveStreamSubscriber({
   return null;
 }
 
+function agentStatusMeta(agent: FleetLiveAgent): { dotTone: Tone; statusLabel: string } {
+  if (agent.status === "error") return { dotTone: "danger", statusLabel: "Error" };
+  if (agent.attentionReason === "permission") return { dotTone: "warning", statusLabel: "Waiting permission" };
+  if (agent.status === "running" || agent.status === "initializing") return { dotTone: "accent", statusLabel: "Running" };
+  return { dotTone: "success", statusLabel: "Idle" };
+}
+
+function formatStreamUsage(usage: { inputTokens?: number; outputTokens?: number } | undefined, paused: boolean): string {
+  if (!usage) return paused ? "Paused" : "Live · Paseo timeline stream";
+  const parts: string[] = [];
+  if (usage.inputTokens) parts.push(`${(usage.inputTokens / 1000).toFixed(1)}k in`);
+  if (usage.outputTokens) parts.push(`${(usage.outputTokens / 1000).toFixed(1)}k out`);
+  return parts.join(" · ");
+}
+
+function AgentStreamBody({
+  theme,
+  entries,
+  unavailable,
+  paused,
+  usage,
+}: {
+  theme: Theme;
+  entries: readonly TimelineEventEntry[];
+  unavailable: boolean;
+  paused: boolean;
+  usage?: { inputTokens?: number; outputTokens?: number };
+}) {
+  const { colors, fontSize } = theme;
+  const xs = Math.max(10, (fontSize?.sm ?? 12) - 1);
+  return (
+    <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingHorizontal: 11, paddingVertical: 8, gap: 5 }}>
+      {unavailable ? (
+        <Text style={{ fontSize: xs, color: colors.statusWarning }}>Live timeline unavailable for this session.</Text>
+      ) : entries.length === 0 ? (
+        <Text style={{ fontSize: xs, color: colors.foregroundMuted }}>
+          {paused ? "Stream paused." : "Waiting for timeline events…"}
+        </Text>
+      ) : (
+        entries.slice(-7).map(ev => {
+          const st = entryStyle(ev.kind, theme);
+          return (
+            <View key={ev.id} style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+              <Text style={{ width: 34, fontFamily: "monospace", fontSize: xs, color: st.color, fontWeight: "700" }}>
+                {st.tag}
+              </Text>
+              <Text numberOfLines={2} style={{ flex: 1, fontSize: xs, color: colors.foreground }}>
+                {ev.label}
+              </Text>
+            </View>
+          );
+        })
+      )}
+      <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingTop: 6, flexDirection: "row", justifyContent: "space-between", gap: 6 }}>
+        <Text style={{ fontFamily: "monospace", fontSize: xs, color: colors.foregroundMuted }}>
+          {formatStreamUsage(usage, paused)}
+        </Text>
+        {usage && (
+          <Text style={{ fontSize: xs, color: colors.foregroundMuted }}>
+            {paused ? "Paused" : "Paseo stream"}
+          </Text>
+        )}
+      </View>
+    </View>
+  );
+}
+
 function AgentStreamCard({
   theme,
   serverId,
@@ -145,10 +212,7 @@ function AgentStreamCard({
   const { colors, fontSize } = theme;
   const sm = fontSize?.sm ?? 12;
   const xs = Math.max(10, sm - 1);
-  const isWait = agent.attentionReason === "permission";
-  const isErr = agent.status === "error";
-  const isRun = agent.status === "running" || agent.status === "initializing";
-  const dotTone: Tone = isErr ? "danger" : isWait ? "warning" : isRun ? "accent" : "success";
+  const { dotTone, statusLabel } = agentStatusMeta(agent);
 
   function handleStream(ev: AgentStreamEvent) {
     if (ev.type === "reset") {
@@ -205,49 +269,13 @@ function AgentStreamCard({
             {agent.model ? `${agent.provider} · ${agent.model}` : agent.provider}
           </Text>
           <Text style={{ fontSize: xs, fontWeight: "600", color: toneColor(theme, dotTone) }}>
-            {isWait ? "Waiting permission" : isErr ? "Error" : isRun ? "Running" : "Idle"}
+            {statusLabel}
           </Text>
         </View>
       </Pressable>
 
       {expanded && (
-        <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingHorizontal: 11, paddingVertical: 8, gap: 5 }}>
-          {unavailable ? (
-            <Text style={{ fontSize: xs, color: colors.statusWarning }}>Live timeline unavailable for this session.</Text>
-          ) : entries.length === 0 ? (
-            <Text style={{ fontSize: xs, color: colors.foregroundMuted }}>
-              {paused ? "Stream paused." : "Waiting for timeline events…"}
-            </Text>
-          ) : (
-            entries.slice(-7).map(ev => {
-              const st = entryStyle(ev.kind, theme);
-              return (
-                <View key={ev.id} style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
-                  <Text style={{ width: 34, fontFamily: "monospace", fontSize: xs, color: st.color, fontWeight: "700" }}>
-                    {st.tag}
-                  </Text>
-                  <Text numberOfLines={2} style={{ flex: 1, fontSize: xs, color: colors.foreground }}>
-                    {ev.label}
-                  </Text>
-                </View>
-              );
-            })
-          )}
-          <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingTop: 6, flexDirection: "row", justifyContent: "space-between", gap: 6 }}>
-            <Text style={{ fontFamily: "monospace", fontSize: xs, color: colors.foregroundMuted }}>
-              {usage
-                ? `${usage.inputTokens ? `${(usage.inputTokens / 1000).toFixed(1)}k in` : ""}${usage.inputTokens && usage.outputTokens ? " · " : ""}${usage.outputTokens ? `${usage.outputTokens} out` : ""}`
-                : paused
-                  ? "Paused"
-                  : "Live · Paseo timeline stream"}
-            </Text>
-            {usage && (
-              <Text style={{ fontSize: xs, color: colors.foregroundMuted }}>
-                {paused ? "Paused" : "Paseo stream"}
-              </Text>
-            )}
-          </View>
-        </View>
+        <AgentStreamBody theme={theme} entries={entries} unavailable={unavailable} paused={paused} usage={usage} />
       )}
     </View>
   );
@@ -368,6 +396,962 @@ function RepoProvisionPolicyControls({
   );
 }
 
+function MachineHeaderBlock({
+  theme,
+  node,
+  names,
+  platform,
+  copiedId,
+  onCopyServerId,
+  onClose,
+}: {
+  theme: Theme;
+  node: PaseoNodeEntry;
+  names: Names;
+  platform: string;
+  copiedId: boolean;
+  onCopyServerId: () => void;
+  onClose: () => void;
+}) {
+  const { colors, fontSize } = theme;
+  const sm = fontSize?.sm ?? 12;
+  const xs = Math.max(10, sm - 1);
+  const base = fontSize?.base ?? 14;
+  const badge = statusBadge(node);
+  const routeSuffix = node.routeKind && node.routeKind !== "unknown" ? ` · ${node.routeKind}` : "";
+  return (
+    <>
+      <View style={{ flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 10 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexShrink: 1 }}>
+          <View style={{
+            width: 46,
+            height: 46,
+            borderRadius: 23,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: colors.surface0,
+            borderWidth: 1.5,
+            borderColor: toneColor(theme, badge.tone),
+          }}>
+            <Icon name={iconForNode(node)} size={20} color={colors.foreground} />
+          </View>
+          <View style={{ gap: 2, flexShrink: 1 }}>
+            <Text style={{ fontSize: 10, color: colors.foregroundMuted, fontWeight: "700", letterSpacing: 0.7 }}>
+              {linkBadges[node.linkKind].toUpperCase()}
+            </Text>
+            <Text accessibilityRole="header" numberOfLines={1} style={{ color: colors.foreground, fontSize: base + 2, fontWeight: "700" }}>
+              {displayName(node, names)}
+            </Text>
+            <Text style={{ fontSize: xs, color: colors.foregroundMuted }}>
+              {badge.label}{platform ? ` · ${platform}` : ""}{routeSuffix}
+            </Text>
+          </View>
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Close machine inspector"
+          onPress={onClose}
+          style={{
+            width: 32,
+            height: 32,
+            borderRadius: 9,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: colors.surface2,
+            borderWidth: 1,
+            borderColor: colors.border,
+          }}
+        >
+          <Icon name="X" size={14} color={colors.foregroundMuted} />
+        </Pressable>
+      </View>
+
+      {node.serverId && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Copy server ID"
+          onPress={onCopyServerId}
+          style={{
+            alignSelf: "flex-start",
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+            paddingHorizontal: 9,
+            paddingVertical: 4,
+            borderRadius: 7,
+            backgroundColor: colors.surface0,
+            borderWidth: 1,
+            borderColor: colors.border,
+          }}
+        >
+          <Text selectable style={{ color: colors.foregroundMuted, fontSize: xs, fontFamily: "monospace" }}>{node.serverId}</Text>
+          <Icon name={copiedId ? "Check" : "Copy"} size={11} color={copiedId ? colors.statusSuccess : colors.foregroundMuted} />
+        </Pressable>
+      )}
+    </>
+  );
+}
+
+function MachineActionsRow({
+  theme,
+  node,
+  names,
+  canInspectLive,
+  hasReadyProviders,
+  projectCount,
+  onOpenDispatch,
+  onOpenTransfer,
+  onOpenProjectsForHost,
+  onOpenNewProject,
+}: {
+  theme: Theme;
+  node: PaseoNodeEntry;
+  names: Names;
+  canInspectLive: boolean;
+  hasReadyProviders: boolean;
+  projectCount?: number;
+  onOpenDispatch: (serverId: string) => void;
+  onOpenTransfer?: (serverId: string) => void;
+  onOpenProjectsForHost: (serverId: string) => void;
+  onOpenNewProject: (serverId: string) => void;
+}) {
+  if (!node.serverId) return null;
+  const { colors, fontSize } = theme;
+  const sm = fontSize?.sm ?? 12;
+  const xs = Math.max(10, sm - 1);
+  const label = displayName(node, names);
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+      {hasReadyProviders && canInspectLive && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Dispatch task to ${label}`}
+          onPress={() => onOpenDispatch(node.serverId!)}
+          style={{ minHeight: 36, paddingHorizontal: 14, borderRadius: 9, justifyContent: "center", backgroundColor: colors.accent }}
+        >
+          <Text style={{ color: colors.accentForeground ?? colors.surface0, fontSize: sm, fontWeight: "700" }}>Dispatch task</Text>
+        </Pressable>
+      )}
+      {onOpenTransfer && canInspectLive && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Transfer file with ${label}`}
+          onPress={() => onOpenTransfer(node.serverId!)}
+          style={{ minHeight: 36, paddingHorizontal: 12, borderRadius: 9, justifyContent: "center", backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}
+        >
+          <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "600" }}>Transfer file</Text>
+        </Pressable>
+      )}
+      {projectCount !== undefined && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`View projects on ${label}`}
+          onPress={() => onOpenProjectsForHost(node.serverId!)}
+          style={{ minHeight: 36, paddingHorizontal: 12, borderRadius: 9, justifyContent: "center", backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}
+        >
+          <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "600" }}>
+            {projectCount} {projectCount === 1 ? "project" : "projects"}
+          </Text>
+        </Pressable>
+      )}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Add project on ${label}`}
+        onPress={() => onOpenNewProject(node.serverId!)}
+        style={{ minHeight: 34, paddingHorizontal: 6, justifyContent: "center" }}
+      >
+        <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontWeight: "600" }}>+ Add project</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function MachineWorkspacesList({ theme, workspaces }: { theme: Theme; workspaces: readonly HostWorkspaceSummary[] }) {
+  if (workspaces.length === 0) return null;
+  const { colors, fontSize } = theme;
+  const sm = fontSize?.sm ?? 12;
+  const xs = Math.max(10, sm - 1);
+  const mono = { color: colors.foregroundMuted, fontSize: xs, fontFamily: "monospace" };
+  return (
+    <View style={{ gap: 6, paddingTop: 4 }}>
+      <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "700" }}>Workspaces</Text>
+      {workspaces.slice(0, 5).map(ws => {
+        const add = ws.diffStat?.additions ?? 0;
+        const del = ws.diffStat?.deletions ?? 0;
+        const total = add + del;
+        const addPct = total > 0 ? Math.round((add / total) * 100) : 0;
+        return (
+          <View key={ws.id} style={{ gap: 4, borderTopWidth: 1, borderColor: colors.border, paddingTop: 7 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 }}>
+                <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: toneColor(theme, workspaceTone(ws)) }} />
+                <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: sm, fontWeight: "600", flexShrink: 1 }}>
+                  {ws.projectName}
+                </Text>
+              </View>
+              <Text style={mono}>
+                {ws.branch ? `${ws.branch} ` : ""}
+                {total > 0 ? `+${add} -${del}` : ws.status}
+              </Text>
+            </View>
+            {total > 0 && (
+              <View style={{ height: 3, borderRadius: 2, backgroundColor: colors.statusDanger, overflow: "hidden", flexDirection: "row" }}>
+                <View style={{ width: `${addPct}%`, height: 3, backgroundColor: colors.statusSuccess }} />
+              </View>
+            )}
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+function MachineProvidersList({
+  theme,
+  readyProviders,
+  openProvider,
+  onToggleProvider,
+}: {
+  theme: Theme;
+  readyProviders: readonly { id: string; defaultModel?: string; modes: string[]; models: string[] }[];
+  openProvider: string;
+  onToggleProvider: (id: string) => void;
+}) {
+  const { colors, fontSize } = theme;
+  const sm = fontSize?.sm ?? 12;
+  const xs = Math.max(10, sm - 1);
+  const mono = { color: colors.foregroundMuted, fontSize: xs, fontFamily: "monospace" };
+  return (
+    <View style={{ gap: 4, paddingTop: 4 }}>
+      <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "700" }}>
+        {readyProviders.length > 0 ? "Ready Providers" : "No ready providers"}
+      </Text>
+      {readyProviders.map(p => {
+        const isOpen = openProvider === p.id;
+        return (
+          <View key={p.id} style={{ borderTopWidth: 1, borderColor: colors.border }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Inspect provider · ${p.id}`}
+              accessibilityState={{ expanded: isOpen }}
+              onPress={() => onToggleProvider(isOpen ? "" : p.id)}
+              style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", minHeight: 36, gap: 6 }}
+            >
+              <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "600" }}>
+                {isOpen ? "▾ " : "▸ "}{p.id}
+              </Text>
+              <Text style={{ fontSize: xs, color: colors.statusSuccess, fontWeight: "600" }}>
+                {p.defaultModel ?? "Ready"}
+              </Text>
+            </Pressable>
+            {isOpen && (
+              <View style={{ paddingBottom: 8, gap: 3 }}>
+                {p.modes.length > 0 && <Text selectable style={mono}>Modes · {p.modes.join(", ")}</Text>}
+                <Text selectable style={mono}>{p.models.join(" · ") || "No selectable models"}</Text>
+              </View>
+            )}
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+function StreamStatusHeader({
+  theme,
+  paused,
+  onTogglePaused,
+}: {
+  theme: Theme;
+  paused: boolean;
+  onTogglePaused: () => void;
+}) {
+  const { colors, fontSize } = theme;
+  const xs = Math.max(10, (fontSize?.sm ?? 12) - 1);
+  const statusColor = paused ? colors.foregroundMuted : colors.statusSuccess;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+      <View style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingHorizontal: 9,
+        paddingVertical: 4,
+        borderRadius: 999,
+        backgroundColor: colors.surface0,
+        borderWidth: 1,
+        borderColor: paused ? colors.border : colors.statusSuccess,
+      }}>
+        <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: statusColor }} />
+        <Text style={{ fontSize: xs, fontWeight: "600", color: statusColor }}>
+          {paused ? "Stream paused" : "Live stream"}
+        </Text>
+      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={paused ? "Resume live stream" : "Pause live stream"}
+        onPress={onTogglePaused}
+        style={{ minHeight: 30, paddingHorizontal: 11, borderRadius: 8, justifyContent: "center", backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}
+      >
+        <Text style={{ fontSize: xs, color: colors.foreground, fontWeight: "600" }}>{paused ? "Resume" : "Pause"}</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function MachineLiveTab({
+  theme,
+  node,
+  canInspectLive,
+  paused,
+  onTogglePaused,
+  liveAgents,
+  isLoadingInspect,
+  defaultOpenId,
+  nowMs,
+  onToggleAgent,
+  workspaces,
+  showProviders,
+  readyProviders,
+  openProvider,
+  onToggleProvider,
+}: {
+  theme: Theme;
+  node: PaseoNodeEntry;
+  canInspectLive: boolean;
+  paused: boolean;
+  onTogglePaused: () => void;
+  liveAgents: readonly FleetLiveAgent[];
+  isLoadingInspect: boolean;
+  defaultOpenId: string;
+  nowMs: number;
+  onToggleAgent: (id: string) => void;
+  workspaces: readonly HostWorkspaceSummary[];
+  showProviders: boolean;
+  readyProviders: readonly { id: string; defaultModel?: string; modes: string[]; models: string[] }[];
+  openProvider: string;
+  onToggleProvider: (id: string) => void;
+}) {
+  const { colors, fontSize } = theme;
+  const sm = fontSize?.sm ?? 12;
+  return (
+    <View style={{ gap: 10 }}>
+      {canInspectLive && <StreamStatusHeader theme={theme} paused={paused} onTogglePaused={onTogglePaused} />}
+      {node.linkKind === "app-only" && (
+        <Text style={{ fontSize: sm, color: colors.foregroundMuted }}>
+          Visible only while the Paseo app is open. No background daemon link to stream live work.
+        </Text>
+      )}
+      {canInspectLive && node.serverId && (
+        liveAgents.length === 0 ? (
+          <Text style={{ fontSize: sm, color: colors.foregroundMuted }}>
+            {isLoadingInspect ? "Loading active sessions…" : "No active agents on this node right now."}
+          </Text>
+        ) : (
+          <View style={{ gap: 8 }}>
+            {liveAgents.slice(0, 6).map(agent => (
+              <AgentStreamCard
+                key={agent.id}
+                theme={theme}
+                serverId={node.serverId!}
+                agent={agent}
+                expanded={defaultOpenId === agent.id}
+                paused={paused}
+                nowMs={nowMs}
+                onToggle={() => onToggleAgent(defaultOpenId === agent.id ? "__none__" : agent.id)}
+              />
+            ))}
+          </View>
+        )
+      )}
+      <MachineWorkspacesList theme={theme} workspaces={workspaces} />
+      {showProviders && (
+        <MachineProvidersList
+          theme={theme}
+          readyProviders={readyProviders}
+          openProvider={openProvider}
+          onToggleProvider={onToggleProvider}
+        />
+      )}
+    </View>
+  );
+}
+
+function MachineRoutesTab({
+  theme,
+  node,
+  peers,
+  edgeMap,
+  names,
+  onSelectMachine,
+  onSelectPair,
+}: {
+  theme: Theme;
+  node: PaseoNodeEntry;
+  peers: readonly PaseoNodeEntry[];
+  edgeMap: ReadonlyMap<string, PaseoMeshEdge>;
+  names: Names;
+  onSelectMachine: (serverId: string) => void;
+  onSelectPair: (a: string, b: string) => void;
+}) {
+  const { colors, fontSize } = theme;
+  const sm = fontSize?.sm ?? 12;
+  const xs = Math.max(10, sm - 1);
+  return (
+    <View style={{ gap: 6 }}>
+      {peers.length === 0 ? (
+        <Text style={{ fontSize: sm, color: colors.foregroundMuted }}>No other peers known yet.</Text>
+      ) : peers.map(peer => {
+        const peerId = peer.serverId!;
+        const out = legBadge(node.serverId ? edgeMap.get(`${node.serverId}\0${peerId}`) : undefined);
+        const inc = legBadge(node.serverId ? edgeMap.get(`${peerId}\0${node.serverId}`) : undefined);
+        return (
+          <View
+            key={peerId}
+            style={{
+              borderWidth: 1,
+              borderColor: colors.border,
+              borderRadius: 10,
+              backgroundColor: colors.surface0,
+              paddingHorizontal: 11,
+              paddingVertical: 9,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 6,
+            }}
+          >
+            <Pressable accessibilityRole="button" accessibilityLabel={`Jump to ${displayName(peer, names)}`} onPress={() => onSelectMachine(peerId)} style={{ flexShrink: 1 }}>
+              <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: sm, fontWeight: "600" }}>
+                {displayName(peer, names)}
+              </Text>
+            </Pressable>
+            {node.serverId && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Inspect link ${displayName(node, names)} and ${displayName(peer, names)}`}
+                onPress={() => onSelectPair(node.serverId!, peerId)}
+                style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
+              >
+                <Text style={{ fontFamily: "monospace", fontSize: xs, fontWeight: "700", color: toneColor(theme, out.tone) }}>→{out.text}</Text>
+                <Text style={{ fontFamily: "monospace", fontSize: xs, fontWeight: "700", color: toneColor(theme, inc.tone) }}>←{inc.text}</Text>
+              </Pressable>
+            )}
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+function PlatformOptionRow<T extends string>({
+  theme,
+  title,
+  isSelf,
+  currentValue,
+  options,
+  savingPolicy,
+  onSelect,
+}: {
+  theme: Theme;
+  title: string;
+  isSelf: boolean;
+  currentValue: T | undefined;
+  options: ReadonlyArray<readonly [T | null, string]>;
+  savingPolicy: boolean;
+  onSelect: (value: T | null) => void;
+}) {
+  const { colors, fontSize } = theme;
+  const xs = Math.max(10, (fontSize?.sm ?? 12) - 1);
+  return (
+    <View style={{ gap: 5 }}>
+      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontWeight: "600" }}>{title}</Text>
+        <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontFamily: "monospace" }}>
+          {isSelf ? "auto · node:os" : (currentValue ? "explicit" : "unset")}
+        </Text>
+      </View>
+      {isSelf ? (
+        <Text style={{ color: colors.foreground, fontSize: xs, fontFamily: "monospace" }}>{currentValue ?? "unknown"}</Text>
+      ) : (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+          {options.map(([optVal, label]) => {
+            const active = (currentValue ?? null) === optVal;
+            return (
+              <Pressable
+                key={label}
+                accessibilityRole="button"
+                accessibilityLabel={`Set ${title} ${label}`}
+                accessibilityState={{ selected: active }}
+                disabled={savingPolicy}
+                onPress={() => onSelect(optVal)}
+                style={{
+                  paddingHorizontal: 9,
+                  paddingVertical: 5,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: active ? colors.accent : colors.border,
+                  backgroundColor: active ? colors.surface2 : colors.surface0,
+                  opacity: savingPolicy ? 0.6 : 1,
+                }}
+              >
+                <Text style={{ fontSize: xs, fontWeight: "600", color: active ? colors.accent : colors.foreground }}>{label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
+    </View>
+  );
+}
+
+function MachineRoutingPolicySection({
+  theme,
+  serverId,
+  isSelf,
+  effectiveRole,
+  effectiveCap,
+  effectiveOs,
+  effectiveArch,
+  isDraining,
+  routingPolicy,
+  savingPolicy,
+  policyError,
+  onSavePatch,
+}: {
+  theme: Theme;
+  serverId: string;
+  isSelf: boolean;
+  effectiveRole: HostRole;
+  effectiveCap: number;
+  effectiveOs?: string;
+  effectiveArch?: string;
+  isDraining: boolean;
+  routingPolicy?: HostRoutingPolicy;
+  savingPolicy: boolean;
+  policyError: string;
+  onSavePatch: (patch: HostRoutingPatch) => Promise<void>;
+}) {
+  const { colors, fontSize } = theme;
+  const sm = fontSize?.sm ?? 12;
+  const xs = Math.max(10, sm - 1);
+  return (
+    <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingTop: 10, gap: 10 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+        <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "600" }}>Host routing policy</Text>
+        <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>Coordinator-local</Text>
+      </View>
+      <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>
+        Saved in local routing.json on this coordinator daemon (not replicated to peers).
+      </Text>
+
+      <View style={{ gap: 5 }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontWeight: "600" }}>Role</Text>
+        <View style={{ flexDirection: "row", gap: 6 }}>
+          {([["coordinator", "Coordinator"], ["worker", "Worker"], ["reserved", "Reserved"]] as const).map(([roleId, label]) => {
+            const active = effectiveRole === roleId;
+            return (
+              <Pressable
+                key={roleId}
+                accessibilityRole="button"
+                accessibilityLabel={`Set role ${label}`}
+                accessibilityState={{ selected: active }}
+                disabled={savingPolicy}
+                onPress={() => {
+                  const patch: HostRoutingPatch = { role: roleId };
+                  if (roleId === "reserved") patch.maxConcurrent = 0;
+                  else if (effectiveCap === 0) patch.maxConcurrent = null;
+                  void onSavePatch(patch);
+                }}
+                style={{
+                  flex: 1,
+                  minHeight: 32,
+                  borderRadius: 8,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  borderWidth: 1,
+                  borderColor: active ? colors.accent : colors.border,
+                  backgroundColor: active ? colors.surface2 : colors.surface0,
+                  opacity: savingPolicy ? 0.6 : 1,
+                }}
+              >
+                <Text style={{ fontSize: xs, fontWeight: "600", color: active ? colors.accent : colors.foreground }}>{label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      <PlatformOptionRow<HostOs>
+        theme={theme}
+        title="OS"
+        isSelf={isSelf}
+        currentValue={effectiveOs as HostOs | undefined}
+        options={[[null, "Unset"], ["darwin", "macOS"], ["win32", "Windows"], ["linux", "Linux"]]}
+        savingPolicy={savingPolicy}
+        onSelect={osVal => void onSavePatch({ os: osVal })}
+      />
+
+      <PlatformOptionRow<HostArch>
+        theme={theme}
+        title="Arch"
+        isSelf={isSelf}
+        currentValue={effectiveArch as HostArch | undefined}
+        options={[[null, "Unset"], ["arm64", "arm64"], ["x64", "x64"]]}
+        savingPolicy={savingPolicy}
+        onSelect={archVal => void onSavePatch({ arch: archVal })}
+      />
+
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <View style={{ flexShrink: 1 }}>
+          <Text style={{ color: colors.foreground, fontSize: xs, fontWeight: "600" }}>Max concurrent</Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>Running + initializing + waiting permission</Text>
+        </View>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Decrease max concurrent"
+            disabled={savingPolicy || effectiveCap <= 0}
+            onPress={() => void onSavePatch({ maxConcurrent: Math.max(0, effectiveCap - 1) })}
+            style={{ width: 30, height: 30, borderRadius: 8, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, opacity: savingPolicy || effectiveCap <= 0 ? 0.45 : 1 }}
+          >
+            <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "700" }}>−</Text>
+          </Pressable>
+          <Text style={{ minWidth: 24, textAlign: "center", fontFamily: "monospace", fontSize: sm, fontWeight: "700", color: colors.foreground }}>
+            {effectiveCap}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Increase max concurrent"
+            disabled={savingPolicy || effectiveCap >= 16}
+            onPress={() => void onSavePatch({ maxConcurrent: Math.min(16, effectiveCap + 1) })}
+            style={{ width: 30, height: 30, borderRadius: 8, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, opacity: savingPolicy || effectiveCap >= 16 ? 0.45 : 1 }}
+          >
+            <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "700" }}>+</Text>
+          </Pressable>
+        </View>
+      </View>
+
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <View style={{ flexShrink: 1 }}>
+          <Text style={{ color: colors.foreground, fontSize: xs, fontWeight: "600" }}>Drain host</Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>Pause new dispatches without disconnecting</Text>
+        </View>
+        <Pressable
+          accessibilityRole="switch"
+          accessibilityLabel="Drain host"
+          accessibilityState={{ checked: isDraining }}
+          disabled={savingPolicy}
+          onPress={() => void onSavePatch({ drain: !isDraining })}
+          style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, borderWidth: 1, borderColor: isDraining ? colors.statusWarning : colors.border, backgroundColor: isDraining ? colors.surface2 : colors.surface0, opacity: savingPolicy ? 0.6 : 1 }}
+        >
+          <Text style={{ fontSize: xs, fontWeight: "700", color: isDraining ? colors.statusWarning : colors.foregroundMuted }}>
+            {isDraining ? "Draining" : "Active"}
+          </Text>
+        </Pressable>
+      </View>
+
+      <RepoProvisionPolicyControls
+        key={serverId}
+        theme={theme}
+        routingPolicy={routingPolicy}
+        savingPolicy={savingPolicy}
+        onSavePatch={onSavePatch}
+      />
+
+      {policyError ? <Text style={{ fontSize: xs, color: colors.statusDanger }}>{policyError}</Text> : null}
+    </View>
+  );
+}
+
+function MachineTagsSection({
+  theme,
+  node,
+  names,
+  newTag,
+  tagError,
+  savingTags,
+  onNewTagChange,
+  onAddTag,
+  onRemoveTag,
+}: {
+  theme: Theme;
+  node: PaseoNodeEntry;
+  names: Names;
+  newTag: string;
+  tagError: string;
+  savingTags: boolean;
+  onNewTagChange: (v: string) => void;
+  onAddTag: () => void;
+  onRemoveTag: (tag: string) => void;
+}) {
+  const { colors, fontSize } = theme;
+  const sm = fontSize?.sm ?? 12;
+  const xs = Math.max(10, sm - 1);
+  return (
+    <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingTop: 10, gap: 8 }}>
+      <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "600" }}>Routing tags</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+        {(node.tags ?? []).map(tag => (
+          <Pressable
+            key={tag}
+            accessibilityRole="button"
+            accessibilityLabel={`Remove tag ${tag}`}
+            disabled={savingTags}
+            onPress={() => onRemoveTag(tag)}
+            style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999, backgroundColor: colors.surface0, borderWidth: 1, borderColor: colors.border }}
+          >
+            <Text style={{ fontFamily: "monospace", fontSize: xs, color: colors.accent }}>#{tag}</Text>
+            <Icon name="X" size={10} color={colors.foregroundMuted} />
+          </Pressable>
+        ))}
+      </View>
+      <View style={{ flexDirection: "row", gap: 6 }}>
+        <TextInput
+          accessibilityLabel={`New tag for ${displayName(node, names)}`}
+          placeholder="linux, build, gpu"
+          placeholderTextColor={colors.foregroundMuted}
+          value={newTag}
+          onChangeText={onNewTagChange}
+          style={{ flex: 1, color: colors.foreground, fontSize: sm, paddingHorizontal: 10, paddingVertical: 7, backgroundColor: colors.surface0, borderRadius: 8, borderWidth: 1, borderColor: colors.border }}
+        />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Add tag"
+          disabled={savingTags || !newTag.trim()}
+          onPress={onAddTag}
+          style={{ paddingHorizontal: 12, borderRadius: 8, justifyContent: "center", backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border, opacity: savingTags || !newTag.trim() ? 0.5 : 1 }}
+        >
+          <Text style={{ fontSize: xs, color: colors.foreground, fontWeight: "600" }}>+ Add</Text>
+        </Pressable>
+      </View>
+      {tagError ? <Text style={{ fontSize: xs, color: colors.statusDanger }}>{tagError}</Text> : null}
+    </View>
+  );
+}
+
+function resolveDefaultCap(role: HostRole, defaults: RoutingPolicyDefaults | undefined): number {
+  if (role === "reserved") return 0;
+  return role === "coordinator" ? (defaults?.coordinatorMaxConcurrent ?? 2) : (defaults?.workerMaxConcurrent ?? 3);
+}
+
+function MachineSubTabBar({
+  theme,
+  subTab,
+  onSelect,
+}: {
+  theme: Theme;
+  subTab: MachineSubTab;
+  onSelect: (tab: MachineSubTab) => void;
+}) {
+  const { colors, fontSize } = theme;
+  const sm = fontSize?.sm ?? 12;
+  return (
+    <View style={{ flexDirection: "row", gap: 6, borderBottomWidth: 1, borderColor: colors.border }}>
+      {([["live", "Live"], ["routes", "Routes"], ["config", "Config"]] as const).map(([id, label]) => {
+        const active = subTab === id;
+        return (
+          <Pressable
+            key={id}
+            accessibilityRole="tab"
+            accessibilityLabel={`Inspector tab ${label}`}
+            accessibilityState={{ selected: active }}
+            onPress={() => onSelect(id)}
+            style={{ paddingHorizontal: 4, paddingVertical: 8, marginRight: 10, borderBottomWidth: 2, borderBottomColor: active ? colors.accent : "transparent" }}
+          >
+            <Text style={{ fontSize: sm, fontWeight: active ? "700" : "500", color: active ? colors.foreground : colors.foregroundMuted }}>
+              {label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+function MachineConfigTab({
+  theme,
+  node,
+  names,
+  isSelf,
+  effectiveRole,
+  effectiveCap,
+  effectiveOs,
+  effectiveArch,
+  routingPolicy,
+  onSaveTags,
+  onUpdateRouting,
+}: {
+  theme: Theme;
+  node: PaseoNodeEntry;
+  names: Names;
+  isSelf: boolean;
+  effectiveRole: HostRole;
+  effectiveCap: number;
+  effectiveOs?: string;
+  effectiveArch?: string;
+  routingPolicy?: HostRoutingPolicy;
+  onSaveTags: (serverId: string, tags: string[]) => Promise<void>;
+  onUpdateRouting?: (serverId: string, patch: HostRoutingPatch) => Promise<void>;
+}) {
+  const [newTag, setNewTag] = useState("");
+  const [tagError, setTagError] = useState("");
+  const [savingTags, setSavingTags] = useState(false);
+  const [savingPolicy, setSavingPolicy] = useState(false);
+  const [policyError, setPolicyError] = useState("");
+  const { colors, fontSize } = theme;
+  const sm = fontSize?.sm ?? 12;
+
+  async function addTag() {
+    if (!node.serverId) return;
+    const candidate = newTag.trim();
+    if (!nodeTagSchema.safeParse(candidate).success) {
+      setTagError("Use [A-Za-z0-9_.:-], max 32 chars.");
+      return;
+    }
+    const existing = node.tags ?? [];
+    if (existing.includes(candidate)) { setNewTag(""); setTagError(""); return; }
+    if (existing.length >= 12) { setTagError("Max 12 tags per host."); return; }
+    setTagError("");
+    setSavingTags(true);
+    try {
+      await onSaveTags(node.serverId, [...existing, candidate]);
+      setNewTag("");
+    } finally {
+      setSavingTags(false);
+    }
+  }
+
+  async function removeTag(tag: string) {
+    if (!node.serverId) return;
+    setSavingTags(true);
+    try {
+      await onSaveTags(node.serverId, (node.tags ?? []).filter(t => t !== tag));
+    } finally {
+      setSavingTags(false);
+    }
+  }
+
+  async function saveRoutingPatch(patch: HostRoutingPatch) {
+    if (!node.serverId || !onUpdateRouting) return;
+    setSavingPolicy(true);
+    setPolicyError("");
+    try {
+      await onUpdateRouting(node.serverId, patch);
+    } catch {
+      setPolicyError("Could not save routing policy.");
+    } finally {
+      setSavingPolicy(false);
+    }
+  }
+
+  if (!node.serverId) {
+    return <Text style={{ fontSize: sm, color: colors.foregroundMuted }}>Server ID unavailable.</Text>;
+  }
+  return (
+    <View style={{ gap: 12 }}>
+      <RenameMachine machineId={node.serverId} reported={node.name} theme={theme} preferences={names} />
+      {onUpdateRouting && (
+        <MachineRoutingPolicySection
+          theme={theme}
+          serverId={node.serverId}
+          isSelf={isSelf}
+          effectiveRole={effectiveRole}
+          effectiveCap={effectiveCap}
+          effectiveOs={effectiveOs}
+          effectiveArch={effectiveArch}
+          isDraining={routingPolicy?.drain === true}
+          routingPolicy={routingPolicy}
+          savingPolicy={savingPolicy}
+          policyError={policyError}
+          onSavePatch={saveRoutingPatch}
+        />
+      )}
+      <MachineTagsSection
+        theme={theme}
+        node={node}
+        names={names}
+        newTag={newTag}
+        tagError={tagError}
+        savingTags={savingTags}
+        onNewTagChange={setNewTag}
+        onAddTag={() => void addTag()}
+        onRemoveTag={tag => void removeTag(tag)}
+      />
+    </View>
+  );
+}
+
+function buildFallbackAgents(agents: readonly FleetLiveAgent[] | undefined): FleetLiveAgent[] {
+  return (agents ?? []).map(a => ({
+    ...a,
+    lastStep: a.attentionReason === "permission" ? "Waiting for permission" : a.status === "running" ? "Working…" : undefined,
+  }));
+}
+
+function canInspectNodeLive(node: PaseoNodeEntry): boolean {
+  if (!node.serverId || node.status !== "online" || !node.enabled) return false;
+  return node.linkKind === "self" || node.linkKind === "daemon-linked";
+}
+
+function deriveEffectivePlatform(
+  isSelf: boolean,
+  routingPolicy: HostRoutingPolicy | undefined,
+  info: PaseoNodeEntry["capabilities"],
+) {
+  const effectiveOs = isSelf ? (routingPolicy?.os ?? info?.os) : routingPolicy?.os;
+  const effectiveArch = isSelf ? (routingPolicy?.arch ?? info?.arch) : routingPolicy?.arch;
+  return {
+    effectiveOs,
+    effectiveArch,
+    platform: [effectiveOs, effectiveArch].filter(Boolean).join("/"),
+  };
+}
+
+function deriveMachineMeta(
+  node: PaseoNodeEntry,
+  routingPolicy: HostRoutingPolicy | undefined,
+  routingDefaults: RoutingPolicyDefaults | undefined,
+) {
+  const canInspectLive = canInspectNodeLive(node);
+  const info = node.status === "online" && node.enabled ? node.capabilities : undefined;
+  const readyProviders = info?.providers.filter(p => p.ready) ?? [];
+  const isSelf = node.linkKind === "self";
+  const effectiveRole: HostRole = routingPolicy?.role ?? (isSelf ? "coordinator" : "worker");
+  const effectiveCap = routingPolicy?.maxConcurrent ?? resolveDefaultCap(effectiveRole, routingDefaults);
+  const hasCapabilities = Boolean(info && !info.error);
+  return {
+    canInspectLive,
+    readyProviders,
+    hasCapabilities,
+    projectCount: hasCapabilities ? info!.projectCount : undefined,
+    isSelf,
+    effectiveRole,
+    effectiveCap,
+    ...deriveEffectivePlatform(isSelf, routingPolicy, info),
+  };
+}
+
+function resolveDefaultOpenAgent(
+  liveAgents: readonly FleetLiveAgent[],
+  expandedState: { propId?: string; picked: string },
+  initialExpandedAgentId: string | undefined,
+): string {
+  const expandedAgentId = expandedState.propId === initialExpandedAgentId
+    ? expandedState.picked
+    : (initialExpandedAgentId ?? "");
+  if (expandedAgentId && liveAgents.some(a => a.id === expandedAgentId)) return expandedAgentId;
+  return liveAgents[0]?.id ?? "";
+}
+
+function resolveLiveAgents(
+  liveEvent: FleetLiveEvent | undefined,
+  inspectAgents: readonly FleetLiveAgent[] | undefined,
+): readonly FleetLiveAgent[] {
+  if (liveEvent && !liveEvent.unavailable) return liveEvent.agents;
+  return buildFallbackAgents(inspectAgents);
+}
+
 function MachineDetailPanel({
   host,
   node,
@@ -412,58 +1396,28 @@ function MachineDetailPanel({
   const inspectRpc = useRpc(inspectHostRpc);
   const [subTab, setSubTab] = useState<MachineSubTab>("live");
   const [paused, setPaused] = useState(false);
-  const [expandedAgentId, setExpandedAgentId] = useState(initialExpandedAgentId ?? "");
+  const [expandedState, setExpandedState] = useState<{ propId?: string; picked: string }>({
+    propId: initialExpandedAgentId,
+    picked: initialExpandedAgentId ?? "",
+  });
   const [openProvider, setOpenProvider] = useState("");
   const [copiedId, setCopiedId] = useState(false);
-  const [newTag, setNewTag] = useState("");
-  const [tagError, setTagError] = useState("");
-  const [savingTags, setSavingTags] = useState(false);
-  const [savingPolicy, setSavingPolicy] = useState(false);
-  const [policyError, setPolicyError] = useState("");
 
-  useEffect(() => {
-    if (initialExpandedAgentId) setExpandedAgentId(initialExpandedAgentId);
-  }, [initialExpandedAgentId]);
-
-  const canInspectLive = Boolean(
-    node.serverId &&
-    node.status === "online" &&
-    node.enabled &&
-    (node.linkKind === "self" || node.linkKind === "daemon-linked"),
-  );
-
-  // Pull workspaces & fallback agent summary when machine opens.
+  const meta = deriveMachineMeta(node, routingPolicy, routingDefaults);
   const inspectQuery = useQuery({
     queryKey: ["agentmesh", host.id, inspectHostRpc.name, node.serverId ?? ""],
     queryFn: () => inspectRpc({ serverId: node.serverId! }),
-    enabled: canInspectLive,
+    enabled: meta.canInspectLive,
     retry: false,
     staleTime: 10_000,
     gcTime: 30_000,
   });
 
-  const { colors, fontSize } = theme;
-  const sm = fontSize?.sm ?? 12;
-  const xs = Math.max(10, sm - 1);
-  const base = fontSize?.base ?? 14;
-  const mono = { color: colors.foregroundMuted, fontSize: xs, fontFamily: "monospace" };
-  const row = { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "center" as const, gap: 6 };
-
-  const info = node.status === "online" && node.enabled ? node.capabilities : undefined;
-  const readyProviders = info?.providers.filter(p => p.ready) ?? [];
+  const inspectOk = inspectQuery.data?.ok ? inspectQuery.data : undefined;
+  const liveAgents = resolveLiveAgents(liveEvent, inspectOk?.agents);
+  const defaultOpenId = resolveDefaultOpenAgent(liveAgents, expandedState, initialExpandedAgentId);
   const edgeMap = new Map(edges.map(e => [`${e.from}\0${e.to}`, e]));
   const peers = nodes.filter(n => n.serverId !== null && n.serverId !== node.serverId);
-  const inspectOk = inspectQuery.data?.ok ? inspectQuery.data : undefined;
-
-  const liveAgents: FleetLiveAgent[] = liveEvent && !liveEvent.unavailable
-    ? liveEvent.agents
-    : (inspectOk?.agents ?? []).map(a => ({
-        ...a,
-        lastStep: a.attentionReason === "permission" ? "Waiting for permission" : a.status === "running" ? "Working…" : undefined,
-      }));
-  const defaultOpenId = expandedAgentId && liveAgents.some(a => a.id === expandedAgentId)
-    ? expandedAgentId
-    : (liveAgents[0]?.id ?? "");
 
   async function copyServerId() {
     if (!node.serverId) return;
@@ -476,744 +1430,77 @@ function MachineDetailPanel({
     }
   }
 
-  async function addTag() {
-    if (!node.serverId) return;
-    const candidate = newTag.trim();
-    if (!nodeTagSchema.safeParse(candidate).success) {
-      setTagError("Use [A-Za-z0-9_.:-], max 32 chars.");
-      return;
-    }
-    const existing = node.tags ?? [];
-    if (existing.includes(candidate)) {
-      setNewTag("");
-      setTagError("");
-      return;
-    }
-    if (existing.length >= 12) {
-      setTagError("Max 12 tags per host.");
-      return;
-    }
-    setTagError("");
-    setSavingTags(true);
-    try {
-      await onSaveTags(node.serverId, [...existing, candidate]);
-      setNewTag("");
-    } finally {
-      setSavingTags(false);
-    }
-  }
-
-  async function removeTag(tag: string) {
-    if (!node.serverId) return;
-    setSavingTags(true);
-    try {
-      await onSaveTags(node.serverId, (node.tags ?? []).filter(t => t !== tag));
-    } finally {
-      setSavingTags(false);
-    }
-  }
-
-  async function saveRoutingPatch(patch: HostRoutingPatch) {
-    if (!node.serverId || !onUpdateRouting) return;
-    setSavingPolicy(true);
-    setPolicyError("");
-    try {
-      await onUpdateRouting(node.serverId, patch);
-    } catch {
-      setPolicyError("Could not save routing policy.");
-    } finally {
-      setSavingPolicy(false);
-    }
-  }
-
-  const isSelf = node.linkKind === "self";
-  const effectiveRole: HostRole = routingPolicy?.role ?? (isSelf ? "coordinator" : "worker");
-  const defaultCap = effectiveRole === "reserved"
-    ? 0
-    : effectiveRole === "coordinator"
-      ? (routingDefaults?.coordinatorMaxConcurrent ?? 2)
-      : (routingDefaults?.workerMaxConcurrent ?? 3);
-  const effectiveCap = routingPolicy?.maxConcurrent ?? defaultCap;
-  const effectiveOs = isSelf ? (routingPolicy?.os ?? info?.os) : routingPolicy?.os;
-  const effectiveArch = isSelf ? (routingPolicy?.arch ?? info?.arch) : routingPolicy?.arch;
-  const isDraining = routingPolicy?.drain === true;
-
-  const badge = statusBadge(node);
-  const platform = [effectiveOs, effectiveArch].filter(Boolean).join("/");
-
   return (
     <View style={{ gap: 12 }}>
-      <View style={{ flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 10 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexShrink: 1 }}>
-          <View style={{
-            width: 46,
-            height: 46,
-            borderRadius: 23,
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: colors.surface0,
-            borderWidth: 1.5,
-            borderColor: toneColor(theme, badge.tone),
-          }}>
-            <Icon name={iconForNode(node)} size={20} color={colors.foreground} />
-          </View>
-          <View style={{ gap: 2, flexShrink: 1 }}>
-            <Text style={{ fontSize: 10, color: colors.foregroundMuted, fontWeight: "700", letterSpacing: 0.7 }}>
-              {linkBadges[node.linkKind].toUpperCase()}
-            </Text>
-            <Text accessibilityRole="header" numberOfLines={1} style={{ color: colors.foreground, fontSize: base + 2, fontWeight: "700" }}>
-              {displayName(node, names)}
-            </Text>
-            <Text style={{ fontSize: xs, color: colors.foregroundMuted }}>
-              {badge.label}{platform ? ` · ${platform}` : ""}{node.routeKind && node.routeKind !== "unknown" ? ` · ${node.routeKind}` : ""}
-            </Text>
-          </View>
-        </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Close machine inspector"
-          onPress={onClose}
-          style={{
-            width: 32,
-            height: 32,
-            borderRadius: 9,
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: colors.surface2,
-            borderWidth: 1,
-            borderColor: colors.border,
-          }}
-        >
-          <Icon name="X" size={14} color={colors.foregroundMuted} />
-        </Pressable>
-      </View>
-
-      {node.serverId && (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Copy server ID"
-          onPress={() => void copyServerId()}
-          style={{
-            alignSelf: "flex-start",
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 6,
-            paddingHorizontal: 9,
-            paddingVertical: 4,
-            borderRadius: 7,
-            backgroundColor: colors.surface0,
-            borderWidth: 1,
-            borderColor: colors.border,
-          }}
-        >
-          <Text selectable style={mono}>{node.serverId}</Text>
-          <Icon name={copiedId ? "Check" : "Copy"} size={11} color={copiedId ? colors.statusSuccess : colors.foregroundMuted} />
-        </Pressable>
-      )}
-
-      {node.serverId && (
-        <View style={{ ...row, gap: 8 }}>
-          {readyProviders.length > 0 && canInspectLive && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Dispatch task to ${displayName(node, names)}`}
-              onPress={() => onOpenDispatch(node.serverId!)}
-              style={{
-                minHeight: 36,
-                paddingHorizontal: 14,
-                borderRadius: 9,
-                justifyContent: "center",
-                backgroundColor: colors.accent,
-              }}
-            >
-              <Text style={{ color: colors.accentForeground ?? colors.surface0, fontSize: sm, fontWeight: "700" }}>
-                Dispatch task
-              </Text>
-            </Pressable>
-          )}
-          {onOpenTransfer && canInspectLive && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Transfer file with ${displayName(node, names)}`}
-              onPress={() => onOpenTransfer(node.serverId!)}
-              style={{
-                minHeight: 36,
-                paddingHorizontal: 12,
-                borderRadius: 9,
-                justifyContent: "center",
-                backgroundColor: colors.surface2,
-                borderWidth: 1,
-                borderColor: colors.border,
-              }}
-            >
-              <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "600" }}>
-                Transfer file
-              </Text>
-            </Pressable>
-          )}
-          {info && !info.error && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`View projects on ${displayName(node, names)}`}
-              onPress={() => onOpenProjectsForHost(node.serverId!)}
-              style={{
-                minHeight: 36,
-                paddingHorizontal: 12,
-                borderRadius: 9,
-                justifyContent: "center",
-                backgroundColor: colors.surface2,
-                borderWidth: 1,
-                borderColor: colors.border,
-              }}
-            >
-              <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "600" }}>
-                {info.projectCount} {info.projectCount === 1 ? "project" : "projects"}
-              </Text>
-            </Pressable>
-          )}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Add project on ${displayName(node, names)}`}
-            onPress={() => onOpenNewProject(node.serverId!)}
-            style={{ minHeight: 34, paddingHorizontal: 6, justifyContent: "center" }}
-          >
-            <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontWeight: "600" }}>+ Add project</Text>
-          </Pressable>
-        </View>
-      )}
-
-      <View style={{ flexDirection: "row", gap: 6, borderBottomWidth: 1, borderColor: colors.border }}>
-        {([
-          ["live", "Live"],
-          ["routes", "Routes"],
-          ["config", "Config"],
-        ] as const).map(([id, label]) => {
-          const active = subTab === id;
-          return (
-            <Pressable
-              key={id}
-              accessibilityRole="tab"
-              accessibilityLabel={`Inspector tab ${label}`}
-              accessibilityState={{ selected: active }}
-              onPress={() => setSubTab(id)}
-              style={{
-                paddingHorizontal: 4,
-                paddingVertical: 8,
-                marginRight: 10,
-                borderBottomWidth: 2,
-                borderBottomColor: active ? colors.accent : "transparent",
-              }}
-            >
-              <Text style={{ fontSize: sm, fontWeight: active ? "700" : "500", color: active ? colors.foreground : colors.foregroundMuted }}>
-                {label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
+      <MachineHeaderBlock
+        theme={theme}
+        node={node}
+        names={names}
+        platform={meta.platform}
+        copiedId={copiedId}
+        onCopyServerId={() => void copyServerId()}
+        onClose={onClose}
+      />
+      <MachineActionsRow
+        theme={theme}
+        node={node}
+        names={names}
+        canInspectLive={meta.canInspectLive}
+        hasReadyProviders={meta.readyProviders.length > 0}
+        projectCount={meta.projectCount}
+        onOpenDispatch={onOpenDispatch}
+        onOpenTransfer={onOpenTransfer}
+        onOpenProjectsForHost={onOpenProjectsForHost}
+        onOpenNewProject={onOpenNewProject}
+      />
+      <MachineSubTabBar theme={theme} subTab={subTab} onSelect={setSubTab} />
 
       {subTab === "live" && (
-        <View style={{ gap: 10 }}>
-          {canInspectLive && (
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-              <View style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 6,
-                paddingHorizontal: 9,
-                paddingVertical: 4,
-                borderRadius: 999,
-                backgroundColor: colors.surface0,
-                borderWidth: 1,
-                borderColor: paused ? colors.border : colors.statusSuccess,
-              }}>
-                <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: paused ? colors.foregroundMuted : colors.statusSuccess }} />
-                <Text style={{ fontSize: xs, fontWeight: "600", color: paused ? colors.foregroundMuted : colors.statusSuccess }}>
-                  {paused ? "Stream paused" : "Live stream"}
-                </Text>
-              </View>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={paused ? "Resume live stream" : "Pause live stream"}
-                onPress={() => setPaused(!paused)}
-                style={{
-                  minHeight: 30,
-                  paddingHorizontal: 11,
-                  borderRadius: 8,
-                  justifyContent: "center",
-                  backgroundColor: colors.surface2,
-                  borderWidth: 1,
-                  borderColor: colors.border,
-                }}
-              >
-                <Text style={{ fontSize: xs, color: colors.foreground, fontWeight: "600" }}>
-                  {paused ? "Resume" : "Pause"}
-                </Text>
-              </Pressable>
-            </View>
-          )}
-
-          {node.linkKind === "app-only" && (
-            <Text style={{ fontSize: sm, color: colors.foregroundMuted }}>
-              Visible only while the Paseo app is open. No background daemon link to stream live work.
-            </Text>
-          )}
-
-          {canInspectLive && node.serverId && (
-            liveAgents.length === 0 ? (
-              <Text style={{ fontSize: sm, color: colors.foregroundMuted }}>
-                {inspectQuery.isLoading ? "Loading active sessions…" : "No active agents on this node right now."}
-              </Text>
-            ) : (
-              <View style={{ gap: 8 }}>
-                {liveAgents.slice(0, 6).map(agent => (
-                  <AgentStreamCard
-                    key={agent.id}
-                    theme={theme}
-                    serverId={node.serverId!}
-                    agent={agent}
-                    expanded={defaultOpenId === agent.id}
-                    paused={paused}
-                    nowMs={nowMs}
-                    onToggle={() => setExpandedAgentId(defaultOpenId === agent.id ? "__none__" : agent.id)}
-                  />
-                ))}
-              </View>
-            )
-          )}
-
-          {inspectOk && inspectOk.workspaces.length > 0 && (
-            <View style={{ gap: 6, paddingTop: 4 }}>
-              <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "700" }}>Workspaces</Text>
-              {inspectOk.workspaces.slice(0, 5).map(ws => {
-                const add = ws.diffStat?.additions ?? 0;
-                const del = ws.diffStat?.deletions ?? 0;
-                const total = add + del;
-                const addPct = total > 0 ? Math.round((add / total) * 100) : 0;
-                return (
-                  <View key={ws.id} style={{ gap: 4, borderTopWidth: 1, borderColor: colors.border, paddingTop: 7 }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 }}>
-                        <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: toneColor(theme, workspaceTone(ws)) }} />
-                        <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: sm, fontWeight: "600", flexShrink: 1 }}>
-                          {ws.projectName}
-                        </Text>
-                      </View>
-                      <Text style={mono}>
-                        {ws.branch ? `${ws.branch} ` : ""}
-                        {total > 0 ? `+${add} -${del}` : ws.status}
-                      </Text>
-                    </View>
-                    {total > 0 && (
-                      <View style={{ height: 3, borderRadius: 2, backgroundColor: colors.statusDanger, overflow: "hidden", flexDirection: "row" }}>
-                        <View style={{ width: `${addPct}%`, height: 3, backgroundColor: colors.statusSuccess }} />
-                      </View>
-                    )}
-                  </View>
-                );
-              })}
-            </View>
-          )}
-
-          {info && !info.error && (
-            <View style={{ gap: 4, paddingTop: 4 }}>
-              <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "700" }}>
-                {readyProviders.length > 0 ? "Ready Providers" : "No ready providers"}
-              </Text>
-              {readyProviders.map(p => {
-                const open = openProvider === p.id;
-                return (
-                  <View key={p.id} style={{ borderTopWidth: 1, borderColor: colors.border }}>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Inspect provider · ${p.id}`}
-                      accessibilityState={{ expanded: open }}
-                      onPress={() => setOpenProvider(open ? "" : p.id)}
-                      style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", minHeight: 36, gap: 6 }}
-                    >
-                      <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "600" }}>
-                        {open ? "▾ " : "▸ "}{p.id}
-                      </Text>
-                      <Text style={{ fontSize: xs, color: colors.statusSuccess, fontWeight: "600" }}>
-                        {p.defaultModel ?? "Ready"}
-                      </Text>
-                    </Pressable>
-                    {open && (
-                      <View style={{ paddingBottom: 8, gap: 3 }}>
-                        {p.modes.length > 0 && <Text selectable style={mono}>Modes · {p.modes.join(", ")}</Text>}
-                        <Text selectable style={mono}>{p.models.join(" · ") || "No selectable models"}</Text>
-                      </View>
-                    )}
-                  </View>
-                );
-              })}
-            </View>
-          )}
-        </View>
+        <MachineLiveTab
+          theme={theme}
+          node={node}
+          canInspectLive={meta.canInspectLive}
+          paused={paused}
+          onTogglePaused={() => setPaused(!paused)}
+          liveAgents={liveAgents}
+          isLoadingInspect={inspectQuery.isLoading}
+          defaultOpenId={defaultOpenId}
+          nowMs={nowMs}
+          onToggleAgent={picked => setExpandedState({ propId: initialExpandedAgentId, picked })}
+          workspaces={inspectOk?.workspaces ?? []}
+          showProviders={meta.hasCapabilities}
+          readyProviders={meta.readyProviders}
+          openProvider={openProvider}
+          onToggleProvider={setOpenProvider}
+        />
       )}
 
       {subTab === "routes" && (
-        <View style={{ gap: 6 }}>
-          {peers.length === 0 ? (
-            <Text style={{ fontSize: sm, color: colors.foregroundMuted }}>No other peers known yet.</Text>
-          ) : peers.map(peer => {
-            const peerId = peer.serverId!;
-            const out = legBadge(node.serverId ? edgeMap.get(`${node.serverId}\0${peerId}`) : undefined);
-            const inc = legBadge(node.serverId ? edgeMap.get(`${peerId}\0${node.serverId}`) : undefined);
-            return (
-              <View
-                key={peerId}
-                style={{
-                  borderWidth: 1,
-                  borderColor: colors.border,
-                  borderRadius: 10,
-                  backgroundColor: colors.surface0,
-                  paddingHorizontal: 11,
-                  paddingVertical: 9,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 6,
-                }}
-              >
-                <Pressable accessibilityRole="button" accessibilityLabel={`Jump to ${displayName(peer, names)}`} onPress={() => onSelectMachine(peerId)} style={{ flexShrink: 1 }}>
-                  <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: sm, fontWeight: "600" }}>
-                    {displayName(peer, names)}
-                  </Text>
-                </Pressable>
-                {node.serverId && (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`Inspect link ${displayName(node, names)} and ${displayName(peer, names)}`}
-                    onPress={() => onSelectPair(node.serverId!, peerId)}
-                    style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
-                  >
-                    <Text style={{ fontFamily: "monospace", fontSize: xs, fontWeight: "700", color: toneColor(theme, out.tone) }}>→{out.text}</Text>
-                    <Text style={{ fontFamily: "monospace", fontSize: xs, fontWeight: "700", color: toneColor(theme, inc.tone) }}>←{inc.text}</Text>
-                  </Pressable>
-                )}
-              </View>
-            );
-          })}
-        </View>
+        <MachineRoutesTab
+          theme={theme}
+          node={node}
+          peers={peers}
+          edgeMap={edgeMap}
+          names={names}
+          onSelectMachine={onSelectMachine}
+          onSelectPair={onSelectPair}
+        />
       )}
 
       {subTab === "config" && (
-        <View style={{ gap: 12 }}>
-          {node.serverId ? (
-            <>
-              <RenameMachine machineId={node.serverId} reported={node.name} theme={theme} preferences={names} />
-              {onUpdateRouting && (
-                <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingTop: 10, gap: 10 }}>
-                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                    <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "600" }}>Host routing policy</Text>
-                    <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>Coordinator-local</Text>
-                  </View>
-                  <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>
-                    Saved in local routing.json on this coordinator daemon (not replicated to peers).
-                  </Text>
-
-                  <View style={{ gap: 5 }}>
-                    <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontWeight: "600" }}>Role</Text>
-                    <View style={{ flexDirection: "row", gap: 6 }}>
-                      {([
-                        ["coordinator", "Coordinator"],
-                        ["worker", "Worker"],
-                        ["reserved", "Reserved"],
-                      ] as const).map(([roleId, label]) => {
-                        const active = effectiveRole === roleId;
-                        return (
-                          <Pressable
-                            key={roleId}
-                            accessibilityRole="button"
-                            accessibilityLabel={`Set role ${label}`}
-                            accessibilityState={{ selected: active }}
-                            disabled={savingPolicy}
-                            onPress={() => {
-                              const patch: HostRoutingPatch = { role: roleId };
-                              if (roleId === "reserved") patch.maxConcurrent = 0;
-                              else if (effectiveCap === 0) patch.maxConcurrent = null;
-                              void saveRoutingPatch(patch);
-                            }}
-                            style={{
-                              flex: 1,
-                              minHeight: 32,
-                              borderRadius: 8,
-                              alignItems: "center",
-                              justifyContent: "center",
-                              borderWidth: 1,
-                              borderColor: active ? colors.accent : colors.border,
-                              backgroundColor: active ? colors.surface2 : colors.surface0,
-                              opacity: savingPolicy ? 0.6 : 1,
-                            }}
-                          >
-                            <Text style={{ fontSize: xs, fontWeight: "600", color: active ? colors.accent : colors.foreground }}>
-                              {label}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
-                    </View>
-                  </View>
-
-                  <View style={{ gap: 5 }}>
-                    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                      <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontWeight: "600" }}>OS</Text>
-                      <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontFamily: "monospace" }}>
-                        {isSelf ? "auto · node:os" : (effectiveOs ? "explicit" : "unset")}
-                      </Text>
-                    </View>
-                    {isSelf ? (
-                      <Text style={{ color: colors.foreground, fontSize: xs, fontFamily: "monospace" }}>
-                        {effectiveOs ?? "unknown"}
-                      </Text>
-                    ) : (
-                      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
-                        {([
-                          [null, "Unset"],
-                          ["darwin", "macOS"],
-                          ["win32", "Windows"],
-                          ["linux", "Linux"],
-                        ] as ReadonlyArray<readonly [HostOs | null, string]>).map(([osVal, label]) => {
-                          const active = (effectiveOs ?? null) === osVal;
-                          return (
-                            <Pressable
-                              key={label}
-                              accessibilityRole="button"
-                              accessibilityLabel={`Set OS ${label}`}
-                              accessibilityState={{ selected: active }}
-                              disabled={savingPolicy}
-                              onPress={() => void saveRoutingPatch({ os: osVal })}
-                              style={{
-                                paddingHorizontal: 9,
-                                paddingVertical: 5,
-                                borderRadius: 8,
-                                borderWidth: 1,
-                                borderColor: active ? colors.accent : colors.border,
-                                backgroundColor: active ? colors.surface2 : colors.surface0,
-                                opacity: savingPolicy ? 0.6 : 1,
-                              }}
-                            >
-                              <Text style={{ fontSize: xs, fontWeight: "600", color: active ? colors.accent : colors.foreground }}>
-                                {label}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
-                    )}
-                  </View>
-
-                  <View style={{ gap: 5 }}>
-                    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                      <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontWeight: "600" }}>Arch</Text>
-                      <Text style={{ color: colors.foregroundMuted, fontSize: xs, fontFamily: "monospace" }}>
-                        {isSelf ? "auto · node:os" : (effectiveArch ? "explicit" : "unset")}
-                      </Text>
-                    </View>
-                    {isSelf ? (
-                      <Text style={{ color: colors.foreground, fontSize: xs, fontFamily: "monospace" }}>
-                        {effectiveArch ?? "unknown"}
-                      </Text>
-                    ) : (
-                      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
-                        {([
-                          [null, "Unset"],
-                          ["arm64", "arm64"],
-                          ["x64", "x64"],
-                        ] as ReadonlyArray<readonly [HostArch | null, string]>).map(([archVal, label]) => {
-                          const active = (effectiveArch ?? null) === archVal;
-                          return (
-                            <Pressable
-                              key={label}
-                              accessibilityRole="button"
-                              accessibilityLabel={`Set Arch ${label}`}
-                              accessibilityState={{ selected: active }}
-                              disabled={savingPolicy}
-                              onPress={() => void saveRoutingPatch({ arch: archVal })}
-                              style={{
-                                paddingHorizontal: 9,
-                                paddingVertical: 5,
-                                borderRadius: 8,
-                                borderWidth: 1,
-                                borderColor: active ? colors.accent : colors.border,
-                                backgroundColor: active ? colors.surface2 : colors.surface0,
-                                opacity: savingPolicy ? 0.6 : 1,
-                              }}
-                            >
-                              <Text style={{ fontSize: xs, fontWeight: "600", color: active ? colors.accent : colors.foreground }}>
-                                {label}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
-                    )}
-                  </View>
-
-                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                    <View style={{ flexShrink: 1 }}>
-                      <Text style={{ color: colors.foreground, fontSize: xs, fontWeight: "600" }}>Max concurrent</Text>
-                      <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>
-                        Running + initializing + waiting permission
-                      </Text>
-                    </View>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="Decrease max concurrent"
-                        disabled={savingPolicy || effectiveCap <= 0}
-                        onPress={() => void saveRoutingPatch({ maxConcurrent: Math.max(0, effectiveCap - 1) })}
-                        style={{
-                          width: 30,
-                          height: 30,
-                          borderRadius: 8,
-                          alignItems: "center",
-                          justifyContent: "center",
-                          borderWidth: 1,
-                          borderColor: colors.border,
-                          backgroundColor: colors.surface0,
-                          opacity: savingPolicy || effectiveCap <= 0 ? 0.45 : 1,
-                        }}
-                      >
-                        <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "700" }}>−</Text>
-                      </Pressable>
-                      <Text style={{ minWidth: 24, textAlign: "center", fontFamily: "monospace", fontSize: sm, fontWeight: "700", color: colors.foreground }}>
-                        {effectiveCap}
-                      </Text>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="Increase max concurrent"
-                        disabled={savingPolicy || effectiveCap >= 16}
-                        onPress={() => void saveRoutingPatch({ maxConcurrent: Math.min(16, effectiveCap + 1) })}
-                        style={{
-                          width: 30,
-                          height: 30,
-                          borderRadius: 8,
-                          alignItems: "center",
-                          justifyContent: "center",
-                          borderWidth: 1,
-                          borderColor: colors.border,
-                          backgroundColor: colors.surface0,
-                          opacity: savingPolicy || effectiveCap >= 16 ? 0.45 : 1,
-                        }}
-                      >
-                        <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "700" }}>+</Text>
-                      </Pressable>
-                    </View>
-                  </View>
-
-                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                    <View style={{ flexShrink: 1 }}>
-                      <Text style={{ color: colors.foreground, fontSize: xs, fontWeight: "600" }}>Drain host</Text>
-                      <Text style={{ color: colors.foregroundMuted, fontSize: xs }}>
-                        Pause new dispatches without disconnecting
-                      </Text>
-                    </View>
-                    <Pressable
-                      accessibilityRole="switch"
-                      accessibilityLabel="Drain host"
-                      accessibilityState={{ checked: isDraining }}
-                      disabled={savingPolicy}
-                      onPress={() => void saveRoutingPatch({ drain: !isDraining })}
-                      style={{
-                        paddingHorizontal: 10,
-                        paddingVertical: 5,
-                        borderRadius: 999,
-                        borderWidth: 1,
-                        borderColor: isDraining ? colors.statusWarning : colors.border,
-                        backgroundColor: isDraining ? colors.surface2 : colors.surface0,
-                        opacity: savingPolicy ? 0.6 : 1,
-                      }}
-                    >
-                      <Text style={{ fontSize: xs, fontWeight: "700", color: isDraining ? colors.statusWarning : colors.foregroundMuted }}>
-                        {isDraining ? "Draining" : "Active"}
-                      </Text>
-                    </Pressable>
-                  </View>
-
-                  <RepoProvisionPolicyControls
-                    key={node.serverId}
-                    theme={theme}
-                    routingPolicy={routingPolicy}
-                    savingPolicy={savingPolicy}
-                    onSavePatch={saveRoutingPatch}
-                  />
-
-                  {policyError ? <Text style={{ fontSize: xs, color: colors.statusDanger }}>{policyError}</Text> : null}
-                </View>
-              )}
-              <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingTop: 10, gap: 8 }}>
-                <Text style={{ color: colors.foreground, fontSize: sm, fontWeight: "600" }}>Routing tags</Text>
-                <View style={row}>
-                  {(node.tags ?? []).map(tag => (
-                    <Pressable
-                      key={tag}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Remove tag ${tag}`}
-                      disabled={savingTags}
-                      onPress={() => void removeTag(tag)}
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        gap: 4,
-                        paddingHorizontal: 9,
-                        paddingVertical: 4,
-                        borderRadius: 999,
-                        backgroundColor: colors.surface0,
-                        borderWidth: 1,
-                        borderColor: colors.border,
-                      }}
-                    >
-                      <Text style={{ fontFamily: "monospace", fontSize: xs, color: colors.accent }}>#{tag}</Text>
-                      <Icon name="X" size={10} color={colors.foregroundMuted} />
-                    </Pressable>
-                  ))}
-                </View>
-                <View style={{ flexDirection: "row", gap: 6 }}>
-                  <TextInput
-                    accessibilityLabel={`New tag for ${displayName(node, names)}`}
-                    placeholder="linux, build, gpu"
-                    placeholderTextColor={colors.foregroundMuted}
-                    value={newTag}
-                    onChangeText={setNewTag}
-                    style={{
-                      flex: 1,
-                      color: colors.foreground,
-                      fontSize: sm,
-                      paddingHorizontal: 10,
-                      paddingVertical: 7,
-                      backgroundColor: colors.surface0,
-                      borderRadius: 8,
-                      borderWidth: 1,
-                      borderColor: colors.border,
-                    }}
-                  />
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Add tag"
-                    disabled={savingTags || !newTag.trim()}
-                    onPress={() => void addTag()}
-                    style={{
-                      paddingHorizontal: 12,
-                      borderRadius: 8,
-                      justifyContent: "center",
-                      backgroundColor: colors.surface2,
-                      borderWidth: 1,
-                      borderColor: colors.border,
-                      opacity: savingTags || !newTag.trim() ? 0.5 : 1,
-                    }}
-                  >
-                    <Text style={{ fontSize: xs, color: colors.foreground, fontWeight: "600" }}>+ Add</Text>
-                  </Pressable>
-                </View>
-                {tagError ? <Text style={{ fontSize: xs, color: colors.statusDanger }}>{tagError}</Text> : null}
-              </View>
-            </>
-          ) : (
-            <Text style={{ fontSize: sm, color: colors.foregroundMuted }}>Server ID unavailable.</Text>
-          )}
-        </View>
+        <MachineConfigTab
+          theme={theme}
+          node={node}
+          names={names}
+          isSelf={meta.isSelf}
+          effectiveRole={meta.effectiveRole}
+          effectiveCap={meta.effectiveCap}
+          effectiveOs={meta.effectiveOs}
+          effectiveArch={meta.effectiveArch}
+          routingPolicy={routingPolicy}
+          onSaveTags={onSaveTags}
+          onUpdateRouting={onUpdateRouting}
+        />
       )}
     </View>
   );
